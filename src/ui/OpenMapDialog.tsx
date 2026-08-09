@@ -1,0 +1,145 @@
+import { useState } from "react";
+import { AlertTriangle, ChevronRight, File, FileInput, Folder, FolderOpen, FolderPlus, FolderUp, HardDrive, RefreshCw, X } from "lucide-react";
+import type { MapSource, SourceBrowserListing, SourceDirectory, SourceRoot } from "../api/contracts";
+import { listingSummary, parentDirectoryId } from "./sourceBrowser";
+
+interface OpenMapDialogProps {
+  open: boolean;
+  listing: SourceBrowserListing | null;
+  currentDirectoryId: string | null;
+  busy: boolean;
+  onClose(): void;
+  onRefresh(): void;
+  onBrowseDirectory(directoryId: string): void;
+  onBrowseRoots(): void;
+  onSelect(source: MapSource): void;
+  /** Opens the host folder picker; resolves once the roots have been refreshed. */
+  onAddRoot(): Promise<void>;
+}
+
+function formatBytes(bytes: number): string {
+  return new Intl.NumberFormat("zh-CN", { style: "unit", unit: "megabyte", maximumFractionDigits: 2 }).format(bytes / 1024 / 1024);
+}
+
+function formatDate(value: string): string {
+  return new Intl.DateTimeFormat("zh-CN", { dateStyle: "short", timeStyle: "medium" }).format(new Date(value));
+}
+
+function sortedByName<T extends { name: string }>(items: T[]): T[] {
+  return [...items].sort((left, right) => left.name.localeCompare(right.name, "zh-CN", { numeric: true, sensitivity: "base" }));
+}
+
+function SourceName({ icon, name, detail }: { icon: React.ReactNode; name: string; detail?: string }) {
+  return <span className="source-name"><span className="source-icon" aria-hidden="true">{icon}</span><span className="source-name-copy"><strong title={name}>{name}</strong>{detail ? <small title={detail}>{detail}</small> : null}</span></span>;
+}
+
+function Breadcrumbs({ breadcrumbs, currentDirectoryId, busy, onBrowseDirectory, onBrowseRoots }: {
+  breadcrumbs: SourceDirectory[];
+  currentDirectoryId: string;
+  busy: boolean;
+  onBrowseDirectory(directoryId: string): void;
+  onBrowseRoots(): void;
+}) {
+  const parentId = parentDirectoryId(breadcrumbs, currentDirectoryId);
+  return <nav className="source-breadcrumbs" aria-label="地图目录路径">
+    <button className="breadcrumb-root" type="button" title="地图目录位置" disabled={busy} onClick={onBrowseRoots}><HardDrive size={14} /><span>地图目录</span></button>
+    {breadcrumbs.map((item) => <span className="breadcrumb-item" key={item.directoryId}>
+      <ChevronRight size={14} aria-hidden="true" />
+      <button type="button" disabled={busy || item.directoryId === currentDirectoryId} aria-current={item.directoryId === currentDirectoryId ? "page" : undefined} onClick={() => onBrowseDirectory(item.directoryId)}>{item.name}</button>
+    </span>)}
+    <button className="breadcrumb-up" type="button" title="上一级目录" aria-label="上一级目录" disabled={busy} onClick={() => parentId ? onBrowseDirectory(parentId) : onBrowseRoots()}><FolderUp size={16} /></button>
+  </nav>;
+}
+
+function RootRow({ root, busy, onBrowseDirectory }: { root: SourceRoot; busy: boolean; onBrowseDirectory(directoryId: string): void }) {
+  const canBrowse = root.available && root.directoryId !== null;
+  return <tr className="source-row source-row--directory">
+    <td><SourceName icon={<HardDrive size={18} />} name={root.name} detail={root.directory} /></td>
+    <td>{root.isDefault ? "当前用户默认目录" : root.available ? "已发现的用户目录" : "目录不可访问"}</td>
+    <td>{root.available ? "目录" : "-"}</td>
+    <td><button className="table-command" type="button" disabled={busy || !canBrowse} onClick={() => root.directoryId && onBrowseDirectory(root.directoryId)}>打开</button></td>
+  </tr>;
+}
+
+function DirectoryRow({ directory, busy, onBrowseDirectory }: { directory: SourceDirectory; busy: boolean; onBrowseDirectory(directoryId: string): void }) {
+  return <tr className="source-row source-row--directory">
+    <td><button className="source-entry-button" type="button" disabled={busy} onClick={() => onBrowseDirectory(directory.directoryId)}><SourceName icon={<Folder size={18} />} name={directory.name} detail={directory.relativePath !== directory.name ? directory.relativePath : undefined} /></button></td>
+    <td>文件夹</td>
+    <td>-</td>
+    <td><button className="table-command" type="button" disabled={busy} onClick={() => onBrowseDirectory(directory.directoryId)}>打开</button></td>
+  </tr>;
+}
+
+function FileRow({ source, busy, onSelect }: { source: MapSource; busy: boolean; onSelect(source: MapSource): void }) {
+  return <tr className="source-row source-row--file">
+    <td><SourceName icon={<File size={18} />} name={source.name} detail={source.relativePath !== source.name ? source.relativePath : undefined} /></td>
+    <td>{formatBytes(source.size)}</td>
+    <td>{formatDate(source.modifiedAt)}</td>
+    <td><button className="table-command" type="button" disabled={busy} onClick={() => onSelect(source)}>导入</button></td>
+  </tr>;
+}
+
+/**
+ * The footer control that adds a local folder to the map roots.
+ *
+ * The picker itself is opened by the local service, so the button stays busy
+ * for as long as that dialog is on screen.
+ */
+function AddRootButton({ busy, onAddRoot }: { busy: boolean; onAddRoot(): Promise<void> }) {
+  const [picking, setPicking] = useState(false);
+
+  async function browse(): Promise<void> {
+    if (picking) return;
+    setPicking(true);
+    try {
+      await onAddRoot();
+    } finally {
+      setPicking(false);
+    }
+  }
+
+  return <button className="primary-command" type="button" disabled={busy || picking} onClick={() => void browse()}>
+    <FolderPlus size={16} />{picking ? "正在选择目录..." : "新增目录"}
+  </button>;
+}
+
+export function OpenMapDialog(props: OpenMapDialogProps) {
+  if (!props.open) return null;
+
+  const listing = props.listing;
+  const rootListing = listing && "roots" in listing ? listing : null;
+  const roots = sortedByName(rootListing?.roots ?? []).sort((left, right) => Number(right.isDefault) - Number(left.isDefault));
+  const showingRoots = props.currentDirectoryId === null && roots.length > 0;
+  const directories = sortedByName(listing?.directories ?? []);
+  const sources = [...(listing?.sources ?? [])].sort((left, right) => Date.parse(right.modifiedAt) - Date.parse(left.modifiedAt));
+  const summary = listing ? listingSummary(listing) : { directoryCount: 0, sourceCount: 0 };
+  const directoryIsAvailable = rootListing?.available ?? true;
+  const emptyDirectory = !showingRoots && directoryIsAvailable && directories.length === 0 && sources.length === 0;
+
+  return (
+    <div className="modal-backdrop" role="presentation" onMouseDown={props.onClose}>
+      <section className="map-dialog" role="dialog" aria-modal="true" aria-label="打开地图" onMouseDown={(event) => event.stopPropagation()}>
+        <header className="dialog-header">
+          <div><h2>打开地图</h2></div>
+          <button className="icon-button" type="button" title="关闭" aria-label="关闭" onClick={props.onClose}><X size={18} /></button>
+        </header>
+        <div className="source-browser-body">
+          {props.currentDirectoryId && listing ? <Breadcrumbs breadcrumbs={listing.breadcrumbs} currentDirectoryId={props.currentDirectoryId} busy={props.busy} onBrowseDirectory={props.onBrowseDirectory} onBrowseRoots={props.onBrowseRoots} /> : null}
+          {showingRoots ? <div className="directory-preview"><HardDrive size={16} /><span>已发现 {roots.filter((root) => root.available).length} 个可用地图目录</span></div> : listing ? <div className="directory-preview"><FolderOpen size={16} /><span>{summary.directoryCount} 个子目录</span><span className="directory-preview-separator" aria-hidden="true">·</span><span>{summary.sourceCount} 个地图文件</span></div> : null}
+          {!directoryIsAvailable ? <div className="dialog-empty"><AlertTriangle size={20} /><p>默认地图目录不可用。</p></div> : null}
+          {listing?.truncated ? <div className="dialog-notice">目录条目达到显示上限，请缩小目录内容后刷新。</div> : null}
+          {!listing ? <div className="dialog-empty"><RefreshCw size={20} /><p>正在读取地图目录...</p></div> : null}
+          {showingRoots ? <div className="source-table-wrap"><table className="source-table"><thead><tr><th>地图目录</th><th>来源</th><th>状态</th><th /></tr></thead><tbody>
+            {roots.map((root) => <RootRow key={root.rootId} root={root} busy={props.busy} onBrowseDirectory={props.onBrowseDirectory} />)}
+          </tbody></table></div> : null}
+          {emptyDirectory ? <div className="dialog-empty"><FileInput size={20} /><p>该目录中没有文件夹或可导入的 .data 文件。</p></div> : null}
+          {!showingRoots && directoryIsAvailable && (directories.length > 0 || sources.length > 0) ? <div className="source-table-wrap"><table className="source-table"><thead><tr><th>名称</th><th>内容</th><th>修改时间</th><th /></tr></thead><tbody>
+            {directories.map((directory) => <DirectoryRow key={directory.directoryId} directory={directory} busy={props.busy} onBrowseDirectory={props.onBrowseDirectory} />)}
+            {sources.map((source) => <FileRow key={source.sourceId} source={source} busy={props.busy} onSelect={props.onSelect} />)}
+          </tbody></table></div> : null}
+        </div>
+        <footer className="dialog-footer"><button className="secondary-command" type="button" disabled={props.busy} onClick={props.onRefresh}><RefreshCw size={16} />刷新目录</button><AddRootButton busy={props.busy} onAddRoot={props.onAddRoot} /></footer>
+      </section>
+    </div>
+  );
+}

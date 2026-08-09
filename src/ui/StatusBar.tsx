@@ -1,0 +1,21 @@
+import type { ViewerMetrics, ViewerPhase } from "../api/contracts";
+
+const phaseLabel: Record<ViewerPhase, string> = {
+  "booting-api": "正在连接服务",
+  "loading-config": "正在读取配置",
+  "listing-sources": "正在刷新目录",
+  "source-ready": "等待导入",
+  importing: "正在解析地图",
+  "loading-manifest": "正在读取场景",
+  "fetching-artifacts": "正在下载产物",
+  decoding: "正在解码 Actor",
+  "building-scene": "正在构建场景",
+  ready: "场景已就绪",
+  "exporting-data": "正在验证导出",
+  "export-ready": "导出已准备",
+  error: "发生错误",
+};
+
+export function StatusBar({ phase, metrics }: { phase: ViewerPhase; metrics: ViewerMetrics }) {
+  return <footer className="status-bar"><span className="status-primary"><i className={`status-dot${phase === "error" ? " is-error" : ""}`} />{phaseLabel[phase]}</span><span>chunks {metrics.visibleChunks}/{metrics.totalChunks}</span><span>draw {metrics.drawCalls}</span><span>tris {metrics.triangles.toLocaleString()}</span><span>FPS {metrics.fps}</span><span className="mono">{metrics.camera.map((value) => value.toFixed(1)).join(", ")}</span></footer>;
+}

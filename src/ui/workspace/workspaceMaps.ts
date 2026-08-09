@@ -1,0 +1,73 @@
+import type { ImportedMap } from "../../api/contracts";
+
+export type WorkspaceMapOrigin =
+  | { kind: "source"; sourceId: string; relativePath: string }
+  /**
+   * A map added by the browser uploader that no longer exists. Kept so a
+   * workspace persisted before its removal still restores; such an entry can be
+   * shown and closed, but never re-imported.
+   */
+  | { kind: "upload"; fileName: string };
+
+/**
+ * One map held by the workspace.
+ *
+ * The entry is keyed by `sceneKey` because that is what survives a reload: the
+ * exported artifacts are content addressed and stay on disk, while `sourceId`
+ * is only re-resolvable while the server still has the directory scanned.
+ */
+export interface WorkspaceMapEntry {
+  map: ImportedMap;
+  origin: WorkspaceMapOrigin;
+  openedAt: number;
+  /** The scene is no longer published in the catalog and needs a re-import. */
+  unavailable?: boolean;
+}
+
+/** Add a map, or refresh one already open without disturbing the list order. */
+export function upsertWorkspaceMap(
+  entries: readonly WorkspaceMapEntry[],
+  entry: WorkspaceMapEntry,
+): WorkspaceMapEntry[] {
+  const index = entries.findIndex((current) => current.map.sceneKey === entry.map.sceneKey);
+  if (index < 0) return [...entries, entry];
+  const next = [...entries];
+  next[index] = { map: entry.map, origin: entry.origin, openedAt: entries[index].openedAt };
+  return next;
+}
+
+export function closeWorkspaceMap(
+  entries: readonly WorkspaceMapEntry[],
+  sceneKey: string,
+): WorkspaceMapEntry[] {
+  return entries.filter((entry) => entry.map.sceneKey !== sceneKey);
+}
+
+/** The scene that should take over when the active map is closed. */
+export function nextActiveAfterClose(
+  entries: readonly WorkspaceMapEntry[],
+  sceneKey: string,
+): string | null {
+  const index = entries.findIndex((entry) => entry.map.sceneKey === sceneKey);
+  if (index < 0) return null;
+  const neighbour = entries[index + 1] ?? entries[index - 1] ?? null;
+  return neighbour?.map.sceneKey ?? null;
+}
+
+/**
+ * Check a restored workspace against the published scene catalog.
+ *
+ * A catalog that cannot be read is not evidence of anything, so entries are
+ * left alone and validated again when the user activates them.
+ */
+export function reconcileWithCatalog(
+  entries: readonly WorkspaceMapEntry[],
+  catalog: ReadonlyMap<string, ImportedMap> | null,
+): WorkspaceMapEntry[] {
+  if (!catalog) return [...entries];
+  return entries.map((entry) => {
+    const published = catalog.get(entry.map.sceneKey);
+    if (!published) return entry.unavailable ? entry : { ...entry, unavailable: true };
+    return { map: { ...entry.map, ...published }, origin: entry.origin, openedAt: entry.openedAt };
+  });
+}
