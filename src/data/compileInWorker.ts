@@ -10,13 +10,133 @@ export interface CompiledMap {
   sourceBytes: Uint8Array;
 }
 
+/** Grid blocks handed to the writer; parallel arrays, three values per block. */
+export interface BlockBatch {
+  kind: "blocks";
+  cells: Uint16Array;
+  colors: Uint8Array;
+  itemIds: Uint16Array;
+  /** Compact rotation index shared by the batch: 0-3 for yaw 0/90/180/270. */
+  rotation: number;
+}
+
+/**
+ * Freely placed, uniformly scaled actors -- a picture finer than one block.
+ *
+ * Scale and rotation are shared because a picture is a regular grid of
+ * identical tiles; only the centre and the colour differ per plate.
+ */
+export interface PlateBatch {
+  kind: "plates";
+  /** UE centimetre positions, three per plate. */
+  positions: Float32Array;
+  colors: Uint8Array;
+  itemIds: Uint16Array;
+  /** UE scale applied to every plate. */
+  scale: [number, number, number];
+  /** UE rotation in degrees: pitch, yaw, roll. */
+  rotation: [number, number, number];
+}
+
+export type ActorBatch = BlockBatch | PlateBatch | BoxBatch;
+
+/**
+ * Freely placed actors that each carry their own scale.
+ *
+ * What a voxel model produces: merging the grid into as few actors as possible
+ * gives boxes of every size, so unlike a picture's tiles the scale cannot be
+ * shared. Rotation still can -- a voxel grid is axis aligned.
+ */
+export interface BoxBatch {
+  kind: "boxes";
+  /** UE centimetre locations, three per actor. */
+  positions: Float32Array;
+  /** UE scale, three per actor. */
+  scales: Float32Array;
+  colors: Uint8Array;
+  itemIds: Uint16Array;
+  /** UE rotation in degrees applied to every actor: pitch, yaw, roll. */
+  rotation: [number, number, number];
+}
+
+/**
+ * One actor's placement, mirroring the pack's `TransformSpec`.
+ *
+ * Mode 1 is the compact grid record; mode 2 is the free transform anything off
+ * the grid needs. The editor authors nothing else -- see the pack's writer for
+ * why mode 3 is read but never written.
+ */
+export type TransformSpec =
+  | { mode: 1; cell: [number, number, number]; rotationIndex: number }
+  | {
+    mode: 2;
+    /** Unreal centimetres. */
+    location: [number, number, number];
+    scale: [number, number, number];
+    /** Unreal degrees: pitch, yaw, roll. */
+    rotation: [number, number, number];
+  };
+
+export interface ActorSpec {
+  transform: TransformSpec;
+  itemId: number;
+  actorId?: number;
+  /** Paint colour bytes, or null for an actor that carries no parameters. */
+  color: [number, number, number] | null;
+}
+
+/** A change to an actor the open file already has; omitted fields are kept. */
+export interface ActorEditSpec {
+  index: number;
+  transform?: TransformSpec;
+  itemId?: number;
+  color?: [number, number, number];
+}
+
+export interface MapHeaderPatch {
+  gameMode?: number;
+  mapName?: string;
+  mapSize?: number;
+  skyLevelNameIndex?: number;
+  groundNameIndex?: number;
+}
+
+export interface EditPlan {
+  deleted?: number[];
+  edited?: ActorEditSpec[];
+  added?: ActorSpec[];
+  header?: MapHeaderPatch;
+}
+
+export interface BuiltMap {
+  bytes: Uint8Array;
+  actorCount: number;
+  mapSize: number;
+  gameMode: number;
+  fileVersion: number;
+  /** Only set for an append or an edit: what the source file already held. */
+  sourceActorCount?: number;
+  deletedCount?: number;
+  editedCount?: number;
+  addedCount?: number;
+}
+
+export interface BlankMapOptions {
+  gameMode: number;
+  mapSize: number;
+  mapName: string;
+  skyLevelNameIndex: number;
+  groundNameIndex: number;
+}
+
 interface WorkerReply {
-  type: "compiled" | "error";
+  type: "compiled" | "built" | "error";
   id: number;
   message?: string;
   importedMap?: ImportedMap;
   loadedScene?: { manifestUrl: string; manifest: SceneManifest; actors: ArrayBuffer; navmesh: ArrayBuffer | null };
   sourceBytes?: Uint8Array;
+  written?: BuiltMap;
 }
 
 let worker: Worker | null = null;
@@ -30,15 +150,22 @@ function ensureWorker(): Worker {
 }
 
 /**
- * Compile a `.data` file into a renderable scene inside the protected worker.
+ * Post one request to the protected worker and await its matching reply.
  *
- * `fileBytes` is transferred to the worker, so the caller must not reuse it; the
- * exact bytes come back as `sourceBytes` for re-saving.
+ * Replies are correlated by id rather than by a one-shot listener, because the
+ * worker is shared: a build started while a compile is still running must not
+ * resolve on the other's message.
  */
-export function compileMapFile(fileBytes: ArrayBuffer, displayName: string, signal?: AbortSignal): Promise<CompiledMap> {
+function request<T>(
+  message: Record<string, unknown>,
+  transfer: Transferable[],
+  read: (reply: WorkerReply) => T,
+  failure: string,
+  signal?: AbortSignal,
+): Promise<T> {
   const activeWorker = ensureWorker();
   const id = ++sequence;
-  return new Promise<CompiledMap>((resolve, reject) => {
+  return new Promise<T>((resolve, reject) => {
     const cleanup = (): void => {
       activeWorker.removeEventListener("message", onMessage);
       signal?.removeEventListener("abort", onAbort);
@@ -47,21 +174,108 @@ export function compileMapFile(fileBytes: ArrayBuffer, displayName: string, sign
       if (event.data.id !== id) return;
       cleanup();
       if (event.data.type === "error") {
-        reject(new Error(event.data.message ?? "地图编译失败"));
+        reject(new Error(event.data.message ?? failure));
         return;
       }
-      resolve({
-        importedMap: event.data.importedMap!,
-        loadedScene: event.data.loadedScene!,
-        sourceBytes: event.data.sourceBytes!,
-      });
+      resolve(read(event.data));
     };
     const onAbort = (): void => {
       cleanup();
-      reject(new DOMException("Compile cancelled", "AbortError"));
+      reject(new DOMException("Request cancelled", "AbortError"));
     };
     activeWorker.addEventListener("message", onMessage);
     signal?.addEventListener("abort", onAbort, { once: true });
-    activeWorker.postMessage({ type: "compile", id, fileBytes, displayName, key: assembleKey(), packUrl }, [fileBytes]);
+    activeWorker.postMessage({ ...message, id, key: assembleKey(), packUrl }, transfer);
   });
+}
+
+/**
+ * Compile a `.data` file into a renderable scene inside the protected worker.
+ *
+ * `fileBytes` is transferred to the worker, so the caller must not reuse it; the
+ * exact bytes come back as `sourceBytes` for re-saving.
+ */
+export function compileMapFile(fileBytes: ArrayBuffer, displayName: string, signal?: AbortSignal): Promise<CompiledMap> {
+  return request<CompiledMap>(
+    { type: "compile", fileBytes, displayName },
+    [fileBytes],
+    (reply) => ({
+      importedMap: reply.importedMap!,
+      loadedScene: reply.loadedScene!,
+      sourceBytes: reply.sourceBytes!,
+    }),
+    "地图编译失败",
+    signal,
+  );
+}
+
+/** Every typed array a batch owns, in the order the writer will read them. */
+function batchBuffers(batch: ActorBatch): ArrayBufferLike[] {
+  if (batch.kind === "blocks") return [batch.cells.buffer, batch.colors.buffer, batch.itemIds.buffer];
+  if (batch.kind === "plates") return [batch.positions.buffer, batch.colors.buffer, batch.itemIds.buffer];
+  return [batch.positions.buffer, batch.scales.buffer, batch.colors.buffer, batch.itemIds.buffer];
+}
+
+/**
+ * Write a `.data` file holding `batch`, inside the same protected worker.
+ *
+ * With `sourceBytes` the actors are spliced into that file and everything else
+ * about it is preserved byte for byte; without, a fresh map is written from
+ * `blankOptions`. A list of batches is written back to back, which is how a
+ * generator mixes compact grid records with freely scaled ones. The batches'
+ * typed arrays are transferred, so a caller that still needs them must copy
+ * first.
+ */
+export function buildMapFile(
+  batch: ActorBatch | ActorBatch[],
+  target: { sourceBytes: ArrayBuffer } | { blankOptions: BlankMapOptions },
+  signal?: AbortSignal,
+): Promise<BuiltMap> {
+  const source = "sourceBytes" in target ? target.sourceBytes : undefined;
+  const buffers = (Array.isArray(batch) ? batch : [batch]).flatMap(batchBuffers);
+  return request<BuiltMap>(
+    {
+      type: "build",
+      target: source ? "append" : "blank",
+      batch,
+      sourceBytes: source,
+      blankOptions: "blankOptions" in target ? target.blankOptions : undefined,
+    },
+    [...buffers, ...(source ? [source] : [])] as Transferable[],
+    (reply) => reply.written!,
+    "地图写入失败",
+    signal,
+  );
+}
+
+/**
+ * Rewrite an open `.data` file with the editor's changes.
+ *
+ * Only what the plan names is re-encoded; every other actor and every byte
+ * outside the actor array is spliced from `sourceBytes`, which is transferred
+ * and must not be reused by the caller.
+ */
+export function editMapFile(sourceBytes: ArrayBuffer, plan: EditPlan, signal?: AbortSignal): Promise<BuiltMap> {
+  return request<BuiltMap>(
+    { type: "build", target: "edit", sourceBytes, plan },
+    [sourceBytes],
+    (reply) => reply.written!,
+    "地图保存失败",
+    signal,
+  );
+}
+
+/** Write a fresh map whose contents are exactly `actors`. */
+export function buildMapFromActors(
+  actors: ActorSpec[],
+  blankOptions: BlankMapOptions,
+  signal?: AbortSignal,
+): Promise<BuiltMap> {
+  return request<BuiltMap>(
+    { type: "build", target: "blank", actors, blankOptions },
+    [],
+    (reply) => reply.written!,
+    "地图写入失败",
+    signal,
+  );
 }

@@ -19,6 +19,13 @@ export interface DecodeRequest {
   actorBuffer: ArrayBuffer;
   /** Paintable ItemIDs from the cooked item table, or null when it is absent. */
   paintableItemIds: number[] | null;
+  /**
+   * `[ItemID, M]` for every block that keeps part of its own colour under dye.
+   *
+   * Only the exceptions travel: a block at M = 1 multiplies its material by the
+   * dye and needs no entry. See `instanceColor`.
+   */
+  dyeMasks: [number, number][] | null;
 }
 
 export interface DecodeResponse {

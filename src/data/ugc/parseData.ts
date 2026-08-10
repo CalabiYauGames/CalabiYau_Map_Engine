@@ -144,7 +144,7 @@ function readActor(reader: BinaryReader, actorIndex: number, fileVersion: number
   const transform = readActorTransform(reader, actorIndex);
   const itemId = reader.readU16("actor item ID");
   const actorId = reader.readI32("actor actor ID");
-  reader.readU64("actor unknown value");
+  const unknownValue = reader.readU64("actor unknown value");
   let params: number[] = [];
   if (fileVersion === 3) {
     params = [];
@@ -155,7 +155,7 @@ function readActor(reader: BinaryReader, actorIndex: number, fileVersion: number
     params = new Array(count);
     for (let i = 0; i < count; i += 1) params[i] = reader.readF32("actor parameter");
   }
-  return { transform, itemId, actorId, params };
+  return { transform, itemId, actorId, unknownValue, params };
 }
 
 function skipIntMap(reader: BinaryReader, maxEntries: number): void {
@@ -315,18 +315,27 @@ export function parsePayload(
   const reader = new BinaryReader(file.plaintext, "UGC plaintext");
   const mapName = reader.readFString("map name");
   const mapSize = reader.readU8("map size");
+  const prefixEnd = reader.offset;
   const actorCount = reader.readCount("actor count", limits.maxActors, MIN_ACTOR_SIZE);
+  const actorsStart = reader.offset;
   const actors: ActorRecord[] = new Array(actorCount);
+  // One extra slot, filled with `actorsEnd`, so `[i]..[i + 1]` is actor `i`'s
+  // own bytes for every actor including the last.
+  const actorOffsets = new Uint32Array(actorCount + 1);
   for (let i = 0; i < actorCount; i += 1) {
+    actorOffsets[i] = reader.offset;
     actors[i] = readActor(reader, i, file.fileVersion, limits.maxParamsPerActor);
   }
+  const actorsEnd = reader.offset;
+  actorOffsets[actorCount] = actorsEnd;
 
-  reader.readI32("sky level name index");
-  reader.readI32("ground name index");
+  const skyLevelNameIndex = reader.readI32("sky level name index");
+  const groundNameIndex = reader.readI32("ground name index");
   if (file.fileVersion >= 5) skipIntMap(reader, limits.maxContainerEntries);
   if (file.fileVersion >= 6) skipIntArrayMap(reader, limits.maxContainerEntries, limits.maxContainerValuesPerEntry);
   let navmesh: UgcNavMesh | null = null;
   if (file.fileVersion >= 7) navmesh = readNavmeshBlob(reader, limits.maxNavmeshSize, limits.maxNavmeshTiles);
+  const logicalEnd = reader.offset;
 
   const padding = reader.readRemaining("AES padding");
   if (padding.length > AES_BLOCK_SIZE - 1) throw new UgcMapError(`unexpected ${padding.length} bytes after the version ${file.fileVersion} logical payload`);
@@ -337,7 +346,12 @@ export function parsePayload(
     plaintextSize: file.plaintext.length,
     mapName,
     mapSize,
+    skyLevelNameIndex,
+    groundNameIndex,
     actors,
+    actorOffsets,
     navmesh,
+    plaintext: file.plaintext,
+    sections: { prefixEnd, actorsStart, actorsEnd, logicalEnd },
   };
 }

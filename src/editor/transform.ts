@@ -1,0 +1,191 @@
+/**
+ * Unreal's transform, both ways, for the editor.
+ *
+ * The renderer only ever needs Unreal -> scene, and the pack's `coords.ts` does
+ * that on the way in. An editor needs the trip back: the values a user types
+ * and the file stores are Unreal's degrees and centimetres, while the values a
+ * pointer produces are the scene's. Both directions live here, in the app
+ * bundle, deliberately separate from the pack's copy:
+ *
+ * - The pack's copy is byte-exactness critical. Its expression structure is
+ *   preserved verbatim from `tools/map_baker/coordinate_system.py` so the
+ *   float32 values in a compiled scene match the Python exporter's.
+ * - This copy is interaction critical, and carries an inverse the pack has no
+ *   use for.
+ *
+ * Two copies of a rotation basis is exactly the sort of thing that drifts, so
+ * `editorTransform.test.ts` asserts that this module and `data/ugc/coords.ts`
+ * agree on the forward direction, and that the inverse round-trips.
+ */
+
+export type Vector3 = [number, number, number];
+export type Quaternion = [number, number, number, number];
+type Matrix3 = [Vector3, Vector3, Vector3];
+
+const CENTIMETRES_TO_METRES = 0.01;
+const DEG2RAD = Math.PI / 180;
+const RAD2DEG = 180 / Math.PI;
+/** The scene basis: X mirrors, Y and Z trade places. */
+const BASIS: Matrix3 = [
+  [-1, 0, 0],
+  [0, 0, 1],
+  [0, -1, 0],
+];
+/**
+ * How close to a whole degree counts as one.
+ *
+ * A quarter turn that survives quaternion -> matrix -> asin comes back as
+ * 89.99999999999999, and an editor that then writes 89.99999999999999 into the
+ * file has quietly stopped producing the compact records the game writes for
+ * placed blocks. The tolerance is far above the noise and far below any angle
+ * a user could mean.
+ */
+const ANGLE_EPSILON = 1e-6;
+
+export function ueLocationToScene(location: readonly number[]): Vector3 {
+  return [-location[0] * CENTIMETRES_TO_METRES, location[2] * CENTIMETRES_TO_METRES, -location[1] * CENTIMETRES_TO_METRES];
+}
+
+export function sceneToUeLocation(point: readonly number[]): Vector3 {
+  return [-point[0] / CENTIMETRES_TO_METRES, -point[2] / CENTIMETRES_TO_METRES, point[1] / CENTIMETRES_TO_METRES];
+}
+
+/** Unreal's XYZ scale in the scene's axes -- self-inverse, so one function. */
+export function swapScaleAxes(scale: readonly number[]): Vector3 {
+  return [scale[0], scale[2], scale[1]];
+}
+
+function transpose(m: Matrix3): Matrix3 {
+  return [
+    [m[0][0], m[1][0], m[2][0]],
+    [m[0][1], m[1][1], m[2][1]],
+    [m[0][2], m[1][2], m[2][2]],
+  ];
+}
+
+function multiply(left: Matrix3, right: Matrix3): Matrix3 {
+  const out: Matrix3 = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
+  for (let row = 0; row < 3; row += 1) {
+    for (let column = 0; column < 3; column += 1) {
+      out[row][column] = left[row][0] * right[0][column] + left[row][1] * right[1][column] + left[row][2] * right[2][column];
+    }
+  }
+  return out;
+}
+
+/** `FRotator` as a matrix, in Unreal's own left-handed frame. */
+function unrealRotationMatrix(rotation: readonly number[]): Matrix3 {
+  const [pitch, yaw, roll] = rotation;
+  const sp = Math.sin(pitch * DEG2RAD);
+  const cp = Math.cos(pitch * DEG2RAD);
+  const sy = Math.sin(yaw * DEG2RAD);
+  const cy = Math.cos(yaw * DEG2RAD);
+  const sr = Math.sin(roll * DEG2RAD);
+  const cr = Math.cos(roll * DEG2RAD);
+  return [
+    [cp * cy, sr * sp * cy - cr * sy, -(cr * sp * cy + sr * sy)],
+    [cp * sy, sr * sp * sy + cr * cy, cy * sr - cr * sp * sy],
+    [sp, -sr * cp, cr * cp],
+  ];
+}
+
+/** The same rotation seen from the scene's basis. */
+function sceneRotationMatrix(rotation: readonly number[]): Matrix3 {
+  return multiply(multiply(BASIS, unrealRotationMatrix(rotation)), transpose(BASIS));
+}
+
+function normalizeQuaternion(q: Quaternion): Quaternion {
+  const length = Math.hypot(q[0], q[1], q[2], q[3]);
+  if (!Number.isFinite(length) || length <= 0) throw new Error("rotation quaternion cannot be normalized");
+  const n: Quaternion = [q[0] / length, q[1] / length, q[2] / length, q[3] / length];
+  // A quaternion and its negation are the same rotation; fixing the sign keeps
+  // two equal rotations comparable field by field.
+  return n[3] < 0 ? [-n[0], -n[1], -n[2], -n[3]] : n;
+}
+
+function quaternionFromMatrix(m: Matrix3): Quaternion {
+  const [m00, m01, m02] = m[0];
+  const [m10, m11, m12] = m[1];
+  const [m20, m21, m22] = m[2];
+  const trace = m00 + m11 + m22;
+  if (trace > 0) {
+    const scale = Math.sqrt(trace + 1) * 2;
+    return normalizeQuaternion([(m21 - m12) / scale, (m02 - m20) / scale, (m10 - m01) / scale, 0.25 * scale]);
+  }
+  if (m00 > m11 && m00 > m22) {
+    const scale = Math.sqrt(1 + m00 - m11 - m22) * 2;
+    return normalizeQuaternion([0.25 * scale, (m01 + m10) / scale, (m02 + m20) / scale, (m21 - m12) / scale]);
+  }
+  if (m11 > m22) {
+    const scale = Math.sqrt(1 + m11 - m00 - m22) * 2;
+    return normalizeQuaternion([(m01 + m10) / scale, 0.25 * scale, (m12 + m21) / scale, (m02 - m20) / scale]);
+  }
+  const scale = Math.sqrt(1 + m22 - m00 - m11) * 2;
+  return normalizeQuaternion([(m02 + m20) / scale, (m12 + m21) / scale, 0.25 * scale, (m10 - m01) / scale]);
+}
+
+function matrixFromQuaternion(q: Quaternion): Matrix3 {
+  const [x, y, z, w] = normalizeQuaternion([...q] as Quaternion);
+  const xx = x * x;
+  const yy = y * y;
+  const zz = z * z;
+  return [
+    [1 - 2 * (yy + zz), 2 * (x * y - w * z), 2 * (x * z + w * y)],
+    [2 * (x * y + w * z), 1 - 2 * (xx + zz), 2 * (y * z - w * x)],
+    [2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (xx + yy)],
+  ];
+}
+
+export function ueRotationToQuaternion(rotation: readonly number[]): Quaternion {
+  return quaternionFromMatrix(sceneRotationMatrix(rotation));
+}
+
+/** Fold an angle into [0, 360), then clean up float noise around whole degrees. */
+export function normalizeAngle(degrees: number): number {
+  if (!Number.isFinite(degrees)) return 0;
+  const folded = ((degrees % 360) + 360) % 360;
+  const rounded = Math.round(folded);
+  const snapped = Math.abs(folded - rounded) < ANGLE_EPSILON ? rounded : folded;
+  return snapped === 360 ? 0 : snapped;
+}
+
+/**
+ * Recover the `FRotator` behind a scene-space rotation.
+ *
+ * `Rue = Bᵀ · M · B` undoes the basis change, and the rotator falls out of that
+ * matrix the way Unreal builds it: the third row is `(sin p, -sin r cos p,
+ * cos r cos p)`, so pitch is an arcsine and the other two are arctangents.
+ * Straight up or down is the degenerate case -- pitch at ±90 leaves yaw and
+ * roll turning about the same axis -- and there the whole turn is given to yaw,
+ * which is the convention the compact rotations already use.
+ */
+export function quaternionToUeRotation(quaternion: Quaternion): Vector3 {
+  const m = multiply(multiply(transpose(BASIS), matrixFromQuaternion(quaternion)), BASIS);
+  const sinPitch = Math.min(1, Math.max(-1, m[2][0]));
+  const pitch = Math.asin(sinPitch);
+  const cosPitch = Math.cos(pitch);
+  const [yaw, roll] = Math.abs(cosPitch) > 1e-6
+    ? [Math.atan2(m[1][0], m[0][0]), Math.atan2(-m[2][1], m[2][2])]
+    : [Math.atan2(-m[0][1], m[1][1]), 0];
+  return [signedAngle(pitch * RAD2DEG), normalizeAngle(yaw * RAD2DEG), signedAngle(roll * RAD2DEG)];
+}
+
+/** The same fold, but into (-180, 180] -- how pitch and roll read to a user. */
+export function signedAngle(degrees: number): number {
+  const folded = normalizeAngle(degrees);
+  return folded > 180 ? folded - 360 : folded;
+}
+
+/** The compact rotation index a yaw-only quarter turn maps to, or null. */
+export function compactRotationIndex(rotation: readonly number[]): number | null {
+  const [pitch, yaw, roll] = [signedAngle(rotation[0]), normalizeAngle(rotation[1]), signedAngle(rotation[2])];
+  if (pitch !== 0 || roll !== 0) return null;
+  return yaw % 90 === 0 ? (yaw / 90) % 4 : null;
+}
+
+export const COMPACT_ROTATIONS: readonly Vector3[] = [
+  [0, 0, 0],
+  [0, 90, 0],
+  [0, 180, 0],
+  [0, 270, 0],
+];

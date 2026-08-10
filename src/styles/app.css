@@ -10,6 +10,13 @@
 html, body, #root { width: 100%; min-width: 0; height: 100%; margin: 0; overflow: hidden; }
 button, input { font: inherit; }
 button { color: inherit; }
+/* The chrome is furniture, not prose: a drag that starts on a panel edge or in
+   the viewport must not smear a highlight across everything it passes over, and
+   a double click on a button must not select its label. What is worth copying
+   -- the machine-readable readouts and every field -- opts back in, and
+   `ui/pointerGuards` lets the browser's own menu through in just those places. */
+body { user-select: none; }
+input, textarea, .mono, .inspector dd, .settings-facts dd { user-select: text; }
 
 .app-shell { display: grid; grid-template-rows: 48px minmax(0, 1fr) 28px; width: 100%; height: 100%; background: #111518; }
 .top-toolbar { display: flex; align-items: center; gap: 12px; min-width: 0; padding: 0 10px; border-bottom: 1px solid #303941; background: #171d22; }
@@ -32,6 +39,7 @@ button { color: inherit; }
 .activity-button.is-active { border-left-color: #6fcfc2; color: #e8f8f5; }
 .activity-button:focus-visible { outline: 2px solid #6fcfc2; outline-offset: -3px; }
 .activity-badge { position: absolute; right: 5px; bottom: 5px; min-width: 14px; padding: 0 3px; border-radius: 7px; background: #2f6f68; color: #eafffb; font-size: 9px; line-height: 13px; text-align: center; }
+.activity-spacer { flex: 1; min-height: 8px; }
 .panel-handle { position: absolute; z-index: 4; top: 12px; right: 0; display: flex; flex-direction: column; align-items: center; gap: 7px; width: 24px; padding: 9px 0; border: 1px solid #303941; border-right: 0; border-radius: 5px 0 0 5px; background: #1b2429; color: #93a4a9; cursor: pointer; }
 .panel-handle:hover { background: #24333a; color: #dff2f0; }
 .panel-handle:focus-visible { outline: 2px solid #6fcfc2; outline-offset: 2px; }
@@ -155,6 +163,237 @@ button { color: inherit; }
 .primary-command { border: 1px solid #3d9188; background: #23645e; color: #ecfffb; }.primary-command:hover:not(:disabled) { background: #2a7770; }
 .secondary-command { border: 1px solid #45545b; background: #20292f; color: #d1dcde; }.secondary-command:hover:not(:disabled) { background: #29363b; }
 .primary-command:disabled, .secondary-command:disabled { opacity: .45; cursor: not-allowed; }
+.settings-dialog { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; width: min(760px, 100%); height: min(566px, calc(100dvh - 32px)); overflow: hidden; border: 1px solid #45545b; border-radius: 6px; background: #1a2126; box-shadow: 0 18px 50px rgb(0 0 0 / 46%); }
+.settings-body { display: grid; grid-template-columns: 168px minmax(0, 1fr); min-height: 0; }
+.settings-nav { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 10px 8px; border-right: 1px solid #2d383f; background: #171e23; }
+.settings-nav button { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 32px; padding: 0 9px; border: 0; border-radius: 4px; background: transparent; color: #b3c1c5; cursor: pointer; font-size: 13px; text-align: left; white-space: nowrap; }
+.settings-nav button:hover { background: #222e33; color: #eaf6f5; }
+.settings-nav button[aria-current="page"] { background: #1d3939; color: #a7ece2; }
+.settings-nav button:focus-visible { outline: 2px solid #6fcfc2; outline-offset: -2px; }
+.settings-nav svg { display: block; flex: 0 0 auto; color: #72cfc3; }
+.settings-pane { min-width: 0; min-height: 0; overflow: auto; }
+.settings-section { padding: 13px 16px 15px; border-bottom: 1px solid #2b353c; }
+.settings-section:last-child { border-bottom: 0; }
+.settings-section h3 { margin: 0; color: #87cfc5; font-size: 11px; font-weight: 700; text-transform: uppercase; }
+.setting-row { display: grid; grid-template-columns: minmax(0, 1fr) 206px; gap: 16px; align-items: center; padding: 10px 0; border-bottom: 1px solid #232d33; }
+.setting-row:last-child { border-bottom: 0; padding-bottom: 0; }
+.setting-copy { display: grid; gap: 3px; min-width: 0; }
+.setting-copy label { color: #dbe5e7; font-size: 13px; }
+.setting-copy small { color: #8a9ca1; font-size: 11px; line-height: 1.55; }
+.setting-control { display: flex; align-items: center; justify-content: flex-end; gap: 10px; min-width: 0; }
+.setting-control input[type="range"] { flex: 1; min-width: 0; margin: 0; accent-color: #6fcfc2; }
+.setting-control input:focus-visible { outline: 2px solid #6fcfc2; outline-offset: 3px; }
+.setting-value { flex: 0 0 auto; min-width: 60px; color: #a7ece2; font-family: "Cascadia Mono", Consolas, monospace; font-size: 11px; text-align: right; }
+.setting-checkbox { width: 16px; height: 16px; margin: 0; accent-color: #3d9188; cursor: pointer; }
+.setting-color { width: 46px; height: 26px; padding: 0; border: 1px solid #45545b; border-radius: 4px; background: transparent; cursor: pointer; }
+.setting-row.is-disabled .setting-copy { opacity: 55%; }
+.setting-row.is-disabled .setting-control input { cursor: not-allowed; opacity: 45%; }
+.settings-note { margin: 9px 0 0; color: #8fa2a7; font-size: 12px; line-height: 1.65; }
+.settings-warning { display: flex; align-items: flex-start; gap: 8px; margin: 10px 0 0; padding: 9px 11px; border: 1px solid #8a6a34; border-radius: 4px; background: #2c2415; color: #f0d8a8; font-size: 12px; line-height: 1.65; }
+.settings-warning svg { flex: 0 0 auto; margin-top: 2px; color: #e8b45c; }
+.settings-error { margin: 10px 0 0; padding: 8px 10px; border: 1px solid #944d4a; border-radius: 4px; background: #33211f; color: #ffd8d3; font-size: 12px; }
+.settings-empty { display: flex; align-items: center; gap: 9px; margin: 10px 0 0; padding: 12px; border: 1px dashed #3a4750; border-radius: 5px; color: #98abaf; font-size: 12px; }
+.settings-facts { display: grid; gap: 9px; margin: 11px 0 0; }
+.settings-facts > div { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 10px; }
+.settings-facts dt { color: #8a9aa0; font-size: 12px; }
+.settings-facts dd { min-width: 0; margin: 0; color: #dce5e7; font-size: 12px; line-height: 1.5; }
+.settings-keys { display: grid; gap: 8px; margin: 11px 0 0; padding: 0; list-style: none; }
+.settings-keys li { display: grid; grid-template-columns: 148px minmax(0, 1fr); gap: 10px; align-items: baseline; color: #c6d2d4; font-size: 12px; }
+.settings-keys li > span:first-child { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px; color: #9dafb3; }
+kbd { display: inline-block; min-width: 18px; padding: 1px 5px; border: 1px solid #47565d; border-bottom-width: 2px; border-radius: 3px; background: #232e34; color: #dbe7e8; font-family: "Cascadia Mono", Consolas, monospace; font-size: 11px; text-align: center; }
+.settings-roots { display: grid; gap: 7px; margin: 11px 0 0; padding: 0; list-style: none; }
+.settings-root { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 8px 8px 8px 10px; border: 1px solid #2f3a41; border-radius: 5px; background: #1d262b; }
+.settings-root.is-unavailable { border-color: #6b4340; }
+.settings-root-icon { display: inline-flex; flex: 0 0 auto; color: #72cfc3; }
+.settings-root.is-unavailable .settings-root-icon { color: #d8938d; }
+.settings-root-copy { display: grid; flex: 1; min-width: 0; }
+.settings-root-copy strong, .settings-root-copy small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.settings-root-copy strong { color: #dfe9ea; font-size: 13px; font-weight: 550; }
+.settings-root-copy small { margin-top: 2px; color: #86999e; font-size: 11px; }
+.settings-root.is-unavailable .settings-root-copy small { color: #d8938d; }
+.settings-root-confirm { display: inline-flex; align-items: center; gap: 6px; flex: 0 0 auto; color: #ecd797; font-size: 12px; white-space: nowrap; }
+.settings-root-confirm .table-command, .settings-root-confirm .secondary-command { min-height: 24px; padding: 0 8px; }
+.settings-actions { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.settings-section .settings-actions { margin-top: 12px; }
+.settings-confirm-copy { color: #ecd797; font-size: 12px; }
+.setting-number { width: 68px; min-height: 28px; padding: 0 7px; border: 1px solid #45545b; border-radius: 4px; background: #1b2429; color: #dfe9ea; font-family: "Cascadia Mono", Consolas, monospace; font-size: 12px; text-align: right; }
+.setting-select { min-width: 0; max-width: 100%; min-height: 28px; padding: 0 6px; border: 1px solid #45545b; border-radius: 4px; background: #1b2429; color: #dfe9ea; font-size: 12px; }
+.setting-number:focus-visible, .setting-select:focus-visible { outline: 2px solid #6fcfc2; outline-offset: 1px; }
+.setting-control--triple { gap: 6px; }
+.setting-control--triple .setting-number { width: 100%; min-width: 0; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* Tools panel */
+.tool-list { display: grid; gap: 8px; margin: 0; padding: 4px 12px 12px; list-style: none; }
+.tool-card { display: grid; gap: 6px; border: 1px solid #2f3a41; border-radius: 5px; background: #1d262b; }
+.tool-card-button { display: flex; align-items: flex-start; gap: 9px; width: 100%; padding: 10px; border: 0; border-radius: 5px; background: transparent; color: inherit; cursor: pointer; text-align: left; }
+.tool-card-button:hover:not(:disabled) { background: #24333a; }
+.tool-card-button:disabled { cursor: not-allowed; opacity: .5; }
+.tool-card-button:focus-visible { outline: 2px solid #6fcfc2; outline-offset: -2px; }
+.tool-card-icon { display: inline-flex; flex: 0 0 auto; margin-top: 1px; color: #72cfc3; }
+.tool-card-copy { display: grid; gap: 3px; min-width: 0; }
+.tool-card-copy strong { color: #dfe9ea; font-size: 13px; font-weight: 550; }
+.tool-card-copy small { color: #8ea1a6; font-size: 11px; line-height: 1.55; }
+.tool-card-note { margin: 0; padding: 0 10px 9px; color: #ecd797; font-size: 11px; }
+.tool-panel-note { display: flex; align-items: baseline; gap: 5px; margin: 0; padding: 0 14px 12px; color: #8fa2a7; font-size: 11px; line-height: 1.6; }
+
+/* Map settings: a form in a column too narrow for the dialog's label/value grid,
+   so every control sits under its own label. It scrolls rather than pushing the
+   generators off a short window. */
+.workspace-section--scroll { flex: 0 1 auto; overflow: auto; }
+.map-settings { display: grid; gap: 9px; padding: 4px 14px 12px; }
+.map-setting { display: grid; gap: 4px; min-width: 0; }
+.map-setting label { color: #dbe5e7; font-size: 12px; }
+.map-setting small { color: #8a9ca1; font-size: 11px; line-height: 1.5; overflow-wrap: anywhere; }
+.setting-text { min-width: 0; min-height: 28px; padding: 0 7px; border: 1px solid #45545b; border-radius: 4px; background: #1b2429; color: #dfe9ea; font-size: 12px; }
+.setting-text::placeholder { color: #6e8087; }
+.setting-text:focus-visible { outline: 2px solid #6fcfc2; outline-offset: 1px; }
+.map-settings .settings-error { margin: 0; }
+.map-settings-note { margin: 0; color: #8fa2a7; font-size: 11px; line-height: 1.6; }
+.map-settings-current { display: grid; gap: 8px; padding: 9px 10px; border: 1px solid #2f3a41; border-radius: 5px; background: #1d262b; }
+.map-settings-current p { margin: 0; color: #a9bcc0; font-size: 11px; line-height: 1.65; }
+.map-settings-current strong { color: #dfe9ea; font-weight: 550; }
+.map-settings-warning { display: flex; align-items: baseline; gap: 5px; color: #ecd797 !important; }
+.map-settings-actions { display: flex; gap: 8px; }
+.map-settings-actions button { min-height: 28px; }
+.map-settings-actions .primary-command { flex: 1; }
+
+/* Image-to-painting dialog */
+.tool-dialog { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; width: min(1040px, 100%); height: min(680px, calc(100dvh - 32px)); overflow: hidden; border: 1px solid #45545b; border-radius: 6px; background: #1a2126; box-shadow: 0 18px 50px rgb(0 0 0 / 46%); }
+.tool-dialog-body { display: grid; grid-template-columns: minmax(0, 1fr) 372px; min-height: 0; }
+.tool-preview-pane { display: flex; flex-direction: column; gap: 12px; min-width: 0; min-height: 0; padding: 14px; overflow: auto; border-right: 1px solid #2d383f; background: #151c21; }
+.image-preview-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; min-height: 0; }
+.image-preview { display: grid; gap: 7px; justify-items: center; min-width: 0; margin: 0; }
+/* Both panes fill their column so a tiny source and its result stay comparable:
+   a 4x4 sprite would otherwise render as a four-pixel dot beside its preview. */
+.image-preview img, .image-preview canvas { width: 100%; max-height: 34vh; border: 1px solid #33414a; border-radius: 4px; background: repeating-conic-gradient(#232d33 0% 25%, #1a2228 0% 50%) 50% / 14px 14px; object-fit: contain; }
+/* One block is one pixel: smoothing the preview would hide the banding the
+   solver is being judged on. */
+.image-preview canvas { image-rendering: pixelated; }
+.image-preview figcaption { color: #8ea1a6; font-size: 11px; }
+.image-dropzone { display: grid; place-content: center; justify-items: center; gap: 8px; min-height: 220px; padding: 24px; border: 1px dashed #3d4c55; border-radius: 6px; background: #182026; color: #9aacb0; cursor: pointer; }
+.image-dropzone:hover { border-color: #4c8e86; background: #1c272d; }
+.image-dropzone:focus-visible { outline: 2px solid #6fcfc2; outline-offset: 2px; }
+.image-dropzone svg { color: #72cfc3; }
+.image-dropzone strong { color: #dfe9ea; font-size: 14px; }
+.image-dropzone span { max-width: 320px; font-size: 12px; line-height: 1.55; text-align: center; }
+.tool-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(124px, 1fr)); gap: 8px 14px; margin: 0; padding: 11px 12px; border: 1px solid #2b353c; border-radius: 5px; background: #1a2227; }
+.tool-stats > div { display: grid; gap: 2px; min-width: 0; }
+.tool-stats dt { color: #8a9aa0; font-size: 11px; }
+.tool-stats dd { margin: 0; overflow: hidden; color: #cfe6e2; font-family: "Cascadia Mono", Consolas, monospace; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.tool-stats--mix { margin-top: -4px; }
+.tool-stats--mix dt { display: flex; align-items: center; color: #a9bcc0; }
+.tool-stats--mix .swatch { margin-right: 5px; }
+/* The model generator's preview is a live scene, not an image: it holds a
+   canvas the renderer sizes itself, so the box is what has to have a height. */
+.voxel-preview { flex: 1 1 auto; min-height: 0; }
+.voxel-preview-canvas { width: 100%; height: min(46vh, 420px); min-height: 200px; overflow: hidden; border: 1px solid #33414a; border-radius: 4px; background: repeating-conic-gradient(#232d33 0% 25%, #1a2228 0% 50%) 50% / 14px 14px; cursor: grab; touch-action: none; }
+.voxel-preview-canvas:active { cursor: grabbing; }
+.voxel-preview-canvas canvas { display: block; width: 100%; height: 100%; }
+/* A stacked row: the control is a list too wide to sit in the value column. */
+.setting-row--stacked { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.block-pool { display: grid; gap: 1px; max-height: 168px; margin: 0; padding: 4px; overflow: auto; border: 1px solid #2f3a41; border-radius: 5px; background: #171e23; list-style: none; }
+.block-pool-row { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 2px 4px; border-radius: 3px; }
+.block-pool-row.is-editing { background: #1d3939; }
+.block-pool-name { display: flex; align-items: center; flex: 1; min-width: 0; padding: 3px 2px; border: 0; background: transparent; color: #c8d5d7; cursor: pointer; font-size: 12px; text-align: left; }
+.block-pool-name:hover { color: #eaf6f5; }
+.block-pool-name:focus-visible { outline: 2px solid #6fcfc2; outline-offset: -2px; }
+.block-pool-row.is-editing .block-pool-name { color: #a7ece2; }
+.block-pool-mask { flex: 0 0 auto; color: #8a9ca1; font-size: 11px; }
+.tool-controls { min-width: 0; min-height: 0; overflow: auto; }
+.tool-controls .setting-row { grid-template-columns: minmax(0, 1fr) 168px; }
+.tool-footer-note { min-width: 0; overflow: hidden; color: #8fa2a7; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Editor */
+.activity-button.is-armed { color: #ffd166; }
+.activity-button.is-armed::after { content: ""; position: absolute; top: 6px; right: 6px; width: 5px; height: 5px; border-radius: 50%; background: #ffd166; }
+.status-edit { color: #a7ece2; }
+.editor-body { display: flex; flex-direction: column; min-height: 0; overflow: auto; }
+/* The editor is the tallest column in the app -- five sections and a palette --
+   and a flex item shrinks before its container scrolls. Every section sets
+   `min-height: 0`, so without this the sections squash below their own content
+   and the palette's rows draw straight through the counts underneath them.
+   Sections keep their natural height and the column scrolls instead. */
+.editor-body > .workspace-section { flex: 0 0 auto; }
+/* Pinned, because it holds the two things wanted at any moment of a build --
+   the undo pair and 保存 -- and it is now a long scroll from the top. Opaque,
+   so what scrolls under it is hidden rather than showing through. */
+.editor-body > .editor-footer { position: sticky; z-index: 1; bottom: 0; border-top: 1px solid #2b353c; background: #171d22; }
+.editor-tools { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; padding: 4px 12px 12px; }
+/* Directly under the tools it modifies, rather than a section away: it changes
+   what a drag with any of them does, and the gap of a second block would read
+   as a change of subject. */
+.editor-tools--modes { padding-top: 0; }
+.editor-tool { display: flex; align-items: center; gap: 7px; min-height: 32px; padding: 0 8px; border: 1px solid #2f3a41; border-radius: 4px; background: #1d262b; color: #c4d1d4; cursor: pointer; font-size: 12px; }
+.editor-tool:hover:not(:disabled) { background: #24333a; color: #eaf6f5; }
+.editor-tool.is-active { border-color: #3c837e; background: #1d3939; color: #a7ece2; }
+.editor-tool:disabled { cursor: not-allowed; opacity: .45; }
+.editor-tool:focus-visible { outline: 2px solid #6fcfc2; outline-offset: 2px; }
+.editor-tool span { flex: 1; min-width: 0; text-align: left; }
+.editor-tool kbd { min-width: 16px; padding: 0 4px; font-size: 10px; }
+.editor-fields { display: grid; gap: 10px; padding: 4px 12px 8px; }
+.editor-field { display: grid; grid-template-columns: 56px minmax(0, 1fr); gap: 10px; align-items: center; }
+.editor-field > label { color: #8a9aa0; font-size: 12px; }
+.editor-field-control { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.editor-field-control input[type="range"] { flex: 1; min-width: 0; margin: 0; accent-color: #6fcfc2; }
+.editor-hex { width: 84px; text-align: left; text-transform: lowercase; }
+/* What the dye will really look like: the colour picker's value multiplied
+   into the block's own, which is what the game draws. */
+.paint-preview { display: inline-flex; align-items: center; gap: 2px; margin-left: auto; color: #8a9ca1; font-size: 11px; white-space: nowrap; }
+.paint-preview .swatch { width: 11px; height: 11px; margin-right: 4px; }
+.editor-quarter { min-width: 38px; min-height: 26px; padding: 0 4px; border: 1px solid #2f3a41; border-radius: 4px; background: #1b2429; color: #b9c7ca; cursor: pointer; font-size: 11px; }
+.editor-quarter:hover:not(:disabled) { background: #24333a; color: #eaf6f5; }
+.editor-quarter.is-active { border-color: #3c837e; background: #1d3939; color: #a7ece2; }
+.editor-quarter:disabled { cursor: not-allowed; opacity: .45; }
+.editor-note { display: flex; align-items: baseline; gap: 5px; margin: 0; padding: 0 14px 10px; color: #8fa2a7; font-size: 11px; line-height: 1.6; }
+.editor-note.is-dirty { color: #ecd797; }
+.editor-footer { border-bottom: 0; }
+.editor-counts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; margin: 0; padding: 4px 12px 10px; }
+.editor-counts > div { display: grid; gap: 2px; min-width: 0; }
+.editor-counts dt { color: #8a9aa0; font-size: 10px; }
+.editor-counts dd { margin: 0; color: #cfe6e2; font-family: "Cascadia Mono", Consolas, monospace; font-size: 12px; }
+.editor-actions { display: flex; gap: 6px; padding: 0 12px 8px; }
+.editor-actions > button { flex: 1; min-width: 0; min-height: 28px; padding: 0 6px; }
+.editor-selection-actions { display: flex; gap: 6px; margin-top: 12px; }
+.editor-selection-actions > button { flex: 1; min-width: 0; min-height: 28px; padding: 0; }
+.secondary-command.is-danger { border-color: #7a4744; background: #2f2220; color: #f3c3bd; }
+.secondary-command.is-danger:hover:not(:disabled) { background: #3d2b28; }
+/* Armed rather than merely available: the paste button stays lit for as long as
+   the stamp is following the pointer, which is the only thing on screen that
+   says a click will drop it. */
+.secondary-command.is-active { border-color: #3c837e; background: #1d3939; color: #a7ece2; }
+.secondary-command.is-active:hover:not(:disabled) { background: #244745; }
+.editor-vector { display: grid; gap: 5px; margin-top: 12px; }
+.editor-vector-label { color: #8a9aa0; font-size: 12px; }
+.editor-vector > div { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; }
+.editor-vector-axis { display: grid; gap: 3px; min-width: 0; }
+.editor-vector-axis span { color: #7d9096; font-size: 10px; }
+.editor-vector-axis .setting-number { width: 100%; min-width: 0; }
+
+/* Item palette */
+.item-palette { display: flex; flex-direction: column; min-height: 0; gap: 8px; padding: 4px 12px 12px; }
+.palette-search { display: flex; align-items: center; gap: 6px; min-height: 28px; padding: 0 8px; border: 1px solid #2f3a41; border-radius: 4px; background: #171e23; color: #7c9095; }
+.palette-search input { flex: 1; min-width: 0; border: 0; background: transparent; color: #dfe9ea; font-size: 12px; outline: none; }
+.palette-search:focus-within { border-color: #3c837e; }
+.palette-filters { display: flex; flex-wrap: wrap; gap: 4px; }
+.palette-filters button { min-height: 22px; padding: 0 7px; border: 1px solid #2f3a41; border-radius: 11px; background: #1b2429; color: #9fb0b4; cursor: pointer; font-size: 11px; }
+.palette-filters button:hover { background: #24333a; color: #eaf6f5; }
+.palette-filters button.is-active { border-color: #3c837e; background: #1d3939; color: #a7ece2; }
+.palette-recent { display: grid; gap: 5px; }
+.palette-recent h4 { margin: 0; color: #7d9096; font-size: 10px; font-weight: 600; text-transform: uppercase; }
+.palette-recent > div { display: flex; flex-wrap: wrap; gap: 4px; }
+.palette-chip { max-width: 100%; overflow: hidden; min-height: 22px; padding: 0 7px; border: 1px solid #2f3a41; border-radius: 4px; background: #1b2429; color: #c2ced1; cursor: pointer; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.palette-chip:hover { background: #24333a; }
+.palette-chip.is-active { border-color: #3c837e; background: #1d3939; color: #a7ece2; }
+.palette-list { flex: 1; min-height: 96px; max-height: 42vh; margin: 0; padding: 2px; overflow: auto; border: 1px solid #2f3a41; border-radius: 4px; background: #171e23; list-style: none; }
+.palette-row { display: flex; align-items: center; gap: 6px; width: 100%; min-height: 26px; padding: 0 6px; border: 0; border-radius: 3px; background: transparent; color: #c2ced1; cursor: pointer; font-size: 12px; text-align: left; }
+.palette-row:hover { background: #222e32; color: #eaf6f5; }
+.palette-row.is-active { background: #1d3939; color: #a7ece2; }
+.palette-row:focus-visible { outline: 2px solid #6fcfc2; outline-offset: -2px; }
+.palette-row-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.palette-row-flag { flex: 0 0 auto; color: #72cfc3; }
+.palette-row-warn { flex: 0 0 auto; color: #e8b45c; }
+.palette-row-id { flex: 0 0 auto; color: #7d9096; font-family: "Cascadia Mono", Consolas, monospace; font-size: 10px; }
 
 @keyframes spin { to { transform: rotate(360deg); } }
 
@@ -167,6 +406,11 @@ button { color: inherit; }
   .workspace-panel { position: absolute; z-index: 4; top: 8px; bottom: 8px; left: 50px; width: min(268px, calc(100vw - 16px)) !important; border: 1px solid #3e4d54; box-shadow: 0 10px 28px rgb(0 0 0 / 34%); }
   .workspace-resizer { display: none; }
   .workspace-entry-close { opacity: 1; }
+  .tool-dialog { height: min(680px, calc(100dvh - 24px)); }
+  .tool-dialog-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  .tool-preview-pane { border-right: 0; border-bottom: 1px solid #2d383f; }
+  .image-preview img, .image-preview canvas { max-height: 22vh; }
+  .voxel-preview-canvas { height: min(30vh, 280px); }
   .status-bar { gap: 10px; }.status-bar > span:not(.status-primary):nth-of-type(4), .status-bar > span:not(.status-primary):nth-of-type(5) { display: none; }
 }
 
@@ -174,8 +418,18 @@ button { color: inherit; }
   .brand-mark span, .tool-button span { display: none; }
   .top-toolbar { justify-content: space-between; }.toolbar-group { flex: 0 0 auto; }.toolbar-group--scene { order: 3; }.toolbar-spacer { flex: 1; }
   .map-dialog { max-height: calc(100dvh - 20px); }.modal-backdrop { padding: 10px; }
+  .settings-dialog { height: min(566px, calc(100dvh - 20px)); }
+  .settings-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  .settings-nav { flex-direction: row; overflow-x: auto; padding: 8px; border-right: 0; border-bottom: 1px solid #2d383f; }
+  .setting-row { grid-template-columns: minmax(0, 1fr); gap: 9px; }
+  .setting-control { justify-content: flex-start; }
+  .settings-keys li, .settings-facts > div { grid-template-columns: minmax(0, 1fr); gap: 4px; }
   .source-table th:nth-child(2), .source-table td:nth-child(2), .source-table th:nth-child(3), .source-table td:nth-child(3) { display: none; }
   .source-table th:nth-child(1) { width: 77%; }.source-table th:nth-child(4) { width: 23%; }
   .source-table td { padding: 10px; }.source-breadcrumbs { padding-right: 10px; padding-left: 10px; }.directory-preview { padding-right: 10px; padding-left: 10px; }.dialog-footer { flex-direction: column-reverse; align-items: stretch; }.primary-command, .secondary-command { width: 100%; }
   .error-state { right: 10px; bottom: 36px; left: 10px; max-width: none; }
+  .tool-controls .setting-row { grid-template-columns: minmax(0, 1fr); }
+  .image-preview-row { grid-template-columns: minmax(0, 1fr); }
+  .editor-tools { grid-template-columns: minmax(0, 1fr); }
+  .editor-counts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }

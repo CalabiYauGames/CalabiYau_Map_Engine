@@ -133,6 +133,9 @@ export interface SceneManifest {
   gameMode: number;
   fileVersion: number;
   mapSize: number;
+  /** Sky and ground presets, as the game's 地图设置 dialog set them. */
+  skyLevelNameIndex: number;
+  groundNameIndex: number;
   actorCount: number;
   distinctItemIdCount: number;
   coordinateSystem: {
@@ -202,17 +205,88 @@ export interface ItemCatalog {
   items: ItemCatalogEntry[];
 }
 
-/** One StaticMeshComponent template an item's Blueprint places. */
+/**
+ * What an emitter does to a particle over the second it is alive.
+ *
+ * Sampled onto a fixed grid over normalized life by `tools/ue_particle_system`.
+ * Spin and velocity are in Unreal's own axes and units, like every other
+ * transform in this artifact; `loadAssetMap` is where they cross into the
+ * scene's.
+ */
+export interface PartAnimation {
+  /** Seconds a particle lives, which is the period of the loop. */
+  lifetime: number;
+  /** Cascade's repeat count; zero means forever. */
+  loops: number;
+  colorCurve: [number, number, number][];
+  alphaCurve: number[];
+  sizeCurve: number[];
+  /** Degrees per second about the particle's own axes. */
+  spin: [number, number, number];
+  /** Unreal centimetres per second. */
+  velocity: [number, number, number];
+  drag: number;
+}
+
+/** One component template an item's Blueprint places, mesh or mesh particle. */
 export interface MeshPlacement {
   /** Geometry key; the baked library holds one mesh per distinct key. */
   assetKey: string;
   component: string;
   mesh: string;
+  /** Which cooked format `mesh` is: "static" or "skeletal". Baker-only. */
+  meshKind: string;
   material: string;
   /** Unreal blend mode of this part's own material, e.g. BLEND_Opaque. */
   blendMode: string;
   opacity: number;
+  /** Whether the material draws its back faces, as foliage cards do. */
+  twoSided: boolean;
+  /** Alpha below which a masked material cuts the surface away. */
+  opacityMaskClipValue: number;
   diffuse: string;
+  /** Tangent-space normal map; the cooked ones are two-channel BC5. */
+  normal: string;
+  /** Occlusion, roughness and metalness packed into one map's channels. */
+  orm: string;
+  /** Which order those three channels are in: "ORM" or "RMO". */
+  ormPacking: string;
+  /** RGBA colour multiplier, unclamped: the effects run far above one. */
+  tint: [number, number, number, number];
+  /** Whether the material is `MSM_Unlit` and so ignores every light. */
+  unlit: boolean;
+  uvTiling: [number, number];
+  /** Texture scroll in UV units per second. */
+  uvPan: [number, number];
+  /**
+   * The opacity mask, which is what an effects card is cut to.
+   *
+   * The game's FX master multiplies its colour map by this before that becomes
+   * opacity: the wind tunnel's mask is a soft oval that reaches black at every
+   * border. Empty when the material shapes its opacity somewhere the baker
+   * cannot follow.
+   */
+  mask: string;
+  /** Which channel of that map carries the mask: "r" or "a". */
+  maskChannel: string;
+  maskIntensity: number;
+  maskTiling: [number, number];
+  maskOffset: [number, number];
+  /** The mask's own scroll, in UV units per second. */
+  maskPan: [number, number];
+  /** Per axis, whether the mask's UV is clamped rather than wrapped. */
+  maskClamp: [boolean, boolean];
+  /**
+   * Unreal centimetres of scene depth the surface fades in over.
+   *
+   * Unreal's `DepthFade`, and what keeps a card from cutting a razor line into
+   * the floor it stands on. Zero for a surface that does not fade.
+   */
+  depthFade: number;
+  /** The ParticleSystem this part came from, or "" for a placed mesh. */
+  source: string;
+  /** The emitter's own loop, or null when it places a still particle. */
+  animation: PartAnimation | null;
   location: [number, number, number];
   rotation: [number, number, number];
   scale: [number, number, number];
@@ -229,9 +303,9 @@ export interface AssetMapEntry {
   unresolved: string;
 }
 
-/** The ItemID to StaticMesh map published as `assets-v1.json`. */
+/** The ItemID to asset map published as `assets-v1.json`. */
 export interface AssetMap {
-  schemaVersion: 2;
+  schemaVersion: 5;
   itemCount: number;
   assetCount: number;
   translucentAssetKeys: string[];
@@ -278,16 +352,28 @@ export interface TextureLibraryMip {
 }
 
 export interface TextureLibraryEntry {
+  /** What the map is for: "diffuse" is colour, the rest are shading data. */
+  role: string;
   path: string;
   name: string;
   pixelFormat: string;
   width: number;
   height: number;
+  /**
+   * The whole texture averaged to one texel, in 0-255 display bytes.
+   *
+   * Decoded from the 1x1 mip the cooker already box-filtered, so a diffuse's
+   * average is the block's own untinted colour -- the thing the game's paint
+   * multiplies. Null when the cooked chain never reaches a single texel, which
+   * is what the handful of single-mip UI and noise maps look like, and for the
+   * BC5 normal maps, whose texels are not colour.
+   */
+  average: [number, number, number, number] | null;
   mips: TextureLibraryMip[];
 }
 
 export interface TextureLibraryIndex {
-  schemaVersion: 1;
+  schemaVersion: 4;
   url: string;
   byteLength: number;
   sha256: string;

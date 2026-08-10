@@ -15,6 +15,8 @@ interface ViewerState {
   assetMap: AssetLookup | null;
   selectedActor: ActorRecord | null;
   metrics: ViewerMetrics;
+  /** Baked libraries that failed to load at boot; `null` until boot checks. */
+  librariesMissing: string[] | null;
   navmeshVisible: boolean;
   gridVisible: boolean;
   actorsVisible: boolean;
@@ -28,6 +30,7 @@ interface ViewerState {
   setAssetMap(map: AssetLookup | null): void;
   setSelectedActor(actor: ActorRecord | null): void;
   setMetrics(metrics: ViewerMetrics): void;
+  setLibrariesMissing(names: string[]): void;
   setNavmeshVisible(value: boolean): void;
   setGridVisible(value: boolean): void;
   setActorsVisible(value: boolean): void;
@@ -49,6 +52,7 @@ export const useViewerStore = create<ViewerState>((set) => ({
   assetMap: null,
   selectedActor: null,
   metrics: emptyMetrics,
+  librariesMissing: null,
   navmeshVisible: false,
   gridVisible: true,
   actorsVisible: true,
@@ -67,6 +71,7 @@ export const useViewerStore = create<ViewerState>((set) => ({
   setAssetMap: (assetMap) => set({ assetMap }),
   setSelectedActor: (selectedActor) => set({ selectedActor }),
   setMetrics: (metrics) => set({ metrics }),
+  setLibrariesMissing: (librariesMissing) => set({ librariesMissing }),
   setNavmeshVisible: (navmeshVisible) => set({ navmeshVisible }),
   setGridVisible: (gridVisible) => set({ gridVisible }),
   setActorsVisible: (actorsVisible) => set({ actorsVisible }),

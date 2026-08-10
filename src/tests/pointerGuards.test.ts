@@ -1,0 +1,90 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { allowsNativeMenu, installPointerGuards, isPrimaryButton } from "../ui/pointerGuards";
+
+const uninstalls: (() => void)[] = [];
+
+function install(): void {
+  uninstalls.push(installPointerGuards());
+}
+
+function mount<T extends HTMLElement>(element: T): T {
+  document.body.append(element);
+  return element;
+}
+
+function input(type: string): HTMLInputElement {
+  const element = document.createElement("input");
+  element.type = type;
+  return mount(element);
+}
+
+function rightClick(target: Element): MouseEvent {
+  const event = new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2 });
+  target.dispatchEvent(event);
+  return event;
+}
+
+/** Highlight the text of `element`, the way a drag or a double click would. */
+function select(element: Element): void {
+  const range = document.createRange();
+  range.selectNodeContents(element);
+  const selection = window.getSelection();
+  selection?.removeAllRanges();
+  selection?.addRange(range);
+}
+
+afterEach(() => {
+  while (uninstalls.length) uninstalls.pop()?.();
+  window.getSelection()?.removeAllRanges();
+  document.body.replaceChildren();
+});
+
+describe("pointer guards", () => {
+  it("takes the menu away from the chrome and the viewport", () => {
+    install();
+    const button = mount(document.createElement("button"));
+    const canvas = mount(document.createElement("canvas"));
+    expect(rightClick(button).defaultPrevented).toBe(true);
+    expect(rightClick(canvas).defaultPrevented).toBe(true);
+  });
+
+  it("leaves the menu to the fields that need paste", () => {
+    install();
+    expect(rightClick(input("text")).defaultPrevented).toBe(false);
+    expect(rightClick(input("number")).defaultPrevented).toBe(false);
+    expect(rightClick(mount(document.createElement("textarea"))).defaultPrevented).toBe(false);
+  });
+
+  it("counts a control as chrome, not as a field", () => {
+    // Nothing to copy out of a checkbox or a slider, so the fact that they are
+    // `input` elements does not buy them a menu.
+    expect(allowsNativeMenu(input("checkbox"))).toBe(false);
+    expect(allowsNativeMenu(input("range"))).toBe(false);
+    expect(allowsNativeMenu(input("color"))).toBe(false);
+    expect(allowsNativeMenu(null)).toBe(false);
+  });
+
+  it("keeps the menu over a live selection and nowhere else", () => {
+    install();
+    const readout = mount(document.createElement("span"));
+    readout.textContent = "122.0, 98.0, 122.0";
+    const elsewhere = mount(document.createElement("button"));
+    select(readout);
+    expect(rightClick(readout).defaultPrevented).toBe(false);
+    expect(rightClick(elsewhere).defaultPrevented).toBe(true);
+  });
+
+  it("hands the page back when uninstalled", () => {
+    const uninstall = installPointerGuards();
+    const button = mount(document.createElement("button"));
+    expect(rightClick(button).defaultPrevented).toBe(true);
+    uninstall();
+    expect(rightClick(button).defaultPrevented).toBe(false);
+  });
+
+  it("admits only the left button as a click", () => {
+    expect(isPrimaryButton({ button: 0 })).toBe(true);
+    expect(isPrimaryButton({ button: 1 })).toBe(false);
+    expect(isPrimaryButton({ button: 2 })).toBe(false);
+  });
+});

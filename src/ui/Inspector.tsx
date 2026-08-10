@@ -7,6 +7,16 @@ interface InspectorProps {
   actor: ActorRecord | null;
   item: ItemCatalogEntry | null;
   open: boolean;
+  /**
+   * The editor's own view of the selection, when edit mode is on.
+   *
+   * It replaces the read-only Actor section rather than joining it: the two
+   * describe the same actor, one of them from the file as compiled and one from
+   * the model as edited, and showing both invites reading the stale one.
+   */
+  editor?: React.ReactNode;
+  /** What the header should say is selected, when the editor owns selection. */
+  editorSummary?: string;
   onCollapse(): void;
 }
 
@@ -35,14 +45,14 @@ function PaintRow({ actor, item }: { actor: ActorRecord; item: ItemCatalogEntry 
   </dd></div>;
 }
 
-export function Inspector({ map, actor, item, open, onCollapse }: InspectorProps) {
+export function Inspector({ map, actor, item, open, editor, editorSummary, onCollapse }: InspectorProps) {
   if (!open) return null;
   return <aside className="inspector"><header><h2>检查器</h2><div className="inspector-header-meta">
-    <span>{actor ? `记录 ${actor.recordIndex}` : "未选择"}</span>
+    <span>{editor !== undefined ? editorSummary ?? "未选择" : actor ? `记录 ${actor.recordIndex}` : "未选择"}</span>
     <button className="icon-button" type="button" title="隐藏检查器" aria-label="隐藏检查器" aria-expanded onClick={onCollapse}><PanelRightClose size={16} /></button>
   </div></header>
     {map ? <section className="inspector-section"><h3>场景</h3><dl><div><dt>名称</dt><dd title={map.name}>{map.name}</dd></div><div><dt>版本</dt><dd>r{map.revision}</dd></div><div><dt>Scene</dt><dd className="mono" title={map.sceneKey}>{map.sceneKey.slice(0, 16)}</dd></div></dl></section> : null}
-    {actor ? <section className="inspector-section"><h3>Actor</h3><dl>
+    {editor !== undefined ? editor : actor ? <section className="inspector-section"><h3>Actor</h3><dl>
       <div><dt>物件</dt><dd title={item?.blueprint}>{item?.name || `ItemID ${actor.itemId}`}</dd></div>
       {item ? <div><dt>类别</dt><dd>{CATEGORY_LABELS[item.category] ?? item.category}</dd></div> : null}
       <div><dt>actorId</dt><dd>{actor.actorId}</dd></div>

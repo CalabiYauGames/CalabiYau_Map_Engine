@@ -5,9 +5,10 @@ import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 
 const here = fileURLToPath(new URL(".", import.meta.url));
-// The baked game-data libraries live outside the app, produced offline by the
-// tools in ../../tools. They are static assets, not map data.
-const GENERATED = resolve(here, "../generated");
+// The baked game-data libraries are produced offline by the tools in ../tools
+// and written here by `python -m tools.map_baker`. They are static assets, not
+// map data, so they live beside the app rather than in src/.
+const GENERATED = resolve(here, "generated");
 // Only the map-independent libraries ship with the site; scene-v1 and the
 // server catalog belonged to the old backend and are compiled in-browser now.
 const PUBLISHED = ["items-v1.json", "assets-v1.json", "mesh-v1", "texture-v1"];
@@ -44,9 +45,16 @@ function serveArtifacts(): Plugin {
     closeBundle() {
       const outDir = resolve(here, "dist/artifacts");
       mkdirSync(outDir, { recursive: true });
+      const missing: string[] = [];
       for (const name of PUBLISHED) {
         const from = join(GENERATED, name);
         if (existsSync(from)) cpSync(from, join(outDir, name), { recursive: true });
+        else missing.push(name);
+      }
+      // A build is the last chance to notice an unbaked library: once it is a
+      // dist, the only symptom is a viewer full of placeholder boxes.
+      if (missing.length) {
+        this.warn(`generated/ is missing ${missing.join(", ")} -- run \`python -m tools.map_baker\` and build again, or the site ships without them.`);
       }
     },
   };

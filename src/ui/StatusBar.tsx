@@ -16,6 +16,10 @@ const phaseLabel: Record<ViewerPhase, string> = {
   error: "发生错误",
 };
 
-export function StatusBar({ phase, metrics }: { phase: ViewerPhase; metrics: ViewerMetrics }) {
-  return <footer className="status-bar"><span className="status-primary"><i className={`status-dot${phase === "error" ? " is-error" : ""}`} />{phaseLabel[phase]}</span><span>chunks {metrics.visibleChunks}/{metrics.totalChunks}</span><span>draw {metrics.drawCalls}</span><span>tris {metrics.triangles.toLocaleString()}</span><span>FPS {metrics.fps}</span><span className="mono">{metrics.camera.map((value) => value.toFixed(1)).join(", ")}</span></footer>;
+export function StatusBar({ phase, metrics, edit }: { phase: ViewerPhase; metrics: ViewerMetrics; edit?: string | null }) {
+  return <footer className="status-bar"><span className="status-primary"><i className={`status-dot${phase === "error" ? " is-error" : ""}`} />{phaseLabel[phase]}</span>
+    {/* First after the phase, because while building it is the one readout
+        being watched: it says where the next click lands. */}
+    {edit ? <span className="status-edit mono">{edit}</span> : null}
+    <span>chunks {metrics.visibleChunks}/{metrics.totalChunks}</span><span>draw {metrics.drawCalls}</span><span>tris {metrics.triangles.toLocaleString()}</span><span>FPS {metrics.fps}</span><span className="mono">{metrics.camera.map((value) => value.toFixed(1)).join(", ")}</span></footer>;
 }

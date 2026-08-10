@@ -12,7 +12,19 @@
     "preview": "vite preview --host 127.0.0.1 --port 5173",
     "pretest": "npm run pack",
     "test": "vitest",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "e2e:boot": "node e2e/boot-smoke.mjs",
+    "e2e:settings": "node e2e/settings-smoke.mjs",
+    "e2e:pointer": "node e2e/pointer-guards.mjs",
+    "e2e:gpu": "node e2e/gpu-toggle.mjs",
+    "e2e:compile": "node e2e/compile-render.mjs",
+    "e2e:image": "node e2e/image-tool.mjs",
+    "e2e:model": "node e2e/model-tool.mjs",
+    "e2e:paint": "node e2e/paint-base.mjs",
+    "e2e:mapsettings": "node e2e/map-settings.mjs",
+    "e2e:render": "node e2e/render-scene.mjs",
+    "e2e:sheet": "node e2e/asset-sheet.mjs",
+    "e2e:editor": "node e2e/editor.mjs"
   },
   "dependencies": {
     "@types/three": "^0.180.0",

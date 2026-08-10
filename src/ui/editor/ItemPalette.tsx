@@ -1,0 +1,129 @@
+import { useMemo, useState } from "react";
+import { Search, Sparkles, TriangleAlert } from "lucide-react";
+import type { ItemCatalogEntry } from "../../api/contracts";
+import type { AssetLookup } from "../../api/loadAssetMap";
+
+interface ItemPaletteProps {
+  items: ItemCatalogEntry[] | null;
+  assets: AssetLookup | null;
+  selectedItemId: number;
+  recentItemIds: number[];
+  onSelect(itemId: number): void;
+}
+
+const CATEGORY_LABELS: Record<string, string> = {
+  BaseAtom: "基础模块",
+  ConnectPrefab: "连接组件",
+  DecorationPrefab: "装饰件",
+  FunctionPrefab: "功能件",
+};
+
+/** Categories in the order a builder reaches for them, not the table's. */
+const CATEGORY_ORDER = ["BaseAtom", "DecorationPrefab", "FunctionPrefab", "ConnectPrefab"];
+
+const RESULT_LIMIT = 240;
+
+function categoryLabel(category: string): string {
+  return CATEGORY_LABELS[category] ?? category;
+}
+
+function matches(item: ItemCatalogEntry, query: string): boolean {
+  if (!query) return true;
+  const needle = query.toLowerCase();
+  return item.name.toLowerCase().includes(needle)
+    || String(item.id) === query
+    || item.blueprint.toLowerCase().includes(needle)
+    || item.description.toLowerCase().includes(needle);
+}
+
+/**
+ * Which item the place tool writes.
+ *
+ * Ordered by the catalog's own `order` inside each category, because that is
+ * the order the game's build menu shows and a builder's muscle memory is
+ * already tuned to it. Search is over name, blueprint, description and the raw
+ * ItemID -- the last one because a map's inspector reports ids, and hunting for
+ * "the thing that was 121" is a real thing to want.
+ *
+ * An item with no baked geometry is listed rather than hidden: it is perfectly
+ * placeable and the game will draw it, this viewer just cannot. Saying so on
+ * the row is honest; leaving it out would look like the item does not exist.
+ */
+export function ItemPalette({ items, assets, selectedItemId, recentItemIds, onSelect }: ItemPaletteProps) {
+  const [query, setQuery] = useState("");
+  const [category, setCategory] = useState<string | null>(null);
+
+  const categories = useMemo(() => {
+    const present = new Set((items ?? []).map((item) => item.category));
+    return [...CATEGORY_ORDER.filter((name) => present.has(name)), ...[...present].filter((name) => !CATEGORY_ORDER.includes(name))];
+  }, [items]);
+
+  const visible = useMemo(() => {
+    const rank = (item: ItemCatalogEntry) => CATEGORY_ORDER.indexOf(item.category) * 100000 + item.order;
+    return (items ?? [])
+      .filter((item) => (category === null || item.category === category) && matches(item, query))
+      .sort((a, b) => rank(a) - rank(b));
+  }, [items, category, query]);
+
+  const byId = useMemo(() => new Map((items ?? []).map((item) => [item.id, item])), [items]);
+  const recent = recentItemIds.map((id) => byId.get(id)).filter((item): item is ItemCatalogEntry => item !== undefined);
+  const drawable = (id: number): boolean => {
+    const parts = assets?.partsByItemId.get(id);
+    return parts !== undefined && parts.length > 0;
+  };
+
+  if (!items) {
+    return <p className="editor-note"><TriangleAlert size={12} aria-hidden="true" /> 物品表未加载，只能按 ItemID 放置。</p>;
+  }
+
+  return <div className="item-palette">
+    <label className="palette-search">
+      <Search size={13} aria-hidden="true" />
+      <input
+        type="search"
+        value={query}
+        placeholder="搜索名称或 ItemID"
+        aria-label="搜索物品"
+        onChange={(event) => setQuery(event.target.value)}
+      />
+    </label>
+    <div className="palette-filters" role="group" aria-label="类别">
+      <button type="button" className={category === null ? "is-active" : ""} onClick={() => setCategory(null)}>全部</button>
+      {categories.map((name) => <button
+        key={name}
+        type="button"
+        className={category === name ? "is-active" : ""}
+        onClick={() => setCategory(category === name ? null : name)}
+      >{categoryLabel(name)}</button>)}
+    </div>
+    {recent.length && !query ? <div className="palette-recent">
+      <h4>最近</h4>
+      <div>
+        {recent.map((item) => <button
+          key={item.id}
+          type="button"
+          className={`palette-chip${item.id === selectedItemId ? " is-active" : ""}`}
+          title={`${item.name}（${item.id}）`}
+          onClick={() => onSelect(item.id)}
+        >{item.name}</button>)}
+      </div>
+    </div> : null}
+    <ul className="palette-list">
+      {visible.slice(0, RESULT_LIMIT).map((item) => <li key={item.id}>
+        <button
+          type="button"
+          className={`palette-row${item.id === selectedItemId ? " is-active" : ""}`}
+          title={item.description || item.blueprint}
+          onClick={() => onSelect(item.id)}
+        >
+          <span className="palette-row-name">{item.name}</span>
+          {item.colorable ? <Sparkles size={11} className="palette-row-flag" aria-label="可涂装" /> : null}
+          {drawable(item.id) ? null : <TriangleAlert size={11} className="palette-row-warn" aria-label="无模型，显示为占位块" />}
+          <span className="palette-row-id">{item.id}</span>
+        </button>
+      </li>)}
+    </ul>
+    {visible.length === 0 ? <p className="editor-note">没有匹配的物品。</p> : null}
+    {visible.length > RESULT_LIMIT ? <p className="editor-note">另有 {visible.length - RESULT_LIMIT} 项未显示，继续输入以缩小范围。</p> : null}
+  </div>;
+}

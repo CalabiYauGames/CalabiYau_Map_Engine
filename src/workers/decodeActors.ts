@@ -14,28 +14,43 @@ interface PendingChunk {
 
 export const ACTOR_CHUNK_CELL_SIZE = 32;
 
-function colorForItem(itemId: number): [number, number, number] {
-  const hue = ((itemId * 47) % 360) / 360;
-  const saturation = 0.46;
-  const lightness = 0.54;
-  const hueToRgb = (p: number, q: number, t: number) => {
-    const wrapped = (t + 1) % 1;
-    if (wrapped < 1 / 6) return p + (q - p) * 6 * wrapped;
-    if (wrapped < 1 / 2) return q;
-    if (wrapped < 2 / 3) return p + (q - p) * (2 / 3 - wrapped) * 6;
-    return p;
-  };
-  const q = lightness < 0.5 ? lightness * (1 + saturation) : lightness + saturation - lightness * saturation;
-  const p = 2 * lightness - q;
-  return [hueToRgb(p, q, hue + 1 / 3), hueToRgb(p, q, hue), hueToRgb(p, q, hue - 1 / 3)];
-}
+/** No tint at all, which is what an instance contributes on its own. */
+const UNPAINTED: [number, number, number] = [1, 1, 1];
 
 /**
- * Resolve one instance colour.
+ * Resolve one instance colour: the dye, applied the way the game applies it.
  *
- * A paintable item's colour is the player's choice and must win. A fixed item
- * still carries three leading parameters, so its record colour is meaningless
- * white and the stable per-ItemID hue keeps distinct props distinguishable.
+ * Paint does not replace a block's colour, it modulates it. What the game shows
+ * is `base * [(1 - M) + M * dye]` per channel, where `base` is the block's own
+ * material and M is how much of its surface the dye is allowed to reach. The
+ * `base` half of that is the material this instance is already drawn with, so
+ * what an instance has to contribute is the bracket -- which is why the dye is
+ * bent through the mask here rather than handed to the renderer raw.
+ *
+ * For the fully dyeable blocks, which is nearly all of them, M is 1 and the
+ * bracket collapses to the dye itself. Where it does not, the difference is the
+ * whole point: the snow cube at M = 0.48 keeps 52% of its own colour whatever
+ * it is dyed, and the raw dye would render it black where the game renders it
+ * pale blue.
+ *
+ * `tools/imageMap/paintFormula` states the same law in display bytes, where it
+ * carries a square root over the dye. That root is the transfer curve a frame
+ * is encoded through -- this renderer works in linear space and applies it once
+ * when the frame is written, exactly as the game does, so the linear term is
+ * all that belongs here. The one approximation is the mask: whether the game
+ * blends it before or after that curve is not something a screenshot can tell
+ * apart, and this takes the simpler reading.
+ *
+ * A paintable item's colour is the player's choice and must win. Everything
+ * else stays white so that its material shows through: a fixed item still
+ * carries three leading parameters, and its record colour is a meaningless
+ * white regardless.
+ *
+ * This used to hand unpainted items a stable per-ItemID hue, which was worth it
+ * when every actor was an untextured box and hue was the only way to tell two
+ * props apart. All but three of the parts now carry a diffuse or a tint of
+ * their own, so the hue no longer distinguishes anything -- it just multiplies
+ * an arbitrary colour over the material the game actually ships.
  *
  * `paintableItemIds` comes from the cooked item table, which is optional: when
  * it is absent every ItemID is unknown and the record's own colour is trusted
@@ -46,6 +61,7 @@ export function instanceColor(
   offset: number,
   itemId: number,
   paintableItemIds: Set<number> | null,
+  dyeMasks: ReadonlyMap<number, number> | null = null,
 ): [number, number, number] {
   const flags = view.getUint8(offset + 7);
   if (flags & ~UGCA_FLAG_MASK) throw new Error("Unsupported UGCA record flags");
@@ -55,11 +71,12 @@ export function instanceColor(
     view.getFloat32(offset + UGCA_COLOR_OFFSET + 8, true),
   ];
   if (painted.some((value) => !Number.isFinite(value))) throw new Error("UGCA has a non-finite colour");
-  if (!(flags & UGCA_FLAG_HAS_COLOR)) return colorForItem(itemId);
-  if (paintableItemIds !== null) {
-    return paintableItemIds.has(itemId) ? painted : colorForItem(itemId);
-  }
-  return painted.every((value) => value === 1) ? colorForItem(itemId) : painted;
+  if (!(flags & UGCA_FLAG_HAS_COLOR)) return UNPAINTED;
+  if (paintableItemIds !== null && !paintableItemIds.has(itemId)) return UNPAINTED;
+  const mask = dyeMasks?.get(itemId) ?? 1;
+  if (mask >= 1) return painted;
+  const kept = 1 - mask;
+  return [kept + mask * painted[0], kept + mask * painted[1], kept + mask * painted[2]];
 }
 
 export function writeActorMatrix(target: Float32Array, at: number, view: DataView, offset: number): void {
@@ -116,10 +133,17 @@ function expandBounds(
   bounds.maxZ = Math.max(bounds.maxZ, centerZ + extentZ);
 }
 
-export function decodeActors(actorBuffer: ArrayBuffer, paintableItemIds: number[] | null = null): DecodedChunk[] {
+export function decodeActors(
+  actorBuffer: ArrayBuffer,
+  paintableItemIds: number[] | null = null,
+  dyeMasks: readonly (readonly [number, number])[] | null = null,
+): DecodedChunk[] {
   const header = readActorHeader(actorBuffer);
   const view = new DataView(actorBuffer);
   const paintable = paintableItemIds === null ? null : new Set(paintableItemIds);
+  // Only the blocks that keep part of their own colour are listed, so this is
+  // a handful of entries rather than one per item.
+  const masks = dyeMasks === null ? null : new Map(dyeMasks.map(([itemId, mask]) => [itemId, mask]));
   const chunks = new Map<string, PendingChunk>();
   for (let index = 0; index < header.count; index += 1) {
     const offset = UGCA_HEADER_SIZE + index * UGCA_RECORD_STRIDE;
@@ -144,7 +168,7 @@ export function decodeActors(actorBuffer: ArrayBuffer, paintableItemIds: number[
       const matrixOffset = instanceIndex * 16;
       writeActorMatrix(matrices, matrixOffset, view, offset);
       const itemId = view.getUint16(offset + 4, true);
-      colors.set(instanceColor(view, offset, itemId, paintable), instanceIndex * 3);
+      colors.set(instanceColor(view, offset, itemId, paintable, masks), instanceIndex * 3);
       recordIndexes[instanceIndex] = recordIndex;
       itemIds[instanceIndex] = itemId;
       expandBounds(matrices, matrixOffset, bounds);

@@ -13,6 +13,9 @@ export const WORKSPACE_MIN_WIDTH = 180;
 export const WORKSPACE_MAX_WIDTH = 420;
 export const WORKSPACE_DEFAULT_WIDTH = 244;
 
+/** Which panel the side column shows; the activity bar switches between them. */
+export type SidePanelView = "maps" | "tools" | "edit";
+
 export function clampPanelWidth(value: number): number {
   if (!Number.isFinite(value)) return WORKSPACE_DEFAULT_WIDTH;
   return Math.min(WORKSPACE_MAX_WIDTH, Math.max(WORKSPACE_MIN_WIDTH, Math.round(value)));
@@ -23,6 +26,7 @@ interface WorkspaceState {
   lastActiveSceneKey: string | null;
   expandedPaths: string[];
   panelOpen: boolean;
+  panelView: SidePanelView;
   panelWidth: number;
   openMap(entry: WorkspaceMapEntry): void;
   closeMap(sceneKey: string): void;
@@ -30,6 +34,8 @@ interface WorkspaceState {
   reconcile(catalog: ReadonlyMap<string, ImportedMap> | null): void;
   setExpanded(pathKey: string, expanded: boolean): void;
   setPanelOpen(value: boolean): void;
+  /** Show this panel, opening the column if it was collapsed. */
+  showPanel(view: SidePanelView): void;
   setPanelWidth(value: number): void;
   setLastActive(sceneKey: string | null): void;
 }
@@ -50,6 +56,7 @@ export const useWorkspaceStore = create<WorkspaceState>()(
       lastActiveSceneKey: null,
       expandedPaths: [],
       panelOpen: true,
+      panelView: "maps",
       panelWidth: WORKSPACE_DEFAULT_WIDTH,
       openMap: (entry) => set((state) => ({ maps: upsertWorkspaceMap(state.maps, entry) })),
       closeMap: (sceneKey) => set((state) => ({
@@ -64,6 +71,11 @@ export const useWorkspaceStore = create<WorkspaceState>()(
         expandedPaths: toggleExpandedPaths(state.expandedPaths, pathKey, expanded),
       })),
       setPanelOpen: (panelOpen) => set({ panelOpen }),
+      // Clicking the active view's button collapses the column, matching how the
+      // same button behaves as a plain toggle when only one panel existed.
+      showPanel: (view) => set((state) => (
+        state.panelOpen && state.panelView === view ? { panelOpen: false } : { panelOpen: true, panelView: view }
+      )),
       setPanelWidth: (value) => set({ panelWidth: clampPanelWidth(value) }),
       setLastActive: (lastActiveSceneKey) => set({ lastActiveSceneKey }),
     }),
@@ -75,6 +87,7 @@ export const useWorkspaceStore = create<WorkspaceState>()(
         lastActiveSceneKey: state.lastActiveSceneKey,
         expandedPaths: state.expandedPaths,
         panelOpen: state.panelOpen,
+        panelView: state.panelView,
         panelWidth: clampPanelWidth(state.panelWidth),
       }),
     },

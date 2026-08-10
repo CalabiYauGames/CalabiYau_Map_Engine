@@ -1,9 +1,15 @@
-import { FolderTree } from "lucide-react";
+import { FolderTree, PencilRuler, Settings, Wrench } from "lucide-react";
+import type { SidePanelView } from "../state/workspaceStore";
 
 interface ActivityBarProps {
-  workspaceOpen: boolean;
+  panelOpen: boolean;
+  panelView: SidePanelView;
   workspaceCount: number;
-  onToggleWorkspace(): void;
+  settingsOpen: boolean;
+  /** Whether edit mode is armed, so the strip shows it even when collapsed. */
+  editing: boolean;
+  onShowPanel(view: SidePanelView): void;
+  onToggleSettings(): void;
 }
 
 /**
@@ -13,20 +19,51 @@ interface ActivityBarProps {
  * edge handle: the bar never moves, so the control for a hidden panel sits
  * exactly where the panel itself will appear, and a collapsed workspace still
  * shows how many maps it holds.
+ *
+ * The buttons switch the side column between views rather than each owning
+ * their own column: two panels side by side would leave the viewport a slot,
+ * and the two are never needed at once.
+ *
+ * The settings button is pinned to the bottom, away from the panel toggles it
+ * has nothing in common with -- it opens a dialog rather than a column.
  */
-export function ActivityBar({ workspaceOpen, workspaceCount, onToggleWorkspace }: ActivityBarProps) {
-  const label = workspaceOpen ? "隐藏工作区" : "显示工作区";
+export function ActivityBar({ panelOpen, panelView, workspaceCount, settingsOpen, editing, onShowPanel, onToggleSettings }: ActivityBarProps) {
+  const views: { view: SidePanelView; icon: React.ReactNode; name: string; badge?: number; lit?: boolean }[] = [
+    { view: "maps", icon: <FolderTree size={19} />, name: "工作区", badge: workspaceCount },
+    { view: "edit", icon: <PencilRuler size={19} />, name: "编辑器", lit: editing },
+    { view: "tools", icon: <Wrench size={19} />, name: "工具" },
+  ];
   return <nav className="activity-bar" aria-label="侧边栏">
+    {views.map((item) => {
+      const active = panelOpen && panelView === item.view;
+      const label = `${active ? "隐藏" : "显示"}${item.name}`;
+      return <button
+        key={item.view}
+        // `is-armed` is not `is-active`: one says the column is showing this
+        // panel, the other says the viewport is in edit mode, and the whole
+        // point of the second is that it is true while the panel is collapsed.
+        className={`activity-button${active ? " is-active" : ""}${item.lit ? " is-armed" : ""}`}
+        type="button"
+        title={item.lit ? `${label}（编辑中）` : label}
+        aria-label={item.badge ? `${label}（${item.badge}）` : label}
+        aria-pressed={active}
+        onClick={() => onShowPanel(item.view)}
+      >
+        {item.icon}
+        {item.badge ? <span className="activity-badge">{item.badge}</span> : null}
+      </button>;
+    })}
+    <div className="activity-spacer" aria-hidden="true" />
     <button
-      className={`activity-button${workspaceOpen ? " is-active" : ""}`}
+      className={`activity-button${settingsOpen ? " is-active" : ""}`}
       type="button"
-      title={label}
-      aria-label={workspaceCount > 0 ? `${label}（${workspaceCount}）` : label}
-      aria-pressed={workspaceOpen}
-      onClick={onToggleWorkspace}
+      title="设置"
+      aria-label="设置"
+      aria-haspopup="dialog"
+      aria-expanded={settingsOpen}
+      onClick={onToggleSettings}
     >
-      <FolderTree size={19} />
-      {workspaceCount > 0 ? <span className="activity-badge">{workspaceCount}</span> : null}
+      <Settings size={19} />
     </button>
   </nav>;
 }

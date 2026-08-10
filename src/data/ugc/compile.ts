@@ -102,6 +102,8 @@ export async function compileUgcData(
     gameMode: map.header.gameMode,
     fileVersion: map.header.fileVersion,
     mapSize: map.mapSize,
+    skyLevelNameIndex: map.skyLevelNameIndex,
+    groundNameIndex: map.groundNameIndex,
     actorCount: placements.length,
     distinctItemIdCount: new Set(placements.map((p) => p.itemId)).size,
     coordinateSystem: {

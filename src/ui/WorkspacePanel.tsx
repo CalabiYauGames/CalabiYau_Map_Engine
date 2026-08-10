@@ -3,7 +3,7 @@ import { ChevronDown, ChevronRight, File, Folder, FolderOpen, FolderPlus, HardDr
 import { listMapDirectory, listMaps } from "../api/listMaps";
 import { isAbortError, messageFor } from "../api/errorMessage";
 import type { MapSource, SourceRoot } from "../api/contracts";
-import { WORKSPACE_MAX_WIDTH, WORKSPACE_MIN_WIDTH } from "../state/workspaceStore";
+import { PanelResizer } from "./PanelResizer";
 import { requiresRootRefresh } from "./sourceBrowser";
 import { autoExpandTargets, directoryKey, mergeChildren, rootPathKey, sortRoots, type TreeChildren } from "./workspace/sourceTree";
 import type { WorkspaceMapEntry } from "./workspace/workspaceMaps";
@@ -104,7 +104,6 @@ export function WorkspacePanel(props: WorkspacePanelProps) {
   const { expandedPaths, onError, onToggleExpanded, onWidthChange } = props;
   const [roots, setRoots] = useState<SourceRoot[] | null>(null);
   const [nodes, setNodes] = useState<ReadonlyMap<string, TreeNode>>(() => new Map());
-  const [dragging, setDragging] = useState(false);
   const panelRef = useRef<HTMLElement>(null);
   const abortRef = useRef<AbortController | null>(null);
   const expandedRef = useRef(expandedPaths);
@@ -167,11 +166,6 @@ export function WorkspacePanel(props: WorkspacePanelProps) {
     if (!expanded) void loadDirectory(pathKey, directoryId);
   }, [loadDirectory, onToggleExpanded]);
 
-  const resizeTo = useCallback((clientX: number) => {
-    const bounds = panelRef.current?.getBoundingClientRect();
-    if (bounds) onWidthChange(clientX - bounds.left);
-  }, [onWidthChange]);
-
   const tree: TreeView = {
     nodes,
     expandedPaths,
@@ -231,31 +225,6 @@ export function WorkspacePanel(props: WorkspacePanelProps) {
       </div>
     </section>
 
-    <div
-      className={`workspace-resizer${dragging ? " is-dragging" : ""}`}
-      role="separator"
-      aria-orientation="vertical"
-      aria-label="调整工作区栏宽度"
-      aria-valuenow={props.width}
-      aria-valuemin={WORKSPACE_MIN_WIDTH}
-      aria-valuemax={WORKSPACE_MAX_WIDTH}
-      tabIndex={0}
-      onPointerDown={(event) => {
-        event.preventDefault();
-        event.currentTarget.setPointerCapture(event.pointerId);
-        setDragging(true);
-      }}
-      onPointerMove={(event) => { if (dragging) resizeTo(event.clientX); }}
-      onPointerUp={(event) => {
-        if (!dragging) return;
-        event.currentTarget.releasePointerCapture(event.pointerId);
-        setDragging(false);
-      }}
-      onKeyDown={(event) => {
-        if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-        event.preventDefault();
-        onWidthChange(props.width + (event.key === "ArrowRight" ? 16 : -16));
-      }}
-    />
+    <PanelResizer panelRef={panelRef} width={props.width} onWidthChange={onWidthChange} />
   </aside>;
 }

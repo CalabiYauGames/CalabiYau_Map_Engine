@@ -1,0 +1,236 @@
+// The default jsdom environment, not the writer tests' node one: this file also
+// drives the persisted store, which wants a `localStorage` to write through.
+import { readFileSync, readdirSync, existsSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { dirname, resolve } from "node:path";
+import { beforeEach, describe, expect, it } from "vitest";
+import { decryptUgcFile, parsePayload } from "../data/ugc/parseData";
+import { applyEdits, buildBlankMap, type BlockBatch } from "../data/ugc/writer";
+import { useMapSettingsStore } from "../state/mapSettingsStore";
+import { MAP_SIZE_CELLS } from "../tools/imageMap/paintBlocks";
+import {
+  fileTimestamp,
+  gameModeLabel,
+  groundLabel,
+  mapFileName,
+  mapNameError,
+  sanitizeMapSettings,
+  showNameOf,
+  skyLabel,
+  DEFAULT_MAP_SETTINGS,
+  GAME_MODE_OPTIONS,
+  GROUND_OPTIONS,
+  MAP_SIZE_OPTIONS,
+  SKY_OPTIONS,
+  type MapSettings,
+} from "../tools/mapSettings";
+
+const EMPTY: BlockBatch = { kind: "blocks", cells: new Uint16Array(0), colors: new Uint8Array(0), itemIds: new Uint16Array(0), rotation: 0 };
+
+const TEST_MAPS = resolve(dirname(fileURLToPath(import.meta.url)), "../../../Test_Maps");
+
+/** The real sample map, when this checkout has one. */
+function sampleMap(): Uint8Array | null {
+  if (!existsSync(TEST_MAPS)) return null;
+  const entry = readdirSync(TEST_MAPS).find((file) => file.toLowerCase().endsWith(".data"));
+  return entry ? new Uint8Array(readFileSync(resolve(TEST_MAPS, entry))) : null;
+}
+
+function block(cell: [number, number, number]): BlockBatch {
+  return {
+    kind: "blocks",
+    cells: Uint16Array.from(cell),
+    colors: Uint8Array.from([10, 20, 30]),
+    itemIds: Uint16Array.from([1]),
+    rotation: 0,
+  };
+}
+
+describe("the game's option tables", () => {
+  it("uses EPMGameModeType bytes, not play-mode ids", () => {
+    // 爆破入侵 is play mode 2 and game mode 2, but 无限团竞 is play mode 1 and
+    // game mode 13 -- and 13 is what the sample map's header carries. Getting
+    // this wrong writes a file the game files under the wrong mode.
+    expect(GAME_MODE_OPTIONS[0]).toEqual({ value: 2, label: "爆破入侵" });
+    expect(GAME_MODE_OPTIONS.find((option) => option.label === "无限团竞")?.value).toBe(13);
+    expect(GAME_MODE_OPTIONS.map((option) => option.value)).toEqual([2, 13, 15, 27, 36, 23, 39]);
+    expect(new Set(GAME_MODE_OPTIONS.map((option) => option.value)).size).toBe(GAME_MODE_OPTIONS.length);
+  });
+
+  it("indexes ground and sky presets from zero, in the widget's order", () => {
+    expect(GROUND_OPTIONS.map((option) => option.value)).toEqual([0, 1, 2, 3]);
+    expect(GROUND_OPTIONS[0].label).toBe("草地");
+    // One sub-level each: UGCMap_SkyRender_0..2.
+    expect(SKY_OPTIONS.map((option) => option.value)).toEqual([0, 1, 2]);
+    expect(SKY_OPTIONS[0].label).toBe("晴天");
+  });
+
+  it("offers every map size the config file declares", () => {
+    expect(MAP_SIZE_OPTIONS.map((option) => option.value)).toEqual(Object.keys(MAP_SIZE_CELLS).map(Number));
+  });
+
+  it("names a value it does not know rather than dropping it", () => {
+    expect(gameModeLabel(19)).toBe("模式 19");
+    expect(groundLabel(9)).toBe("地板 9");
+    expect(skyLabel(9)).toBe("天空 9");
+  });
+});
+
+describe("map name validation", () => {
+  it("accepts what the game accepts", () => {
+    expect(mapNameError("我的地图")).toBeNull();
+    expect(mapNameError("Arena 2")).toBeNull();
+    expect(mapNameError("伊薇特的救赎（单人解密闯关）V3")).toBeNull();
+    expect(mapNameError("(A)")).toBeNull();
+  });
+
+  it("holds the game's 2 - 20 character limit", () => {
+    expect(mapNameError("")).toMatch(/2 - 20/);
+    expect(mapNameError("a")).toMatch(/2 - 20/);
+    expect(mapNameError("a".repeat(20))).toBeNull();
+    expect(mapNameError("a".repeat(21))).toMatch(/2 - 20/);
+  });
+
+  it("rejects the underscore the file name is split on", () => {
+    // Not a stylistic rule: the game reads the map name back out of
+    // `mode_time_name.data` by splitting on underscores.
+    expect(mapNameError("my_map")).toMatch(/「_」/);
+  });
+
+  it("rejects other ASCII punctuation, which also keeps the file name legal", () => {
+    for (const name of ["a/b", "a:b", "a.b", "a*b", 'a"b', "a?b"]) {
+      expect(mapNameError(name), name).not.toBeNull();
+    }
+  });
+});
+
+describe("the game's file naming", () => {
+  const at = new Date(2026, 7, 7, 21, 10, 47);
+
+  it("stamps the time the way the game does", () => {
+    expect(fileTimestamp(at)).toBe("2026.08.07-21.10.47");
+  });
+
+  it("writes mode, time and name, joined by underscores", () => {
+    const settings: MapSettings = { ...DEFAULT_MAP_SETTINGS, gameMode: 13, mapName: "伊薇特的救赎（单人解密闯关）V3" };
+    expect(mapFileName(settings, at)).toBe("13_2026.08.07-21.10.47_伊薇特的救赎（单人解密闯关）V3.data");
+  });
+
+  it("round-trips through the game's own show-name rule", () => {
+    const settings: MapSettings = { ...DEFAULT_MAP_SETTINGS, mapName: "我的地图" };
+    expect(showNameOf(mapFileName(settings, at))).toBe(settings.mapName);
+  });
+
+  it("shows a name that follows no convention whole", () => {
+    expect(showNameOf("picture.data")).toBe("picture");
+    expect(showNameOf("13_only-two-fields")).toBe("13_only-two-fields");
+  });
+});
+
+describe("persisted settings", () => {
+  beforeEach(() => useMapSettingsStore.getState().reset());
+
+  it("falls back to defaults for anything that is not a settings object", () => {
+    expect(sanitizeMapSettings(null)).toEqual(DEFAULT_MAP_SETTINGS);
+    expect(sanitizeMapSettings("13")).toEqual(DEFAULT_MAP_SETTINGS);
+    expect(sanitizeMapSettings({ mapSize: "large", gameMode: 1.5 })).toEqual(DEFAULT_MAP_SETTINGS);
+  });
+
+  it("keeps an index this app has no name for", () => {
+    // The game has already shipped a map size the dumped enum never named; a
+    // stored value the tables do not cover is data, not corruption.
+    expect(sanitizeMapSettings({ ...DEFAULT_MAP_SETTINGS, mapSize: 4, gameMode: 19 })).toMatchObject({ mapSize: 4, gameMode: 19 });
+  });
+
+  it("lets the name be half-typed while it is being typed", () => {
+    useMapSettingsStore.getState().patch({ mapName: "" });
+    expect(useMapSettingsStore.getState().settings.mapName).toBe("");
+    expect(mapNameError(useMapSettingsStore.getState().settings.mapName)).not.toBeNull();
+  });
+
+  it("adopts a whole set of settings at once", () => {
+    const adopted: MapSettings = { mapName: "对局地图", mapSize: 0, gameMode: 27, groundNameIndex: 2, skyLevelNameIndex: 2 };
+    useMapSettingsStore.getState().replace(adopted);
+    expect(useMapSettingsStore.getState().settings).toEqual(adopted);
+  });
+});
+
+describe("applying settings to an existing map", () => {
+  async function reparse(bytes: Uint8Array) {
+    return parsePayload(await decryptUgcFile(bytes));
+  }
+
+  it("rewrites all four stored fields and leaves the actors alone", async () => {
+    const source = await buildBlankMap(block([3, 4, 5]), {
+      gameMode: 13,
+      mapSize: 2,
+      mapName: "UGCMap",
+      skyLevelNameIndex: 1,
+      groundNameIndex: 0,
+    });
+    const before = await reparse(source.bytes);
+
+    const written = await applyEdits(source.bytes, {
+      header: { gameMode: 2, mapSize: 0, skyLevelNameIndex: 2, groundNameIndex: 3 },
+    });
+    const after = await reparse(written.bytes);
+
+    expect(after.header.gameMode).toBe(2);
+    expect(after.mapSize).toBe(0);
+    expect(after.skyLevelNameIndex).toBe(2);
+    expect(after.groundNameIndex).toBe(3);
+    // The whole point of the header patch: nothing about the map's contents moves.
+    expect(after.actors).toEqual(before.actors);
+    expect(after.mapName).toBe(before.mapName);
+    expect(after.navmesh).toEqual(before.navmesh);
+  });
+
+  it("reads back the indices a fresh map was written with", async () => {
+    const written = await buildBlankMap(EMPTY, {
+      gameMode: 39,
+      mapSize: 3,
+      mapName: "UGCMap",
+      skyLevelNameIndex: 2,
+      groundNameIndex: 1,
+    });
+    const map = await reparse(written.bytes);
+    expect(map.header.gameMode).toBe(39);
+    expect(map.mapSize).toBe(3);
+    expect(map.skyLevelNameIndex).toBe(2);
+    expect(map.groundNameIndex).toBe(1);
+  });
+
+  /**
+   * The same edit on a real map, not a two-actor toy.
+   *
+   * A settings change is the one edit a user makes to a map they care about, so
+   * what matters is the negative: 89,557 actor records and half a megabyte of
+   * navigation data come out the far side untouched, byte for byte.
+   */
+  it("leaves a real map's actors and navmesh byte-identical", async () => {
+    const source = sampleMap();
+    if (!source) return;
+    const before = await reparse(source);
+
+    const written = await applyEdits(source, {
+      header: { gameMode: 2, mapSize: 1, skyLevelNameIndex: 0, groundNameIndex: 2 },
+    });
+    const after = await reparse(written.bytes);
+
+    expect(after.header.gameMode).toBe(2);
+    expect(after.mapSize).toBe(1);
+    expect(after.skyLevelNameIndex).toBe(0);
+    expect(after.groundNameIndex).toBe(2);
+    expect(after.actors.length).toBe(before.actors.length);
+    expect(after.navmesh?.tiles.length).toBe(before.navmesh?.tiles.length);
+
+    const actorsBefore = before.plaintext.subarray(before.sections.actorsStart, before.sections.actorsEnd);
+    const actorsAfter = after.plaintext.subarray(after.sections.actorsStart, after.sections.actorsEnd);
+    expect(actorsAfter.length).toBe(actorsBefore.length);
+    expect(Buffer.compare(Buffer.from(actorsAfter), Buffer.from(actorsBefore))).toBe(0);
+    // Everything past the two indices -- relationship maps, the Detour blob.
+    const tailBefore = before.plaintext.subarray(before.sections.actorsEnd + 8, before.sections.logicalEnd);
+    const tailAfter = after.plaintext.subarray(after.sections.actorsEnd + 8, after.sections.logicalEnd);
+    expect(Buffer.compare(Buffer.from(tailAfter), Buffer.from(tailBefore))).toBe(0);
+  });
+});

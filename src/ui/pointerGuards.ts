@@ -1,0 +1,73 @@
+/**
+ * What the left and right mouse buttons are allowed to do to the page itself.
+ *
+ * The viewer is driven with the mouse: a right drag turns the camera, a left
+ * drag on a panel edge resizes it, a left click in the viewport picks an actor.
+ * Every one of those gestures has a browser default sitting on top of it -- the
+ * context menu, a text selection smeared across whatever the drag crossed --
+ * and the default is never what was meant. They are taken away here, once, for
+ * the whole page rather than per component, because a captured drag ends
+ * wherever the pointer has got to, which is usually somebody else's element.
+ *
+ * Two cases are deliberately left to the browser: a text field, whose own menu
+ * is the only way to reach paste, and a live selection, which is the only way
+ * to reach copy. `app.css` decides what can be selected at all, so the two
+ * rules together put the menu exactly where it has something to offer.
+ */
+
+/** `input` types holding text worth copying out of, or pasting into. */
+const TEXT_ENTRY_TYPES = new Set(["email", "number", "password", "search", "tel", "text", "url"]);
+
+function isTextEntry(element: Element): boolean {
+  if (element instanceof HTMLTextAreaElement) return true;
+  if (element instanceof HTMLInputElement) return TEXT_ENTRY_TYPES.has(element.type);
+  // True for anything inside an editing host, not just the host itself.
+  return element instanceof HTMLElement && element.isContentEditable;
+}
+
+/**
+ * Whether a live selection covers `node`.
+ *
+ * A right click that lands outside the selection collapses it before the menu
+ * event is raised, which is what makes the ordinary stray click fall through to
+ * `false`; only a right click on the highlight itself survives to here.
+ */
+function selectionCovers(node: Node): boolean {
+  const selection = window.getSelection();
+  if (!selection || selection.isCollapsed || selection.rangeCount === 0) return false;
+  return selection.getRangeAt(0).intersectsNode(node);
+}
+
+/** Whether the browser's own menu is the right answer over this target. */
+export function allowsNativeMenu(target: EventTarget | null): boolean {
+  // Not an `Element` covers the document and the window: a right click that
+  // hits neither an input nor text has nothing to offer.
+  if (!(target instanceof Element)) return false;
+  return isTextEntry(target) || selectionCovers(target);
+}
+
+/**
+ * Whether a press is the plain left click a dismissal or a drag asks for.
+ *
+ * The other buttons are either spoken for -- the right one turns the camera --
+ * or land wherever the pointer happened to be resting, so treating them as a
+ * click is how a stray press closes a dialog or drags a panel edge.
+ */
+export function isPrimaryButton(event: { button: number }): boolean {
+  return event.button === 0;
+}
+
+/**
+ * Subscribe the page to the rules above. Returns the unsubscribe.
+ *
+ * The listener captures: the menu has to be off the table whatever a handler
+ * further in does with the event, and the element the menu would open over is
+ * not necessarily the one that owns the gesture.
+ */
+export function installPointerGuards(): () => void {
+  const onContextMenu = (event: MouseEvent) => {
+    if (!allowsNativeMenu(event.target)) event.preventDefault();
+  };
+  window.addEventListener("contextmenu", onContextMenu, true);
+  return () => window.removeEventListener("contextmenu", onContextMenu, true);
+}

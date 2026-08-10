@@ -1,7 +1,7 @@
 import { GridHelper, Scene } from "three";
 
 export class GridLayer {
-  private readonly grid = new GridHelper(256, 32, 0x526574, 0x26313b);
+  private readonly grid = new GridHelper(256, 256, 0x526574, 0x26313b);
 
   constructor(scene: Scene) {
     this.grid.position.y = -0.005;

@@ -5,6 +5,7 @@ export function decodeScene(
   generation: number,
   signal?: AbortSignal,
   paintableItemIds: number[] | null = null,
+  dyeMasks: [number, number][] | null = null,
 ): Promise<DecodeResult> {
   return new Promise((resolve, reject) => {
     const worker = new Worker(new URL("./sceneDecoder.worker.ts", import.meta.url), { type: "module" });
@@ -30,6 +31,6 @@ export function decodeScene(
       reject(event.error ?? new Error(event.message));
     };
     // Do not transfer this buffer: it remains the source of truth for inspector records.
-    worker.postMessage({ type: "decode", generation, actorBuffer, paintableItemIds });
+    worker.postMessage({ type: "decode", generation, actorBuffer, paintableItemIds, dyeMasks });
   });
 }

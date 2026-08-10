@@ -2,6 +2,7 @@ import { useState } from "react";
 import { AlertTriangle, ChevronRight, File, FileInput, Folder, FolderOpen, FolderPlus, FolderUp, HardDrive, RefreshCw, X } from "lucide-react";
 import type { MapSource, SourceBrowserListing, SourceDirectory, SourceRoot } from "../api/contracts";
 import { listingSummary, parentDirectoryId } from "./sourceBrowser";
+import { isPrimaryButton } from "./pointerGuards";
 
 interface OpenMapDialogProps {
   open: boolean;
@@ -117,7 +118,7 @@ export function OpenMapDialog(props: OpenMapDialogProps) {
   const emptyDirectory = !showingRoots && directoryIsAvailable && directories.length === 0 && sources.length === 0;
 
   return (
-    <div className="modal-backdrop" role="presentation" onMouseDown={props.onClose}>
+    <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (isPrimaryButton(event)) props.onClose(); }}>
       <section className="map-dialog" role="dialog" aria-modal="true" aria-label="打开地图" onMouseDown={(event) => event.stopPropagation()}>
         <header className="dialog-header">
           <div><h2>打开地图</h2></div>

@@ -1,0 +1,211 @@
+/**
+ * A copied group of blocks, as something that outlives the map it came from.
+ *
+ * The clipboard is the one part of the editor that has to survive closing a map
+ * and opening another, so a stamp holds no ids, no record indices and no
+ * reference to a model -- only what a block *is* and where it sits relative to
+ * the group's own lowest corner. That is what makes "copy here, paste there"
+ * work across maps, and what lets the whole thing go through `JSON.stringify`
+ * into local storage unchanged.
+ *
+ * Offsets are stored as ordinary transforms anchored at cell (0, 0, 0), so
+ * pasting is `translateTransform` and rotating is `rotateTransform` -- the same
+ * two functions that move and turn a selection in place. A stamp therefore
+ * cannot drift from what the editor does to actors it already holds.
+ */
+
+import {
+  actorCell,
+  rotateTransform,
+  translateTransform,
+  type EditorActor,
+  type EditorTransform,
+  type NewActor,
+} from "./actors";
+import type { Cell, CellBox } from "./cells";
+
+export interface StampActor {
+  itemId: number;
+  color: [number, number, number] | null;
+  /** Placed as though the stamp's own lowest corner were cell (0, 0, 0). */
+  transform: EditorTransform;
+}
+
+export interface Stamp {
+  actors: StampActor[];
+  /** Footprint in cells: what the paste outline draws and the panel reports. */
+  size: [number, number, number];
+  /** Which map it was copied from, so the panel can say where it came from. */
+  label: string;
+  /** Epoch milliseconds, passed in rather than read, so this stays pure. */
+  copiedAt: number;
+}
+
+/**
+ * How many actors one stamp may hold.
+ *
+ * The same ceiling a region fill has, and for the same reason: a paste is a
+ * fill with the cells chosen by hand.
+ */
+export const STAMP_ACTOR_LIMIT = 20000;
+
+function cellBoundsOf(cells: readonly Cell[]): CellBox {
+  const min: Cell = [...cells[0]];
+  const max: Cell = [...cells[0]];
+  for (const cell of cells) {
+    for (let axis = 0; axis < 3; axis += 1) {
+      if (cell[axis] < min[axis]) min[axis] = cell[axis];
+      if (cell[axis] > max[axis]) max[axis] = cell[axis];
+    }
+  }
+  return { min, max };
+}
+
+/**
+ * Push a group's lowest corner back to the origin, and measure it.
+ *
+ * Every stamp is normalised this way the moment it is made or turned, which is
+ * what lets a paste be "add the anchor cell" with nothing else to remember.
+ */
+function reanchor(actors: readonly StampActor[]): { actors: StampActor[]; size: [number, number, number] } {
+  if (actors.length === 0) return { actors: [], size: [0, 0, 0] };
+  const box = cellBoundsOf(actors.map((actor) => actorCell(actor.transform)));
+  const delta: Cell = [-box.min[0], -box.min[1], -box.min[2]];
+  return {
+    actors: actors.map((actor) => ({ ...actor, transform: translateTransform(actor.transform, delta) })),
+    size: [box.max[0] - box.min[0] + 1, box.max[1] - box.min[1] + 1, box.max[2] - box.min[2] + 1],
+  };
+}
+
+/** Copy a resolved selection. Null when there was nothing to copy. */
+export function stampFrom(actors: readonly EditorActor[], label: string, copiedAt: number): Stamp | null {
+  if (actors.length === 0) return null;
+  const { actors: anchored, size } = reanchor(actors.map((actor) => ({
+    itemId: actor.itemId,
+    color: actor.color === null ? null : ([...actor.color] as [number, number, number]),
+    transform: actor.transform,
+  })));
+  return { actors: anchored, size, label, copiedAt };
+}
+
+/**
+ * Turn a stamp a quarter at a time, about its own corner.
+ *
+ * The pivot is the origin rather than the middle because the result is
+ * re-anchored afterwards anyway: turning about any point and then pushing the
+ * lowest corner back to the origin gives the same stamp. Each block turns with
+ * the group, exactly as `EditorModel.rotate` turns a selection in place.
+ */
+export function rotateStamp(stamp: Stamp, quarterTurns: number): Stamp {
+  const steps = ((quarterTurns % 4) + 4) % 4;
+  if (steps === 0 || stamp.actors.length === 0) return stamp;
+  const turned = stamp.actors.map((actor) => ({
+    ...actor,
+    transform: rotateTransform(actor.transform, steps, [0, 0, 0]),
+  }));
+  const { actors, size } = reanchor(turned);
+  return { ...stamp, actors, size };
+}
+
+/**
+ * The actors a paste would create, with the stamp's corner at `anchor`.
+ *
+ * `actorId` is deliberately dropped and written as 0: it names a relationship
+ * inside the file it came from, and carrying it into another map -- or even
+ * into a second copy in the same one -- would point at something that is not
+ * there. Duplicating a selection has always made the same choice.
+ */
+export function stampPlacements(stamp: Stamp, anchor: Cell): NewActor[] {
+  return stamp.actors.map((actor) => ({
+    itemId: actor.itemId,
+    actorId: 0,
+    color: actor.color === null ? null : ([...actor.color] as [number, number, number]),
+    transform: translateTransform(actor.transform, anchor),
+  }));
+}
+
+/** The cells a paste at `anchor` would cover, for the outline and the clip. */
+export function stampBox(stamp: Stamp, anchor: Cell): CellBox {
+  return {
+    min: [...anchor],
+    max: [anchor[0] + stamp.size[0] - 1, anchor[1] + stamp.size[1] - 1, anchor[2] + stamp.size[2] - 1],
+  };
+}
+
+/**
+ * Where a stamp's corner goes when the cursor is on `cell`.
+ *
+ * Centred on the pointer horizontally and standing on it vertically, because
+ * that is where the eye expects a stamp to be: a copied wall follows the cursor
+ * by its middle, and a copied floor lands on the surface under it rather than
+ * starting there and growing away.
+ */
+export function stampAnchor(stamp: Stamp, cell: Cell): Cell {
+  return [
+    cell[0] - Math.floor((stamp.size[0] - 1) / 2),
+    cell[1] - Math.floor((stamp.size[1] - 1) / 2),
+    cell[2],
+  ];
+}
+
+/* -------------------------------------------------------------------------- *
+ * Reading one back out of storage.
+ * -------------------------------------------------------------------------- */
+
+function triple(value: unknown): [number, number, number] | null {
+  if (!Array.isArray(value) || value.length < 3) return null;
+  const numbers = value.slice(0, 3).map(Number);
+  return numbers.every((axis) => Number.isFinite(axis)) ? [numbers[0], numbers[1], numbers[2]] : null;
+}
+
+function cellOf(value: unknown): Cell | null {
+  const parsed = triple(value);
+  return parsed && parsed.every(Number.isInteger) ? parsed : null;
+}
+
+function transformOf(value: unknown): EditorTransform | null {
+  const raw = (typeof value === "object" && value !== null ? value : {}) as Record<string, unknown>;
+  if (raw.mode === 1) {
+    const cell = cellOf(raw.cell);
+    return cell ? { mode: 1, cell, rotationIndex: (Number(raw.rotationIndex) || 0) & 3 } : null;
+  }
+  if (raw.mode !== 2) return null;
+  const location = triple(raw.location);
+  const scale = triple(raw.scale);
+  const rotation = triple(raw.rotation);
+  return location && scale && rotation ? { mode: 2, location, scale, rotation } : null;
+}
+
+/**
+ * Rebuild a stamp from whatever local storage handed back.
+ *
+ * Anything that fails to parse is dropped rather than repaired, and the size is
+ * recomputed rather than trusted: the stored one is derived data, and a stamp
+ * whose declared footprint disagrees with its blocks would draw a paste outline
+ * that does not match what lands.
+ */
+export function sanitizeStamp(value: unknown): Stamp | null {
+  const raw = (typeof value === "object" && value !== null ? value : {}) as Record<string, unknown>;
+  if (!Array.isArray(raw.actors) || raw.actors.length === 0 || raw.actors.length > STAMP_ACTOR_LIMIT) return null;
+  const actors: StampActor[] = [];
+  for (const entry of raw.actors) {
+    const actor = (typeof entry === "object" && entry !== null ? entry : {}) as Record<string, unknown>;
+    const transform = transformOf(actor.transform);
+    const itemId = Number(actor.itemId);
+    if (!transform || !Number.isInteger(itemId) || itemId < 0 || itemId > 0xffff) continue;
+    const color = actor.color === null ? null : triple(actor.color);
+    actors.push({
+      itemId,
+      color: color === null ? null : (color.map((channel) => Math.max(0, Math.min(255, Math.round(channel)))) as [number, number, number]),
+      transform,
+    });
+  }
+  if (actors.length === 0) return null;
+  const { actors: anchored, size } = reanchor(actors);
+  return {
+    actors: anchored,
+    size,
+    label: typeof raw.label === "string" ? raw.label.slice(0, 80) : "",
+    copiedAt: Number.isFinite(Number(raw.copiedAt)) ? Number(raw.copiedAt) : 0,
+  };
+}

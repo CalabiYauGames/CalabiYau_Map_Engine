@@ -79,30 +79,31 @@ describe("actor decoder", () => {
     chunk.bounds.forEach((value, index) => expect(value).toBeCloseTo(expected[index], 5));
   });
 
-  it("uses the paint colour for a paintable item and a stable hue otherwise", () => {
+  it("uses the paint colour for a paintable item and leaves the rest white", () => {
     const buffer = actorsFixture([
       { itemId: 4, position: [0, 0, 0], flags: UGCA_FLAG_HAS_COLOR, color: [0.25, 0.5, 0.75] },
-      { itemId: 122, position: [1, 0, 0], flags: UGCA_FLAG_HAS_COLOR, color: [1, 1, 1] },
+      { itemId: 122, position: [1, 0, 0], flags: UGCA_FLAG_HAS_COLOR, color: [0.9, 0.1, 0.2] },
     ]);
     const [chunk] = decodeActors(buffer, [4]);
     expect(colorOf(chunk.colors, 0).map((value) => Number(value.toFixed(3)))).toEqual([0.25, 0.5, 0.75]);
-    // The fixed item keeps its per-ItemID hue instead of rendering flat white.
-    expect(colorOf(chunk.colors, 1)).not.toEqual([1, 1, 1]);
+    // A fixed item still carries three leading parameters where the colour
+    // lives, so its record colour is noise; white lets its material show.
+    expect(colorOf(chunk.colors, 1)).toEqual([1, 1, 1]);
   });
 
-  it("falls back to per-ItemID hues when the item table is unavailable", () => {
+  it("trusts a record's own colour when the item table is unavailable", () => {
     const buffer = actorsFixture([
       { itemId: 4, position: [0, 0, 0], flags: UGCA_FLAG_HAS_COLOR, color: [0.25, 0.5, 0.75] },
       { itemId: 122, position: [1, 0, 0], flags: UGCA_FLAG_HAS_COLOR, color: [1, 1, 1] },
     ]);
     const [chunk] = decodeActors(buffer, null);
     expect(colorOf(chunk.colors, 0).map((value) => Number(value.toFixed(3)))).toEqual([0.25, 0.5, 0.75]);
-    expect(colorOf(chunk.colors, 1)).not.toEqual([1, 1, 1]);
+    expect(colorOf(chunk.colors, 1)).toEqual([1, 1, 1]);
   });
 
   it("ignores a record colour that carries no colour flag", () => {
-    const [chunk] = decodeActors(actorsFixture([{ itemId: 4, position: [0, 0, 0] }]), [4]);
-    expect(colorOf(chunk.colors, 0)).not.toEqual([1, 1, 1]);
+    const [chunk] = decodeActors(actorsFixture([{ itemId: 4, position: [0, 0, 0], color: [0.9, 0.1, 0.2] }]), [4]);
+    expect(colorOf(chunk.colors, 0)).toEqual([1, 1, 1]);
   });
 
   it("rejects non-finite transforms before allocating a scene", () => {
