@@ -20,6 +20,7 @@
  */
 
 import { MAP_SIZE_CELLS, mapSizeLabel } from "./imageMap/paintBlocks";
+import type { MapHeaderPatch } from "../data/compileInWorker";
 
 export interface MapSettings {
   /** Player-visible name; carried by the file name, not by the payload. */
@@ -97,6 +98,38 @@ export const DEFAULT_MAP_SETTINGS: MapSettings = {
   skyLevelNameIndex: 1,
 };
 
+/**
+ * Whether the viewport draws the world this map lives in.
+ *
+ * Deliberately not part of `MapSettings`: those five fields are what a map file
+ * carries, and this is a fact about this window. Mixing them would put a view
+ * preference into `sanitizeMapSettings`, and from there one step away from
+ * being written into somebody's `.data`.
+ *
+ * One switch rather than the two it used to be. The game does not offer a map
+ * with a sky and no ground, or the reverse -- both indices are always set and
+ * both levels are always streamed in -- and once the sky's own sun, fog and
+ * post-process drive the whole frame, half a world is not a view of anything
+ * the game shows.
+ */
+export interface EnvironmentPreview {
+  world: boolean;
+}
+
+export const DEFAULT_ENVIRONMENT_PREVIEW: EnvironmentPreview = { world: true };
+
+export function sanitizeEnvironmentPreview(value: unknown): EnvironmentPreview {
+  const raw = (typeof value === "object" && value !== null ? value : {}) as Record<string, unknown>;
+  if (typeof raw.world === "boolean") return { world: raw.world };
+  // A store written before the two switches were merged. Either of them being
+  // up meant the previous session wanted to see the world, so that is what it
+  // is carried across as.
+  if (typeof raw.sky === "boolean" || typeof raw.ground === "boolean") {
+    return { world: raw.sky === true || raw.ground === true };
+  }
+  return { ...DEFAULT_ENVIRONMENT_PREVIEW };
+}
+
 function labelOf(options: MapSettingChoice[], value: number, unknown: string): string {
   return options.find((option) => option.value === value)?.label ?? `${unknown} ${value}`;
 }
@@ -149,9 +182,20 @@ export function fileTimestamp(at: Date): string {
 /**
  * The name to save under, in the game's convention.
  *
- * Following it is what makes the map show up under its own name in 草稿箱: the
- * game lists local files by splitting the stem on underscores and taking the
- * third field.
+ * `{gameMode}_{timestamp}_{name}.data`, built the same way in all four places
+ * the game names a file: saving or renaming a map (`UGCSavedFileListMediator`'s
+ * `UpdateFileDetail`), copying one (`UGCCopyMap`), importing a local one
+ * (`OnClickImportMap`) and downloading a published one
+ * (`UGCFileProxy:DownloadFileRequest`). Every one of them stamps the time of
+ * the *save* rather than of the map's creation -- the game writes a new path and
+ * moves the old file onto it -- which is why this takes `at` instead of reusing
+ * whatever timestamp the file being written already carried.
+ *
+ * Following the rule is what makes the map show up in 草稿箱 under its own name
+ * and in the right mode: the game splits the stem on underscores and reads
+ * field three as the name (`UGCFileProxy:GetShowNameByName`) and field one as
+ * the game mode (`FileListItem:UpdateInfoByName`, which is where the `?EditMode=`
+ * it launches the editor with comes from).
  */
 export function mapFileName(settings: MapSettings, at: Date): string {
   return `${settings.gameMode}_${fileTimestamp(at)}_${settings.mapName}.data`;
@@ -169,9 +213,80 @@ export function showNameOf(fileName: string): string {
   return fields.length > 2 ? fields[2] : stem;
 }
 
+/** The last `(…)` group in a name, and what it holds, or null when there is none. */
+function trailingGroup(name: string): { at: number; value: number | null } | null {
+  const close = name.lastIndexOf(")");
+  const open = name.lastIndexOf("(");
+  if (open < 0 || close < open) return null;
+  const inner = name.slice(open + 1, close);
+  return { at: open, value: /^\s*\d+\s*$/.test(inner) ? Number(inner) : null };
+}
+
+/**
+ * The name the game gives a copy, from `UGCSavedFileListMediator:GetNewMapName`.
+ *
+ * `名字(N+1)`, where N is the largest number in a `(…)` group across the name
+ * being copied *and every other local map* -- one shared counter rather than one
+ * per name, so copying 晴天关 while 夜战(7) sits in the same folder gives
+ * 晴天关(8). A name that already ends in a group is cut back to its base first,
+ * which is what keeps a copy of a copy from growing 名字(1)(2). The game cuts at
+ * the bracket whether or not what follows parses as a number, and so does this.
+ *
+ * `localNames` is the show names of the maps to count against -- the game reads
+ * `GetLocalFileList`, the whole of 草稿箱; this app can only offer the maps it
+ * has been pointed at, so a collision with a file it has never seen is still
+ * possible and the save picker is what catches it.
+ *
+ * Deliberately not ported: the game measures the group on the whitespace-
+ * stripped string and then cuts the *original* at that offset, so its own copy
+ * of `my map (2)` is `my ma(3)`. Nothing reads a base name back out of a file
+ * name -- 草稿箱 splits on underscores and shows field three -- so the slip is
+ * invisible from the outside, and this returns `my map (3)`.
+ */
+export function copyMapName(originalName: string, localNames: Iterable<string>): string {
+  const own = trailingGroup(originalName);
+  const base = own ? originalName.slice(0, own.at) : originalName;
+  let highest = own?.value ?? 0;
+  for (const name of localNames) {
+    const group = trailingGroup(name);
+    if (group && group.value !== null) highest = Math.max(highest, group.value);
+  }
+  return `${base}(${highest + 1})`;
+}
+
 /** One line of the settings, for a panel that has no room for five. */
 export function settingsSummary(settings: MapSettings): string {
   return [gameModeLabel(settings.gameMode), mapSizeLabel(settings.mapSize), groundLabel(settings.groundNameIndex), skyLabel(settings.skyLevelNameIndex)].join(" · ");
+}
+
+/** Whether two sets would produce the same file, name included. */
+export function mapSettingsEqual(a: MapSettings, b: MapSettings): boolean {
+  return a.mapName === b.mapName
+    && a.mapSize === b.mapSize
+    && a.gameMode === b.gameMode
+    && a.groundNameIndex === b.groundNameIndex
+    && a.skyLevelNameIndex === b.skyLevelNameIndex;
+}
+
+/**
+ * What an open map's header would have to become to match `next`.
+ *
+ * Only the fields that actually differ, so that a value changed and put back
+ * stages nothing at all -- see `EditorModel.setHeader`, which takes this as the
+ * whole staged patch rather than merging it.
+ *
+ * The name is never in it. It is not in the payload: real files keep the
+ * constant "UGCMap" there and carry the player-visible name in the file name,
+ * so renaming an existing map is a thing you do to a file, not an edit that can
+ * be written into one.
+ */
+export function headerPatchFor(next: MapSettings, original: MapSettings): MapHeaderPatch {
+  const patch: MapHeaderPatch = {};
+  if (next.mapSize !== original.mapSize) patch.mapSize = next.mapSize;
+  if (next.gameMode !== original.gameMode) patch.gameMode = next.gameMode;
+  if (next.groundNameIndex !== original.groundNameIndex) patch.groundNameIndex = next.groundNameIndex;
+  if (next.skyLevelNameIndex !== original.skyLevelNameIndex) patch.skyLevelNameIndex = next.skyLevelNameIndex;
+  return patch;
 }
 
 function integerOr(value: unknown, fallback: number, min: number, max: number): number {

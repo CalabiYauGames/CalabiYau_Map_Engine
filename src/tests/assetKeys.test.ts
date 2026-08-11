@@ -8,6 +8,7 @@ function part(assetKey: string, blendMode = "BLEND_Opaque", diffuse = "", overri
     component: "AtomComponent",
     mesh: "/Game/SM.SM",
     meshKind: "static",
+    section: -1,
     material: "/Game/MI.MI",
     blendMode,
     opacity: blendMode === "BLEND_Opaque" ? 1 : 0.2,
@@ -29,6 +30,8 @@ function part(assetKey: string, blendMode = "BLEND_Opaque", diffuse = "", overri
     maskPan: [0, 0],
     maskClamp: [false, false],
     depthFade: 0,
+    flame: null,
+    water: null,
     source: "",
     animation: null,
     location: [0, 0, 0],
@@ -42,6 +45,9 @@ function part(assetKey: string, blendMode = "BLEND_Opaque", diffuse = "", overri
 function surface(assetKey: string, overrides: Partial<AssetPart> = {}): AssetPart {
   return {
     assetKey,
+    // Carried through from the placement, which is what tells 防御塔's
+    // attack-range ring from its body when one of them scales.
+    component: "AtomComponent",
     mode: "opaque",
     opacity: 1,
     alphaTest: 0,
@@ -62,6 +68,9 @@ function surface(assetKey: string, overrides: Partial<AssetPart> = {}): AssetPar
     maskPan: [0, 0],
     maskClamp: [false, false],
     depthFade: 0,
+    flame: null,
+    water: null,
+    rangeFade: null,
     animation: null,
     ...overrides,
   };
@@ -73,7 +82,7 @@ function entry(id: number, parts: MeshPlacement[], incomplete = ""): AssetMapEnt
 
 function map(items: AssetMapEntry[]): AssetMap {
   return {
-    schemaVersion: 5,
+    schemaVersion: 9,
     itemCount: items.length,
     assetCount: new Set(items.flatMap((item) => (item.parts ?? []).map((p) => p.assetKey))).size,
     translucentAssetKeys: [],

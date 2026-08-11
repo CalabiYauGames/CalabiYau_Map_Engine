@@ -17,12 +17,12 @@ import { encodeOverlay } from "../editor/overlay";
 const GRID = { x: 128, y: 128, z: 128 };
 
 function grid(cell: Cell, itemId = 1, color: [number, number, number] | null = [255, 255, 255]): Omit<EditorActor, "id"> {
-  return { itemId, actorId: 0, color, transform: { mode: 1, cell, rotationIndex: 0 } };
+  return { itemId, actorId: 0, color, params: [], transform: { mode: 1, cell, rotationIndex: 0 } };
 }
 
 /** An actor placed off the lattice, which no cell index can reach. */
 function free(location: [number, number, number]): Omit<EditorActor, "id"> {
-  return { itemId: 7, actorId: 0, color: null, transform: { mode: 2, location, scale: [1, 1, 2], rotation: [0, 45, 0] } };
+  return { itemId: 7, actorId: 0, color: null, params: [], transform: { mode: 2, location, scale: [1, 1, 2], rotation: [0, 45, 0] } };
 }
 
 function modelOf(actors: Omit<EditorActor, "id">[]): EditorModel {

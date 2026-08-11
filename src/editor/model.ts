@@ -17,8 +17,20 @@
  */
 
 import { readActorHeader, readActorRecord, UGCA_HEADER_SIZE, UGCA_RECORD_STRIDE } from "../data/ActorRecordReader";
-import type { ActorEditSpec, EditPlan, MapHeaderPatch } from "../data/compileInWorker";
+import type { ActorEditSpec, EditPlan, ItemParamTable, MapHeaderPatch } from "../data/compileInWorker";
+import type { ActorCustomParams, MapLinks } from "../api/contracts";
 import type { MapGrid } from "../data/mapGrid";
+import {
+  fromMapLinks,
+  linkOf,
+  pairPartnersOf,
+  toMapLinks,
+  unlinked,
+  withGroup,
+  withoutActors,
+  type EditorLink,
+} from "./links";
+import type { StampLink } from "./stamp";
 import {
   boxContains,
   boxVolume,
@@ -36,13 +48,19 @@ import {
   actorSpec,
   actorsEqual,
   clampToGrid,
+  paramsEqual,
   moveTransformTo,
+  offsetTransform,
   rotateTransform,
+  scaleTransformAbout,
+  spinTransform,
+  transformPivot,
   translateTransform,
   type EditorActor,
   type EditorTransform,
   type NewActor,
 } from "./actors";
+import type { Quaternion, Vector3 } from "./transform";
 
 /**
  * How many operations can be taken back.
@@ -58,37 +76,59 @@ const UNDO_LIMIT = 200;
 export class SourceActors {
   private readonly cache = new Map<number, EditorActor>();
   readonly count: number;
+  /**
+   * Each record's parameters past the dye, by index.
+   *
+   * From the manifest rather than the `UGCA/2` buffer, which has room for the
+   * dye and nothing else. Sparse: only the actors of the 16 items that expose a
+   * custom property are in here at all.
+   */
+  private readonly customParams: Map<number, number[]>;
 
-  constructor(private readonly buffer: ArrayBuffer) {
+  constructor(private readonly buffer: ArrayBuffer, customParams: readonly ActorCustomParams[] = []) {
     this.count = readActorHeader(buffer).count;
+    this.customParams = new Map(customParams.map((entry) => [entry.index, entry.values]));
   }
 
   at(index: number): EditorActor {
     const cached = this.cache.get(index);
     if (cached) return cached;
-    const actor = actorFromRecord(readActorRecord(this.buffer, index));
+    const actor = actorFromRecord(readActorRecord(this.buffer, index), this.customParams.get(index));
     this.cache.set(index, actor);
     return actor;
   }
 
   /**
    * Where every source actor sits: the grid-aligned ones by cell, the rest as
-   * a plain list.
+   * a plain list -- plus the `Ord` each one carries.
    *
    * Read straight out of the artifact rather than through `at`, because this
-   * runs over every actor in the map and only needs two fields of each. Only
+   * runs over every actor in the map and only needs three fields of each. Only
    * mode 1 records are indexed by cell: a freely placed actor is somewhere
    * inside a cell rather than filling it, and claiming the cell for it would
    * block placements that are perfectly legal. Listing them separately is what
    * lets a region still select and delete them -- there are a few hundred of
    * them in a map with ninety thousand blocks, so a walk is free.
+   *
+   * `byActorId` is how the file's relationship maps are resolved to editor ids,
+   * and `maxActorId` is where fresh ones start. Both come from this walk rather
+   * than a second one for the same reason the cells do.
    */
-  index(): { cells: Map<number, number>; free: number[] } {
+  index(): { cells: Map<number, number>; free: number[]; byActorId: Map<number, number>; maxActorId: number } {
     const view = new DataView(this.buffer);
     const cells = new Map<number, number>();
     const free: number[] = [];
+    const byActorId = new Map<number, number>();
+    let maxActorId = 0;
     for (let record = 0; record < this.count; record += 1) {
       const offset = UGCA_HEADER_SIZE + record * UGCA_RECORD_STRIDE;
+      const actorId = view.getInt32(offset, true);
+      if (actorId > 0) {
+        // First wins: a duplicate `Ord` is a file that already disagrees with
+        // itself, and the alternative is silently re-pointing a link.
+        if (!byActorId.has(actorId)) byActorId.set(actorId, record);
+        if (actorId > maxActorId) maxActorId = actorId;
+      }
       if (view.getUint8(offset + 6) !== 1) {
         free.push(record);
         continue;
@@ -100,7 +140,7 @@ export class SourceActors {
       // exact: `-x = cx + 0.5`, `-z = cy + 0.5`, `y = cz`.
       cells.set(cellKey([Math.round(-x - 0.5), Math.round(-z - 0.5), Math.round(y)]), record);
     }
-    return { cells, free };
+    return { cells, free, byActorId, maxActorId };
   }
 }
 
@@ -118,6 +158,16 @@ interface EditCommand {
   changes: Snapshot[];
   selectionBefore: number[];
   selectionAfter: number[];
+  /**
+   * The whole link set before and after, rather than a per-link diff.
+   *
+   * A map has tens of links against tens of thousands of actors -- the biggest
+   * sample here has 39 -- so copying the list per undo entry is free, and a
+   * relationship is a fact about two actors that a per-actor snapshot has no
+   * good place to live in.
+   */
+  linksBefore: EditorLink[];
+  linksAfter: EditorLink[];
 }
 
 /** A run of transactions being collected into one entry in the undo stack. */
@@ -125,6 +175,7 @@ interface OpenGroup {
   label: string;
   changes: Map<number, Snapshot>;
   selectionBefore: number[];
+  linksBefore: EditorLink[];
 }
 
 /** The handle a transaction body uses; every write through it is undoable. */
@@ -132,6 +183,12 @@ export interface EditDraft {
   get(id: number): EditorActor | null;
   set(id: number, actor: EditorActor | null | undefined): void;
   create(actor: Omit<EditorActor, "id">): number;
+  /** The link set as it stands inside this transaction. */
+  links(): readonly EditorLink[];
+  /** Replace the link set. Pass a new array; identity is what marks it changed. */
+  link(next: EditorLink[]): void;
+  /** A fresh `Ord` for an actor that is about to take part in a link. */
+  allocateActorId(): number;
 }
 
 export interface EditCounts {
@@ -147,6 +204,14 @@ export interface PlacementRequest {
   itemId: number;
   rotationIndex: number;
   color: [number, number, number] | null;
+  /** The item's custom-property values; its defaults unless the caller knows better. */
+  params?: readonly number[];
+}
+
+/** Both halves of a 功能套件, placed together because half of one is broken. */
+export interface PairPlacement {
+  main: PlacementRequest;
+  partner: PlacementRequest;
 }
 
 /** What an actor to place looks like before the model has given it an id. */
@@ -186,12 +251,34 @@ export class EditorModel {
   /** Bumped by every mutation, so views can redraw on identity alone. */
   private version = 0;
   private headerPatch: MapHeaderPatch = {};
+  /** What is attached to what, in editor ids. See `editor/links.ts`. */
+  private linkList: EditorLink[] = [];
+  /**
+   * The next unused `Ord`.
+   *
+   * Seeded above every ID the file already uses rather than filling its gaps:
+   * the maps address actors by this number, so reusing one a deleted actor had
+   * would silently re-point a link at whatever takes its place. The game's own
+   * IDs are sparse anyway -- 1,355 of them spread over 1..89,557.
+   */
+  private nextActorId = 1;
+  /** Links the source file named against actors it does not contain. */
+  readonly droppedLinkCount: number;
 
-  constructor(actorBuffer: ArrayBuffer, private grid: MapGrid) {
-    this.source = new SourceActors(actorBuffer);
+  constructor(
+    actorBuffer: ArrayBuffer,
+    private grid: MapGrid,
+    links: MapLinks = { pairs: [], groups: [] },
+    customParams: readonly ActorCustomParams[] = [],
+  ) {
+    this.source = new SourceActors(actorBuffer, customParams);
     const index = this.source.index();
     this.occupancy = index.cells;
     this.freeIds = new Set(index.free);
+    this.nextActorId = index.maxActorId + 1;
+    const resolved = fromMapLinks(links, (actorId) => index.byActorId.get(actorId));
+    this.linkList = resolved.links;
+    this.droppedLinkCount = resolved.dropped;
   }
 
   get revision(): number { return this.version; }
@@ -290,13 +377,18 @@ export class EditorModel {
         this.write(id, { ...actor, id, transform: clampToGrid(actor.transform, this.grid) });
         return id;
       },
+      link: (next) => { this.linkList = next; },
+      links: () => this.linkList,
+      allocateActorId: () => this.allocateActorId(),
     };
     const selectionBefore = [...this.selected];
+    const linksBefore = this.linkList;
     body(draft);
     const changes = [...snapshots.values()]
       .map((snapshot) => ({ ...snapshot, after: this.entry(snapshot.id) }))
       .filter((snapshot) => !this.sameEntry(snapshot.before, snapshot.after));
-    if (changes.length === 0) return false;
+    const linksChanged = this.linkList !== linksBefore;
+    if (changes.length === 0 && !linksChanged) return false;
     this.redoStack.length = 0;
     this.version += 1;
     if (this.group) {
@@ -310,8 +402,27 @@ export class EditorModel {
       }
       return true;
     }
-    this.remember({ label, changes, selectionBefore, selectionAfter: [...this.selected] });
+    this.remember({
+      label,
+      changes,
+      selectionBefore,
+      selectionAfter: [...this.selected],
+      linksBefore,
+      linksAfter: this.linkList,
+    });
     return true;
+  }
+
+  /**
+   * The next unused `Ord`, for an actor that is about to be linked.
+   *
+   * Only linked actors need one: the game writes 0 for every plain block, and
+   * 88,202 of the reference map's 89,557 actors carry exactly that.
+   */
+  private allocateActorId(): number {
+    const id = this.nextActorId;
+    this.nextActorId += 1;
+    return id;
   }
 
   private remember(command: EditCommand): void {
@@ -329,7 +440,7 @@ export class EditorModel {
    */
   beginGroup(label: string): void {
     if (this.group) this.endGroup();
-    this.group = { label, changes: new Map(), selectionBefore: [...this.selected] };
+    this.group = { label, changes: new Map(), selectionBefore: [...this.selected], linksBefore: this.linkList };
   }
 
   endGroup(): void {
@@ -337,17 +448,20 @@ export class EditorModel {
     this.group = null;
     if (!group) return;
     const changes = [...group.changes.values()].filter((change) => !this.sameEntry(change.before, change.after));
-    if (changes.length === 0) return;
+    if (changes.length === 0 && group.linksBefore === this.linkList) return;
     this.remember({
       label: group.label,
       changes,
       selectionBefore: group.selectionBefore,
       selectionAfter: [...this.selected],
+      linksBefore: group.linksBefore,
+      linksAfter: this.linkList,
     });
   }
 
   private replay(command: EditCommand, direction: "before" | "after"): void {
     for (const change of command.changes) this.write(change.id, change[direction]);
+    this.linkList = direction === "before" ? command.linksBefore : command.linksAfter;
     this.selected = new Set(direction === "before" ? command.selectionBefore : command.selectionAfter);
     this.version += 1;
   }
@@ -434,10 +548,86 @@ export class EditorModel {
         itemId: request.itemId,
         actorId: 0,
         color: request.color === null ? null : [...request.color],
+        params: [...(request.params ?? [])],
         transform: { mode: 1, cell: [...request.cell], rotationIndex: request.rotationIndex & 3 },
       });
     });
     return placed;
+  }
+
+  /**
+   * Put down both halves of a 功能套件 and connect them.
+   *
+   * One transaction, because a 传送门 with no exit is not a partial success --
+   * the partner has no entry in the build menu, so nothing the user could do
+   * afterwards would complete it. Both halves get an `Ord` here, which is the
+   * only reason the connect map can name them.
+   */
+  placePair(placement: PairPlacement): { main: number; partner: number } | null {
+    let result: { main: number; partner: number } | null = null;
+    this.transaction("放置套件", (draft) => {
+      const spawn = (request: PlacementRequest): number | null => this.put(draft, {
+        itemId: request.itemId,
+        actorId: draft.allocateActorId(),
+        color: request.color === null ? null : [...request.color],
+        params: [...(request.params ?? [])],
+        transform: { mode: 1, cell: [...request.cell], rotationIndex: request.rotationIndex & 3 },
+      });
+      const main = spawn(placement.main);
+      const partner = main === null ? null : spawn(placement.partner);
+      if (main === null || partner === null) return;
+      draft.link([...draft.links(), { kind: "pair", main, children: [partner] }]);
+      result = { main, partner };
+    });
+    return result;
+  }
+
+  /**
+   * Attach `children` to `main`, in the order given.
+   *
+   * The order is the whole content of the relationship for a 小兵出生点: its
+   * children are a patrol route, and the file stores them as a list for that
+   * reason. Passing no children detaches whatever was attached.
+   */
+  connect(main: number, children: readonly number[]): boolean {
+    return this.transaction(children.length ? `连接 ${children.length} 个` : "解除连接", (draft) => {
+      const members = [main, ...children];
+      // Every member of a group has to be nameable in the file, and a plain
+      // block carries `Ord` 0. Giving one out here is what turns a 计分板 the
+      // user placed a minute ago into something a link can point at.
+      for (const id of members) {
+        const actor = draft.get(id);
+        if (!actor) return;
+        if (actor.actorId === 0) draft.set(id, { ...actor, actorId: draft.allocateActorId() });
+      }
+      draft.link(withGroup(draft.links(), main, children));
+    });
+  }
+
+  /** Drop whatever links these actors take part in, keeping the actors. */
+  disconnect(ids: readonly number[]): boolean {
+    return this.transaction("解除连接", (draft) => {
+      const next = unlinked(draft.links(), new Set(ids));
+      if (next.length !== draft.links().length) draft.link(next);
+    });
+  }
+
+  /** What an id is attached to, or null. */
+  linkFor(id: number): EditorLink | null {
+    return linkOf(this.linkList, id);
+  }
+
+  get links(): readonly EditorLink[] { return this.linkList; }
+
+  /**
+   * The ids that have to be deleted or copied alongside `ids`.
+   *
+   * Only a connect partner: it has no menu entry, so an exit portal left behind
+   * by itself is a record the game spawns and can never reach. A group child is
+   * an ordinary item and stays where it is.
+   */
+  pairPartners(ids: Iterable<number>): number[] {
+    return pairPartnersOf(this.linkList, ids);
   }
 
   /**
@@ -468,6 +658,7 @@ export class EditorModel {
         itemId: request.itemId,
         actorId: 0,
         color: request.color === null ? null : [...request.color],
+        params: [...(request.params ?? [])],
         transform: { mode: 1, cell, rotationIndex: request.rotationIndex & 3 },
       });
     });
@@ -503,22 +694,84 @@ export class EditorModel {
     return found.sort((a, b) => a - b);
   }
 
-  /** Drop a copied group in, anchored wherever the caller worked out. */
-  paste(actors: readonly NewActor[]): number[] {
-    const pasted = this.placeAll(actors, `粘贴 ${actors.length} 个`);
+  /**
+   * Drop a copied group in, anchored wherever the caller worked out.
+   *
+   * `links` names its members by index into `actors`, which is the only handle
+   * a stamp can carry: actor IDs are dropped on copy because they name a
+   * relationship inside the file they came from. Fresh ones are handed out
+   * here, so a pasted 传送门 is connected to *its own* exit rather than to the
+   * one it was copied from.
+   */
+  paste(actors: readonly NewActor[], links: readonly StampLink[] = []): number[] {
+    const linked = new Set<number>();
+    for (const link of links) for (const index of [link.main, ...link.children]) linked.add(index);
+    const ids: (number | null)[] = new Array(actors.length).fill(null);
+    this.transaction(`粘贴 ${actors.length} 个`, (draft) => {
+      actors.forEach((actor, index) => {
+        ids[index] = this.put(draft, linked.has(index) ? { ...actor, actorId: draft.allocateActorId() } : actor);
+      });
+      const rebuilt: EditorLink[] = [];
+      for (const link of links) {
+        const main = ids[link.main];
+        const children = link.children.map((index) => ids[index]).filter((id): id is number => id !== null);
+        if (main === null || children.length === 0) continue;
+        if (link.kind === "pair" && children.length !== link.children.length) continue;
+        rebuilt.push({ kind: link.kind, main, children });
+      }
+      if (rebuilt.length) draft.link([...draft.links(), ...rebuilt]);
+    });
+    const pasted = ids.filter((id): id is number => id !== null);
     if (pasted.length) this.select(pasted);
     return pasted;
   }
 
+  /**
+   * Delete these actors, and the connect partners that cannot outlive them.
+   *
+   * Deleting one half of a 传送门 and leaving the other is the failure this
+   * whole path exists to prevent, so the partner comes too and the label says
+   * how many actually went. Links the deletion breaks are pruned in the same
+   * transaction, which is what keeps them out of the saved file.
+   */
   erase(ids: number[]): boolean {
-    return this.transaction(ids.length > 1 ? `删除 ${ids.length} 个` : "删除", (draft) => {
-      for (const id of ids) {
+    const doomed = [...ids, ...this.pairPartners(ids)];
+    const label = doomed.length > ids.length
+      ? `删除 ${doomed.length} 个（含套件配对件）`
+      : doomed.length > 1 ? `删除 ${doomed.length} 个` : "删除";
+    return this.transaction(label, (draft) => {
+      const removed = new Set<number>();
+      for (const id of doomed) {
         if (draft.get(id) === null) continue;
         draft.set(id, id < 0 ? undefined : null);
+        removed.add(id);
       }
+      const next = withoutActors(draft.links(), removed);
+      // Identity, not length: a group that lost one child keeps its entry.
+      if (next !== draft.links()) draft.link([...next]);
       // Inside the body so the selection the command remembers is the pruned
       // one; a redo must not put ids back that no longer resolve.
       this.pruneSelection();
+    });
+  }
+
+  /**
+   * Set an item's gameplay values on these actors.
+   *
+   * The whole array at once rather than one index, because the file stores it
+   * as one array and the panel edits it as one form -- and because a partial
+   * write would need to know how long the array is supposed to be, which is a
+   * property of the item rather than of the actor.
+   */
+  setParams(ids: readonly number[], params: readonly number[]): boolean {
+    return this.transaction(ids.length > 1 ? `设置参数 ${ids.length} 个` : "设置参数", (draft) => {
+      for (const id of ids) {
+        const actor = draft.get(id);
+        // Skipped rather than rewritten: the panel fires on every keystroke and
+        // on every click of a switch that is already on, and an undo stack full
+        // of steps that change nothing is worse than useless.
+        if (actor && !paramsEqual(actor.params, params)) draft.set(id, { ...actor, params: [...params] });
+      }
     });
   }
 
@@ -576,26 +829,143 @@ export class EditorModel {
     });
   }
 
-  /** Copy a selection one step away, and select the copies. */
-  duplicate(ids: number[], delta: Cell): number[] {
-    const actors: NewActor[] = [];
+  /* ---------------------------------------------------------------------- *
+   * The transformer
+   *
+   * Three free operations to set against the grid's three: `move` takes whole
+   * cells, `rotate` takes quarter turns, and neither can express what a dragged
+   * handle produces. Each of these is one transaction, so a gesture that runs
+   * over many frames is collapsed into a single undo step by the group the
+   * caller opens around it -- the same contract a stroke keeps.
+   * ---------------------------------------------------------------------- */
+
+  /** The point a turn or a scale of this selection works about, in Unreal cm. */
+  pivotLocationOf(ids: number[]): Vector3 | null {
+    const transforms: EditorTransform[] = [];
     for (const id of ids) {
       const actor = this.actor(id);
-      if (!actor) continue;
-      actors.push({
-        itemId: actor.itemId,
-        actorId: 0,
-        color: actor.color === null ? null : [...actor.color],
-        transform: translateTransform(actor.transform, delta),
-      });
+      if (actor) transforms.push(actor.transform);
     }
-    const copies = this.placeAll(actors, `复制 ${actors.length} 个`);
+    return transformPivot(transforms);
+  }
+
+  /** Shift a selection by an Unreal centimetre delta, off the grid if need be. */
+  nudge(ids: number[], delta: Vector3): boolean {
+    if (delta.every((axis) => axis === 0)) return false;
+    return this.transaction(ids.length > 1 ? `微调 ${ids.length} 个` : "微调", (draft) => {
+      for (const id of ids) {
+        const actor = draft.get(id);
+        if (actor) draft.set(id, { ...actor, transform: offsetTransform(actor.transform, delta) });
+      }
+    });
+  }
+
+  /**
+   * Turn a selection by any angle about its own centre.
+   *
+   * The rotation arrives as a scene-space quaternion because that is what a
+   * ring handle produces; `spinTransform` is where it meets the file's degrees.
+   */
+  spin(ids: number[], rotation: Quaternion): boolean {
+    const pivot = this.pivotLocationOf(ids);
+    if (!pivot) return false;
+    return this.transaction(ids.length > 1 ? `旋转 ${ids.length} 个` : "旋转", (draft) => {
+      for (const id of ids) {
+        const actor = draft.get(id);
+        if (actor) draft.set(id, { ...actor, transform: spinTransform(actor.transform, rotation, pivot) });
+      }
+    });
+  }
+
+  /** Scale a selection about its own centre, by a factor per Unreal axis. */
+  rescale(ids: number[], factor: Vector3): boolean {
+    const pivot = this.pivotLocationOf(ids);
+    if (!pivot) return false;
+    if (factor.every((axis) => axis === 1)) return false;
+    return this.transaction(ids.length > 1 ? `缩放 ${ids.length} 个` : "缩放", (draft) => {
+      for (const id of ids) {
+        const actor = draft.get(id);
+        if (actor) draft.set(id, { ...actor, transform: scaleTransformAbout(actor.transform, factor, pivot) });
+      }
+    });
+  }
+
+  /**
+   * Copy a selection one step away, and select the copies.
+   *
+   * A connect partner comes along whether it was selected or not, and the copy
+   * gets a connection of its own: duplicating a 传送门 entrance without its
+   * exit would leave a portal nothing comes out of, and duplicating both
+   * without re-linking would leave two entrances pointing at one exit.
+   */
+  duplicate(ids: number[], delta: Cell): number[] {
+    const whole = [...ids, ...this.pairPartners(ids)];
+    const sources: EditorActor[] = [];
+    for (const id of whole) {
+      const actor = this.actor(id);
+      if (actor) sources.push(actor);
+    }
+    const indexById = new Map(sources.map((actor, index) => [actor.id, index]));
+    // Rebuilt in copy indices first, exactly as a paste does: the ids the
+    // copies get do not exist until the transaction runs.
+    const wanted: StampLink[] = [];
+    for (const link of this.linkList) {
+      const main = indexById.get(link.main);
+      if (main === undefined) continue;
+      const children = link.children
+        .map((child) => indexById.get(child))
+        .filter((index): index is number => index !== undefined);
+      if (children.length === 0) continue;
+      if (link.kind === "pair" && children.length !== link.children.length) continue;
+      wanted.push({ kind: link.kind, main, children });
+    }
+    const linked = new Set<number>();
+    for (const link of wanted) for (const index of [link.main, ...link.children]) linked.add(index);
+
+    const ids2: (number | null)[] = new Array(sources.length).fill(null);
+    this.transaction(`复制 ${sources.length} 个`, (draft) => {
+      sources.forEach((actor, index) => {
+        ids2[index] = this.put(draft, {
+          itemId: actor.itemId,
+          actorId: linked.has(index) ? draft.allocateActorId() : 0,
+          color: actor.color === null ? null : [...actor.color],
+          params: [...actor.params],
+          transform: translateTransform(actor.transform, delta),
+        });
+      });
+      const rebuilt: EditorLink[] = [];
+      for (const link of wanted) {
+        const main = ids2[link.main];
+        const children = link.children.map((index) => ids2[index]).filter((id): id is number => id !== null);
+        if (main === null || children.length === 0) continue;
+        if (link.kind === "pair" && children.length !== link.children.length) continue;
+        rebuilt.push({ kind: link.kind, main, children });
+      }
+      if (rebuilt.length) draft.link([...draft.links(), ...rebuilt]);
+    });
+    const copies = ids2.filter((id): id is number => id !== null);
     if (copies.length) this.select(copies);
     return copies;
   }
 
-  patchHeader(patch: MapHeaderPatch): void {
-    this.headerPatch = { ...this.headerPatch, ...patch };
+  /**
+   * Stage the map-wide settings, as a whole rather than as a merge.
+   *
+   * The caller passes what differs from the file's own header, not what the
+   * user last touched: a field changed and put back has to leave *nothing*
+   * staged, because `dirty` is what lights the save button and offers to throw
+   * the session away, and "the settings differ" has to mean the file would
+   * actually come out different. Merging would keep a no-op field for ever.
+   *
+   * It takes no undo step of its own. The stack is a list of what happened to
+   * blocks, and a header field is not an operation on the map so much as a
+   * property of it -- the settings dialog resets them as a set instead.
+   */
+  setHeader(patch: MapHeaderPatch): void {
+    const before = Object.keys(this.headerPatch).length;
+    const after = Object.keys(patch).length;
+    if (before === 0 && after === 0) return;
+    this.headerPatch = { ...patch };
     this.version += 1;
   }
 
@@ -669,7 +1039,16 @@ export class EditorModel {
     return removed > 0 || modified > 0;
   }
 
-  plan(): EditPlan {
+  /**
+   * The edits, in the writer's terms.
+   *
+   * `itemParams` supplies the floats an added actor's record carries after its
+   * dye. It is passed in rather than held because the model is rebuilt on every
+   * compile while the item catalog loads once, asynchronously, and may still be
+   * on its way when a map opens; reading it at save time is the only moment
+   * both are certain to exist.
+   */
+  plan(itemParams?: ItemParamTable): EditPlan {
     const deleted: number[] = [];
     const edited: ActorEditSpec[] = [];
     for (const [id, value] of this.overrides) {
@@ -683,7 +1062,11 @@ export class EditorModel {
     const plan: EditPlan = {
       deleted: deleted.sort((a, b) => a - b),
       edited,
-      added: [...this.added.values()].map(actorSpec),
+      added: [...this.added.values()].map((actor) => actorSpec(actor, itemParams?.[actor.itemId])),
+      // Always, not only when something is connected: a deletion can have taken
+      // an endpoint with it, and "keep the source's maps" would then write a
+      // link to an actor that is no longer in the file.
+      links: toMapLinks(this.linkList, (id) => this.actor(id)?.actorId),
     };
     if (Object.keys(this.headerPatch).length > 0) plan.header = { ...this.headerPatch };
     return plan;

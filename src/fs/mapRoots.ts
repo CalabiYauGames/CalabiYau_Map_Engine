@@ -23,6 +23,7 @@ import type {
   SourceListResponse,
   SourceRoot,
 } from "../api/contracts";
+import { copyEntryName, type EntryKind } from "./entryNames";
 import { deleteRoot, getRoot, listStoredRoots, putRoot, type StoredRoot } from "./idb";
 
 const ID_SEPARATOR = "::";
@@ -48,36 +49,78 @@ function parseId(id: string): { rootId: string; relativePath: string } {
   return { rootId: id.slice(0, index), relativePath: id.slice(index + ID_SEPARATOR.length) };
 }
 
-async function permissionState(handle: FileSystemHandle): Promise<PermissionState> {
+/**
+ * The two halves of an entry id, for callers that have to compare paths.
+ *
+ * The tree keys its unfolded state on `rootId` and `relativePath` rather than on
+ * these ids (see `ui/workspace/sourceTree.ts`), so a rename has to translate
+ * between the two -- and nothing outside this module should be splitting on the
+ * separator by hand.
+ */
+export function splitEntryId(id: string): { rootId: string; relativePath: string } {
+  return parseId(id);
+}
+
+/**
+ * The folder that holds an entry, as a `directoryId`.
+ *
+ * What `createMapFile` wants, for a caller that has a map's `sourceId` and needs
+ * to put a file *beside* it -- a generated copy of the open map, say. Built here
+ * rather than by the caller because the id's two halves are this module's
+ * business; the root itself answers with its own empty relative path.
+ */
+export function parentDirectoryId(id: string): string {
+  const { rootId, relativePath } = parseId(id);
+  return makeId(rootId, splitRelative(relativePath).parentPath);
+}
+
+async function permissionState(handle: FileSystemHandle, mode: "read" | "readwrite" = "read"): Promise<PermissionState> {
   if (!handle.queryPermission) return "granted";
   try {
-    return await handle.queryPermission({ mode: "read" });
+    return await handle.queryPermission({ mode });
   } catch {
     return "prompt";
   }
 }
 
 /**
- * Ensure read permission, prompting when possible.
+ * Ensure this directory can be read -- and, while we are asking, written.
+ *
+ * readwrite rather than read, on the browse and on every open: this is a map
+ * editor whose 自动保存 ships switched on, the grant is one prompt either way,
+ * and the two modes are not interchangeable to the caller that matters most.
+ * `requestPermission` needs a user gesture, so 自动保存 can never go and fetch a
+ * write grant for itself -- a timer has no gesture to spend. Taking read alone
+ * here is therefore not "ask for less now, ask for more later": it is the whole
+ * session with autosave silently declining to run, once per period, because the
+ * only clicks that could have asked for the grant have already been and gone.
  *
  * `requestPermission` returns "granted" without a prompt when access is already
  * held, so this is safe to call on every read; it only needs a user gesture the
  * first time after a reload, which every browse/import click provides.
+ *
+ * A refusal never costs a read that was already allowed. Someone who wants to
+ * look at a directory and not have anything written to it says no once, keeps
+ * browsing, and it is 自动保存 that stays quiet rather than the map that fails
+ * to open.
  */
 async function ensureRead(handle: FileSystemHandle): Promise<void> {
-  const query = await permissionState(handle);
+  const query = await permissionState(handle, "readwrite");
   if (query === "granted") return;
+  const readable = await permissionState(handle) === "granted";
   if (query === "denied" || !handle.requestPermission) {
+    if (readable) return;
     throw new FileSystemSourceError("目录访问被拒绝，请重新授权。", "DIRECTORY_CHANGED");
   }
   let granted: PermissionState;
   try {
-    granted = await handle.requestPermission({ mode: "read" });
+    granted = await handle.requestPermission({ mode: "readwrite" });
   } catch {
     // Called without an active user gesture (e.g. an automatic reload).
+    if (readable) return;
     throw new FileSystemSourceError("需要在点击后重新授权本地目录。", "DIRECTORY_CHANGED");
   }
-  if (granted !== "granted") throw new FileSystemSourceError("目录访问未获授权。", "DIRECTORY_CHANGED");
+  if (granted !== "granted" && !readable) throw new FileSystemSourceError("目录访问未获授权。", "DIRECTORY_CHANGED");
 }
 
 async function requireRootHandle(rootId: string): Promise<StoredRoot> {
@@ -260,6 +303,52 @@ export async function writeMapFile(sourceId: string, bytes: Uint8Array): Promise
   } catch {
     throw new FileSystemSourceError("地图文件不存在或已移动。", "DIRECTORY_CHANGED");
   }
+  await writeBytes(fileHandle, bytes);
+}
+
+/**
+ * Whether this file could be written right now, without asking anyone.
+ *
+ * `queryPermission` only, never `requestPermission`: a prompt needs a user
+ * gesture, so a timer that tried would be refused by the browser rather than
+ * answered by the user. Autosave asks this first and stays quiet until a manual
+ * save has granted the directory write access, instead of failing once a period
+ * for as long as it is switched on.
+ */
+export async function writeAllowed(sourceId: string): Promise<boolean> {
+  try {
+    const { rootId } = parseId(sourceId);
+    const stored = await requireRootHandle(rootId);
+    if (!stored.handle.queryPermission) return false;
+    return (await stored.handle.queryPermission({ mode: "readwrite" })) === "granted";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether this map can be read right now, without asking anyone.
+ *
+ * The same shape as `writeAllowed` and for the same reason: `requestPermission`
+ * needs a user gesture, so anything that runs without one -- restoring the last
+ * session's map at boot, say -- has to find out whether it may proceed before
+ * it tries, and offer a click when the answer is no.
+ */
+export async function readAllowed(sourceId: string): Promise<boolean> {
+  try {
+    const { rootId } = parseId(sourceId);
+    const stored = await requireRootHandle(rootId);
+    // A handle without the permission API is one this build cannot interrogate;
+    // the read itself is allowed to go ahead and say so.
+    if (!stored.handle.queryPermission) return true;
+    return (await stored.handle.queryPermission({ mode: "read" })) === "granted";
+  } catch {
+    return false;
+  }
+}
+
+/** Put bytes in a file handle, leaving nothing half-written behind on failure. */
+async function writeBytes(fileHandle: FileSystemFileHandle, bytes: Uint8Array): Promise<void> {
   const writable = await fileHandle.createWritable();
   try {
     // A plain copy: `createWritable` rejects a view onto a shared buffer, and
@@ -283,7 +372,10 @@ export async function browseForMapRoot(): Promise<MapRootBrowseResult> {
   if (!window.showDirectoryPicker) throw new FileSystemSourceError("当前浏览器不支持本地目录访问。", "UNSUPPORTED");
   let handle: FileSystemDirectoryHandle;
   try {
-    handle = await window.showDirectoryPicker({ id: "map-engine-root", mode: "read" });
+    // readwrite at the picker, for the reason spelled out on `ensureRead`: this
+    // is the one moment a directory is mounted, and the grant it hands back is
+    // the only one 自动保存 will ever have to work with.
+    handle = await window.showDirectoryPicker({ id: "map-engine-root", mode: "readwrite" });
   } catch (error) {
     if (error instanceof DOMException && error.name === "AbortError") return { cancelled: true, addedDirectory: null, listing: null };
     throw error;
@@ -332,4 +424,296 @@ export async function saveMapFile(bytes: Uint8Array, suggestedName: string): Pro
   anchor.remove();
   URL.revokeObjectURL(url);
   return true;
+}
+
+/* ------------------------------------------------------------------ *
+ * Writing to the tree: new, renamed, moved and deleted entries
+ * ------------------------------------------------------------------ */
+
+/** One thing in a root, named the way the listings name it. */
+export interface EntryRef {
+  kind: EntryKind;
+  /** `directoryId` for a folder, `sourceId` for a map -- the same string. */
+  id: string;
+}
+
+/**
+ * An id that has become another one.
+ *
+ * Ids carry the relative path, so renaming or moving a folder changes the id of
+ * everything beneath it too. Callers therefore treat `from` as a *prefix*: that
+ * is what keeps an open map's write-back target correct when the folder holding
+ * it is renamed, rather than only when the file itself is.
+ */
+export interface PathChange {
+  kind: EntryKind;
+  from: string;
+  to: string;
+}
+
+function splitRelative(relativePath: string): { parentPath: string; name: string } {
+  const index = relativePath.lastIndexOf("/");
+  if (index < 0) return { parentPath: "", name: relativePath };
+  return { parentPath: relativePath.slice(0, index), name: relativePath.slice(index + 1) };
+}
+
+function joinRelative(parentPath: string, name: string): string {
+  return parentPath ? `${parentPath}/${name}` : name;
+}
+
+/** The root, the folder that holds the entry, and the entry's own name. */
+async function locate(id: string): Promise<{
+  rootId: string;
+  parentPath: string;
+  parent: FileSystemDirectoryHandle;
+  name: string;
+}> {
+  const { rootId, relativePath } = parseId(id);
+  const { parentPath, name } = splitRelative(relativePath);
+  if (!name) throw new FileSystemSourceError("不能对地图目录本身做这个操作。", "UNSUPPORTED");
+  const stored = await requireRootHandle(rootId);
+  await ensureWrite(stored.handle);
+  return { rootId, parentPath, parent: await resolveDirectory(stored.handle, parentPath), name };
+}
+
+/** Every name a folder already holds, for conflict checks and free-name search. */
+async function namesIn(directoryHandle: FileSystemDirectoryHandle): Promise<string[]> {
+  const names: string[] = [];
+  for await (const name of directoryHandle.keys()) names.push(name);
+  return names;
+}
+
+/**
+ * Refuse a name the folder already holds.
+ *
+ * Case-insensitively, because the disk is: `getFileHandle("Map.data", {create})`
+ * beside an existing `map.data` opens *that* file on Windows, so a create would
+ * silently overwrite and a rename would silently merge. `allowed` is the entry's
+ * own current name, so changing only the case of a name still works.
+ */
+async function requireFreeName(directoryHandle: FileSystemDirectoryHandle, name: string, allowed?: string): Promise<void> {
+  const lowered = name.toLowerCase();
+  if (allowed && allowed.toLowerCase() === lowered) return;
+  for await (const existing of directoryHandle.keys()) {
+    if (existing.toLowerCase() === lowered) throw new FileSystemSourceError(`「${name}」已存在。`, "NAME_TAKEN");
+  }
+}
+
+async function childHandle(parent: FileSystemDirectoryHandle, kind: EntryKind, name: string): Promise<FileSystemHandle> {
+  try {
+    return kind === "file" ? await parent.getFileHandle(name) : await parent.getDirectoryHandle(name);
+  } catch {
+    throw new FileSystemSourceError(`「${name}」不存在或已被移动。`, "DIRECTORY_CHANGED");
+  }
+}
+
+async function entryExists(parent: FileSystemDirectoryHandle, kind: EntryKind, name: string): Promise<boolean> {
+  try {
+    if (kind === "file") await parent.getFileHandle(name);
+    else await parent.getDirectoryHandle(name);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function copyFileInto(source: FileSystemFileHandle, target: FileSystemDirectoryHandle, name: string): Promise<void> {
+  const file = await source.getFile();
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const created = await target.getFileHandle(name, { create: true });
+  try {
+    await writeBytes(created, bytes);
+  } catch (error) {
+    // `create` has already made the entry, and half a file is worse than none:
+    // it would list as a map and fail to compile.
+    await target.removeEntry(name).catch(() => undefined);
+    throw error;
+  }
+}
+
+async function copyDirectoryInto(source: FileSystemDirectoryHandle, target: FileSystemDirectoryHandle, name: string): Promise<void> {
+  const created = await target.getDirectoryHandle(name, { create: true });
+  for await (const [childName, child] of source.entries()) {
+    if (child.kind === "directory") await copyDirectoryInto(child as FileSystemDirectoryHandle, created, childName);
+    else await copyFileInto(child as FileSystemFileHandle, created, childName);
+  }
+}
+
+async function copyInto(handle: FileSystemHandle, kind: EntryKind, target: FileSystemDirectoryHandle, name: string): Promise<void> {
+  if (kind === "file") await copyFileInto(handle as FileSystemFileHandle, target, name);
+  else await copyDirectoryInto(handle as FileSystemDirectoryHandle, target, name);
+}
+
+/** Chrome's own move, where it exists; see `relocate` for when that is. */
+type MovableHandle = FileSystemHandle & {
+  move?(destination: FileSystemDirectoryHandle | string, name?: string): Promise<void>;
+};
+
+/**
+ * Move or rename one entry, however this browser can.
+ *
+ * `FileSystemHandle.move()` is the cheap path -- a real rename, no bytes read --
+ * but Chrome ships it for files only, and has shipped it for files outside the
+ * OPFS only recently; no engine implements it for directories. So it is tried
+ * when present and the copy-then-delete path takes over when it is not, which
+ * is also the path every folder rename takes.
+ *
+ * A `move()` that throws is checked rather than trusted: if the source is gone
+ * the move did land and the error came from somewhere else, and copying again
+ * would write the entry twice.
+ */
+async function relocate(
+  fromParent: FileSystemDirectoryHandle,
+  kind: EntryKind,
+  name: string,
+  toParent: FileSystemDirectoryHandle,
+  toName: string,
+): Promise<void> {
+  const handle = await childHandle(fromParent, kind, name) as MovableHandle;
+  if (typeof handle.move === "function") {
+    try {
+      await (fromParent === toParent ? handle.move(toName) : handle.move(toParent, toName));
+      return;
+    } catch {
+      // A source that has already gone means the move did land and the failure
+      // came from somewhere after it; copying now would write the entry twice.
+      if (!await entryExists(fromParent, kind, name)) return;
+    }
+  }
+  await copyInto(handle, kind, toParent, toName);
+  await fromParent.removeEntry(name, { recursive: kind === "directory" });
+}
+
+/** Create a subdirectory and describe it the way a listing would. */
+export async function createDirectory(parentDirectoryId: string, name: string): Promise<SourceDirectory> {
+  const { rootId, relativePath } = parseId(parentDirectoryId);
+  const stored = await requireRootHandle(rootId);
+  await ensureWrite(stored.handle);
+  const parent = await resolveDirectory(stored.handle, relativePath);
+  await requireFreeName(parent, name);
+  await parent.getDirectoryHandle(name, { create: true });
+  const childRelative = joinRelative(relativePath, name);
+  return {
+    directoryId: makeId(rootId, childRelative),
+    rootId,
+    name,
+    relativePath: childRelative,
+    parentDirectoryId,
+    isRoot: false,
+  };
+}
+
+/** Write a new map file into a folder, refusing to land on an existing one. */
+export async function createMapFile(parentDirectoryId: string, fileName: string, bytes: Uint8Array): Promise<MapSource> {
+  const { rootId, relativePath } = parseId(parentDirectoryId);
+  const stored = await requireRootHandle(rootId);
+  await ensureWrite(stored.handle);
+  const parent = await resolveDirectory(stored.handle, relativePath);
+  await requireFreeName(parent, fileName);
+  const fileHandle = await parent.getFileHandle(fileName, { create: true });
+  await writeBytes(fileHandle, bytes);
+  const childRelative = joinRelative(relativePath, fileName);
+  const file = await fileHandle.getFile();
+  return {
+    sourceId: makeId(rootId, childRelative),
+    name: fileName,
+    relativePath: childRelative,
+    directoryId: parentDirectoryId,
+    size: file.size,
+    modifiedAt: new Date(file.lastModified).toISOString(),
+  };
+}
+
+/** Rename one entry in place. */
+export async function renameEntry(ref: EntryRef, nextName: string): Promise<PathChange> {
+  const { rootId, parentPath, parent, name } = await locate(ref.id);
+  if (nextName === name) return { kind: ref.kind, from: ref.id, to: ref.id };
+  await requireFreeName(parent, nextName, name);
+  await relocate(parent, ref.kind, name, parent, nextName);
+  return { kind: ref.kind, from: ref.id, to: makeId(rootId, joinRelative(parentPath, nextName)) };
+}
+
+/**
+ * Move entries into another folder, or copy them there.
+ *
+ * A name the target already holds is refused rather than suffixed: this is a
+ * move the user asked for by name, and quietly landing "地图 (2).data" beside the
+ * map they meant to replace helps nobody. The one place a name is invented is a
+ * copy that lands where it started, which is the same thing 创建副本 does and
+ * cannot mean anything else.
+ *
+ * Moving an entry that is already in the target is a no-op rather than an
+ * error, so dropping a selection back where it came from does nothing. Copies
+ * report no path change: nothing that was open has moved, and the new entries
+ * are picked up by the refresh that follows.
+ */
+export async function transferEntries(
+  refs: readonly EntryRef[],
+  targetDirectoryId: string,
+  mode: "move" | "copy",
+): Promise<PathChange[]> {
+  const { rootId: targetRootId, relativePath: targetPath } = parseId(targetDirectoryId);
+  const targetRoot = await requireRootHandle(targetRootId);
+  await ensureWrite(targetRoot.handle);
+  const target = await resolveDirectory(targetRoot.handle, targetPath);
+  const changes: PathChange[] = [];
+  for (const ref of refs) {
+    const { parentPath, parent, name, rootId } = await locate(ref.id);
+    const sameFolder = rootId === targetRootId && parentPath === targetPath;
+    if (sameFolder && mode === "move") continue;
+    const entryPath = joinRelative(parentPath, name);
+    if (ref.kind === "directory" && rootId === targetRootId && (targetPath === entryPath || targetPath.startsWith(`${entryPath}/`))) {
+      throw new FileSystemSourceError(`不能把「${name}」放进它自己里面。`, "UNSUPPORTED");
+    }
+    if (mode === "copy") {
+      const landing = sameFolder ? copyEntryName(await namesIn(target), name) : name;
+      if (!sameFolder) await requireFreeName(target, landing);
+      await copyInto(await childHandle(parent, ref.kind, name), ref.kind, target, landing);
+      continue;
+    }
+    await requireFreeName(target, name);
+    await relocate(parent, ref.kind, name, target, name);
+    changes.push({ kind: ref.kind, from: ref.id, to: makeId(targetRootId, joinRelative(targetPath, name)) });
+  }
+  return changes;
+}
+
+/** Copy a map file beside itself, under the first free 副本 name. */
+export async function duplicateMapFile(sourceId: string): Promise<MapSource> {
+  const { rootId, parentPath, parent, name } = await locate(sourceId);
+  const copyName = copyEntryName(await namesIn(parent), name);
+  await copyFileInto(await childHandle(parent, "file", name) as FileSystemFileHandle, parent, copyName);
+  const childRelative = joinRelative(parentPath, copyName);
+  const file = await (await parent.getFileHandle(copyName)).getFile();
+  return {
+    sourceId: makeId(rootId, childRelative),
+    name: copyName,
+    relativePath: childRelative,
+    directoryId: makeId(rootId, parentPath),
+    size: file.size,
+    modifiedAt: new Date(file.lastModified).toISOString(),
+  };
+}
+
+/**
+ * Delete entries, folders and all.
+ *
+ * Recursive for a folder, because the alternative -- refusing anything not
+ * empty -- would mean emptying a tree by hand through a panel that shows only
+ * `.data` files, so the user could not even see what was left. The caller
+ * confirms first; this reports which ids are now gone.
+ */
+export async function deleteEntries(refs: readonly EntryRef[]): Promise<string[]> {
+  const removed: string[] = [];
+  for (const ref of refs) {
+    const { parent, name } = await locate(ref.id);
+    try {
+      await parent.removeEntry(name, { recursive: ref.kind === "directory" });
+    } catch (error) {
+      // A missing entry is the state that was asked for; anything else is real.
+      if (await entryExists(parent, ref.kind, name)) throw error;
+    }
+    removed.push(ref.id);
+  }
+  return removed;
 }

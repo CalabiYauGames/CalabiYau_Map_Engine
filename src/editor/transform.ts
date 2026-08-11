@@ -140,6 +140,72 @@ export function ueRotationToQuaternion(rotation: readonly number[]): Quaternion 
   return quaternionFromMatrix(sceneRotationMatrix(rotation));
 }
 
+/* -------------------------------------------------------------------------- *
+ * Composing rotations, which is what a gizmo does.
+ * -------------------------------------------------------------------------- */
+
+/**
+ * `a` applied after `b`, in the scene's basis.
+ *
+ * The transformer needs this because a drag says "turn by this much *more*",
+ * and an `FRotator` is not a thing you can add to: pitch, yaw and roll are
+ * applied in a fixed order, so summing two of them component by component gives
+ * the right answer only when they share an axis. Going through quaternions and
+ * back is exact for every case, and `quaternionToUeRotation` already knows how
+ * to pick a rotator out of the result.
+ */
+export function multiplyQuaternions(a: Quaternion, b: Quaternion): Quaternion {
+  const [ax, ay, az, aw] = a;
+  const [bx, by, bz, bw] = b;
+  return normalizeQuaternion([
+    aw * bx + ax * bw + ay * bz - az * by,
+    aw * by - ax * bz + ay * bw + az * bx,
+    aw * bz + ax * by - ay * bx + az * bw,
+    aw * bw - ax * bx - ay * by - az * bz,
+  ]);
+}
+
+/** A turn about a scene-space axis, which is how a ring handle reports itself. */
+export function quaternionFromAxisAngle(axis: readonly number[], radians: number): Quaternion {
+  const length = Math.hypot(axis[0], axis[1], axis[2]);
+  if (!Number.isFinite(length) || length <= 0) return [0, 0, 0, 1];
+  const half = radians / 2;
+  const scale = Math.sin(half) / length;
+  return normalizeQuaternion([axis[0] * scale, axis[1] * scale, axis[2] * scale, Math.cos(half)]);
+}
+
+/** Turn a scene-space vector by a scene-space rotation. */
+export function rotateVector(q: Quaternion, v: readonly number[]): Vector3 {
+  const m = matrixFromQuaternion([...q] as Quaternion);
+  return [
+    m[0][0] * v[0] + m[0][1] * v[1] + m[0][2] * v[2],
+    m[1][0] * v[0] + m[1][1] * v[1] + m[1][2] * v[2],
+    m[2][0] * v[0] + m[2][1] * v[1] + m[2][2] * v[2],
+  ];
+}
+
+/**
+ * How close to a whole centimetre counts as one.
+ *
+ * The same idea as `ANGLE_EPSILON`, and load-bearing for the same reason. A
+ * block orbited a quarter turn about a pivot lands on 149.99999999999997 rather
+ * than 150, and `isCellAligned` asks for exactness -- so without this a gizmo
+ * turn that ends exactly where a compact record could hold it would silently
+ * leave every block it touched as a 67-byte mode 2 record instead of a 38-byte
+ * mode 1 one. Every location a cell decodes to is a whole number of
+ * centimetres, so snapping to one is precisely the test that matters.
+ */
+const LOCATION_EPSILON = 1e-6;
+
+export function snapLocation(location: readonly number[]): Vector3 {
+  return [0, 1, 2].map((axis) => {
+    const value = location[axis];
+    if (!Number.isFinite(value)) return 0;
+    const rounded = Math.round(value);
+    return Math.abs(value - rounded) < LOCATION_EPSILON ? rounded : value;
+  }) as Vector3;
+}
+
 /** Fold an angle into [0, 360), then clean up float noise around whole degrees. */
 export function normalizeAngle(degrees: number): number {
   if (!Number.isFinite(degrees)) return 0;

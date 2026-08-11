@@ -1,8 +1,6 @@
 import { useRef } from "react";
 import { Boxes, Image, Wrench } from "lucide-react";
 import { PanelResizer } from "./PanelResizer";
-import { MapSettingsSection } from "./MapSettingsSection";
-import type { MapSettings } from "../tools/mapSettings";
 
 /** One entry in the tool list. Grows as tools are added. */
 interface ToolEntry {
@@ -20,16 +18,9 @@ interface ToolsPanelProps {
   /** A scene import or export is in flight, so a generator would fight it. */
   busy: boolean;
   librariesMissing: string[] | null;
-  /** Settings every generated map is written with. */
-  mapSettings: MapSettings;
-  /** The open map's own settings, or null when no map is open. */
-  currentMapSettings: MapSettings | null;
   onWidthChange(width: number): void;
   onOpenImageToMap(): void;
   onOpenModelToBlocks(): void;
-  onPatchMapSettings(patch: Partial<MapSettings>): void;
-  onAdoptMapSettings(): void;
-  onApplyMapSettings(): void;
 }
 
 /**
@@ -53,7 +44,7 @@ export function ToolsPanel(props: ToolsPanelProps) {
     },
     {
       id: "model-to-blocks",
-      name: "模型转像素人",
+      name: "模型转像素方块",
       summary: "把 3D 模型体素化，用普通方块和可旋转缩放方块染色堆出来，导出为 .data。",
       icon: <Boxes size={16} />,
       blocked: props.busy ? "正在读写地图，请稍候。" : null,
@@ -65,15 +56,6 @@ export function ToolsPanel(props: ToolsPanelProps) {
     <header>
       <h2>工具</h2>
     </header>
-
-    <MapSettingsSection
-      settings={props.mapSettings}
-      current={props.currentMapSettings}
-      busy={props.busy}
-      onPatch={props.onPatchMapSettings}
-      onAdoptCurrent={props.onAdoptMapSettings}
-      onApplyToCurrent={props.onApplyMapSettings}
-    />
 
     <section className="workspace-section workspace-section--tree">
       <h3>生成器</h3>

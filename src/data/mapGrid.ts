@@ -36,6 +36,30 @@ export function gridForMapSize(mapSize: number): MapGrid {
   return { x: footprint, y: footprint, z: MAP_HEIGHT_CELLS };
 }
 
+/** The buildable footprint as a rectangle, in the scene's own metres. */
+export interface Footprint {
+  /** Centre of the footprint on the scene's horizontal axes. */
+  centerX: number;
+  centerZ: number;
+  width: number;
+  depth: number;
+}
+
+/**
+ * Where a map's cells actually are, for anything that has to cover them.
+ *
+ * Cell `(cx, cy, _)` spans `x in [-(cx+1), -cx]` and `z in [-(cy+1), -cy]`, so
+ * a grid of N by N cells covers `[-N, 0]` on both axes and is centred half a
+ * grid back from the origin -- it does *not* straddle it.
+ *
+ * Shared by the build-grid helper and the previewed ground, which is the point:
+ * two answers to "where is the map" that disagree by half a map is exactly the
+ * bug this replaced.
+ */
+export function footprintOf(grid: MapGrid): Footprint {
+  return { centerX: -grid.x / 2, centerZ: -grid.y / 2, width: grid.x, depth: grid.y };
+}
+
 export const MAP_SIZE_LABELS: Record<number, string> = {
   0: "小型",
   1: "中型",

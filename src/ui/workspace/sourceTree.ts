@@ -1,4 +1,5 @@
 import type { MapSource, SourceDirectory, SourceListing, SourceRoot } from "../../api/contracts";
+import { splitEntryId } from "../../fs/mapRoots";
 
 /**
  * Directory identity that survives a reload.
@@ -66,4 +67,31 @@ export function toggleExpandedPaths(
 ): string[] {
   const without = expandedPaths.filter((current) => current !== pathKey);
   return expanded ? [...without, pathKey] : without;
+}
+
+/** The tree's own key for an id the filesystem layer hands out. */
+export function pathKeyForEntryId(id: string): string {
+  const { rootId, relativePath } = splitEntryId(id);
+  return directoryPathKey(rootId, relativePath);
+}
+
+/**
+ * Carry unfolded state across a rename or a move.
+ *
+ * The keys hold the path, so a renamed folder would otherwise fold itself and
+ * everything under it the moment it was renamed -- and leave a key behind that
+ * never matches anything again.
+ */
+export function remapExpandedPaths(
+  expandedPaths: readonly string[],
+  fromKey: string,
+  toKey: string,
+): string[] {
+  if (fromKey === toKey) return [...expandedPaths];
+  const moved = expandedPaths.map((path) => {
+    if (path === fromKey) return toKey;
+    return path.startsWith(`${fromKey}/`) ? `${toKey}${path.slice(fromKey.length)}` : path;
+  });
+  // A move can land a folder where a key for that path already existed.
+  return [...new Set(moved)];
 }

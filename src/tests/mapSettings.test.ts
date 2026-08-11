@@ -9,11 +9,14 @@ import { applyEdits, buildBlankMap, type BlockBatch } from "../data/ugc/writer";
 import { useMapSettingsStore } from "../state/mapSettingsStore";
 import { MAP_SIZE_CELLS } from "../tools/imageMap/paintBlocks";
 import {
+  copyMapName,
   fileTimestamp,
   gameModeLabel,
   groundLabel,
+  headerPatchFor,
   mapFileName,
   mapNameError,
+  mapSettingsEqual,
   sanitizeMapSettings,
   showNameOf,
   skyLabel,
@@ -125,6 +128,28 @@ describe("the game's file naming", () => {
     expect(showNameOf("picture.data")).toBe("picture");
     expect(showNameOf("13_only-two-fields")).toBe("13_only-two-fields");
   });
+
+  it("names a copy the way the game names one", () => {
+    expect(copyMapName("我的地图", [])).toBe("我的地图(1)");
+    // The counter is shared across every map, not kept per name: `GetNewMapName`
+    // takes the largest number it can find anywhere in the local list.
+    expect(copyMapName("我的地图", ["夜战(7)", "晴天关"])).toBe("我的地图(8)");
+  });
+
+  it("cuts a copy back to its base rather than stacking suffixes", () => {
+    expect(copyMapName("我的地图(1)", ["我的地图(1)"])).toBe("我的地图(2)");
+    expect(copyMapName("我的地图(2)", [])).toBe("我的地图(3)");
+    // A group that holds no number still marks where the base ends, as in the
+    // game; and a name with no group at all is used whole.
+    expect(copyMapName("我的地图(草稿)", [])).toBe("我的地图(1)");
+    expect(copyMapName("Yvette's map", [])).toBe("Yvette's map(1)");
+  });
+
+  it("keeps a copy name legal for the game and for its own show-name rule", () => {
+    const name = copyMapName("我的地图", ["我的地图"]);
+    expect(mapNameError(name)).toBeNull();
+    expect(showNameOf(mapFileName({ ...DEFAULT_MAP_SETTINGS, mapName: name }, at))).toBe(name);
+  });
 });
 
 describe("persisted settings", () => {
@@ -148,10 +173,38 @@ describe("persisted settings", () => {
     expect(mapNameError(useMapSettingsStore.getState().settings.mapName)).not.toBeNull();
   });
 
-  it("adopts a whole set of settings at once", () => {
-    const adopted: MapSettings = { mapName: "对局地图", mapSize: 0, gameMode: 27, groundNameIndex: 2, skyLevelNameIndex: 2 };
-    useMapSettingsStore.getState().replace(adopted);
-    expect(useMapSettingsStore.getState().settings).toEqual(adopted);
+  it("goes back to the defaults it started from", () => {
+    useMapSettingsStore.getState().patch({ mapName: "别的名字", mapSize: 0, gameMode: 27 });
+    useMapSettingsStore.getState().reset();
+    expect(useMapSettingsStore.getState().settings).toEqual(DEFAULT_MAP_SETTINGS);
+  });
+});
+
+describe("staging settings against an open map", () => {
+  const OPEN: MapSettings = { mapName: "沙漠小镇", mapSize: 2, gameMode: 13, groundNameIndex: 0, skyLevelNameIndex: 1 };
+
+  it("stages only what differs from the file", () => {
+    expect(headerPatchFor(OPEN, OPEN)).toEqual({});
+    expect(headerPatchFor({ ...OPEN, skyLevelNameIndex: 2 }, OPEN)).toEqual({ skyLevelNameIndex: 2 });
+    expect(headerPatchFor({ ...OPEN, mapSize: 3, gameMode: 27 }, OPEN)).toEqual({ mapSize: 3, gameMode: 27 });
+  });
+
+  it("never stages the name, which lives in the file name", () => {
+    // Writing it would put it in the payload, where every file the game writes
+    // keeps the constant "UGCMap" instead.
+    expect(headerPatchFor({ ...OPEN, mapName: "新名字" }, OPEN)).toEqual({});
+  });
+
+  it("counts a value put back as nothing staged", () => {
+    const changed = { ...OPEN, groundNameIndex: 3 };
+    expect(headerPatchFor(changed, OPEN)).toEqual({ groundNameIndex: 3 });
+    expect(headerPatchFor({ ...changed, groundNameIndex: OPEN.groundNameIndex }, OPEN)).toEqual({});
+  });
+
+  it("compares whole sets, name included", () => {
+    expect(mapSettingsEqual(OPEN, { ...OPEN })).toBe(true);
+    expect(mapSettingsEqual(OPEN, { ...OPEN, mapName: "别的" })).toBe(false);
+    expect(mapSettingsEqual(OPEN, { ...OPEN, skyLevelNameIndex: 0 })).toBe(false);
   });
 });
 

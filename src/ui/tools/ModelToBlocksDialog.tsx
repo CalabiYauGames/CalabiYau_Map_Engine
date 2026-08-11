@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
-import { Boxes, Download, Eye, Upload, X } from "lucide-react";
+import { Boxes, Upload, X } from "lucide-react";
 import type { ImportedMap } from "../../api/contracts";
 import type { ItemLookup } from "../../api/loadItemCatalog";
 import type { ActorBatch } from "../../data/compileInWorker";
+import type { BuildTarget, GeneratorAction } from "../../tools/generatorOutput";
 import {
   DEFAULT_PAINT_ITEM_ID,
   gridForMapSize,
@@ -23,19 +24,16 @@ import {
   type UpAxis,
 } from "../../tools/modelVoxel/planModel";
 import { isPrimaryButton } from "../pointerGuards";
+import { GeneratorFooter } from "./GeneratorFooter";
 import { hexOf, PaintBlockSection, usePaintPalette } from "./PaintBlockSection";
 import { VoxelPreview } from "./VoxelPreview";
-
-/** How the generated file is produced. */
-type BuildTarget = "blank" | "append";
 
 export interface ModelToMapSubmission {
   /** Compact grid records and scaled ones, written back to back. */
   batches: ActorBatch[];
   target: BuildTarget;
-  /** Save to disk, or compile straight into the viewer. */
-  action: "save" | "preview";
-  suggestedName: string;
+  /** Which file the result goes to; see `tools/generatorOutput`. */
+  action: GeneratorAction;
 }
 
 interface ModelToBlocksDialogProps {
@@ -45,6 +43,8 @@ interface ModelToBlocksDialogProps {
   currentMap: ImportedMap | null;
   /** `mapSize` of the open map, so an append is bounded by that map's grid. */
   currentMapSize: number | null;
+  /** Whether the open map has a file this app can write an append back to. */
+  currentMapWritable: boolean;
   blankMapSize: number;
   onBlankMapSizeChange(mapSize: number): void;
   onClose(): void;
@@ -64,10 +64,6 @@ const YAW_LABELS = ["0°", "90°", "180°", "270°"];
 /** Trim trailing zeros so 0.25 and 12 both read cleanly. */
 function num(value: number): string {
   return Number(value.toFixed(4)).toString();
-}
-
-function stem(name: string): string {
-  return name.replace(/\.[^.]+$/, "").replace(/[\\/:*?"<>|\x00-\x1f]/g, "_").slice(0, 48) || "model";
 }
 
 function bytesLabel(bytes: number): string {
@@ -218,13 +214,13 @@ export function ModelToBlocksDialog(props: ModelToBlocksDialogProps) {
     }
   }, [room]);
 
-  const submit = useCallback(async (action: "save" | "preview"): Promise<void> => {
+  const submit = useCallback(async (action: GeneratorAction): Promise<void> => {
     if (!plan || !model || working !== null) return;
     setWorking("building");
     try {
       // `planBatches` allocates its own arrays, so the plan survives the
       // transfer and the preview keeps drawing.
-      await props.onSubmit({ batches: planBatches(plan), target, action, suggestedName: stem(model.name) });
+      await props.onSubmit({ batches: planBatches(plan), target, action });
     } finally {
       setWorking(null);
     }
@@ -233,6 +229,11 @@ export function ModelToBlocksDialog(props: ModelToBlocksDialogProps) {
   if (!open) return null;
 
   const appendable = props.currentMap !== null;
+  const mapLabel = props.currentMap?.name ?? "";
+  /** What an append does to the open map's own file; see the image tool. */
+  const appendNote = props.currentMapWritable
+    ? "把方块加进当前地图：可以写回它自己的文件，也可以另存为同目录下的副本。"
+    : "把方块加进当前地图。这张地图没有可写回的源文件，只能另存为新文件。";
   const canSubmit = plan !== null && plan.blocks > 0 && working === null && !props.busy;
   const heavy = plan !== null && plan.blocks > ACTOR_WARNING_THRESHOLD;
 
@@ -423,7 +424,7 @@ export function ModelToBlocksDialog(props: ModelToBlocksDialogProps) {
           <section className="settings-section">
             <h3>输出</h3>
             <div className="setting-row">
-              <div className="setting-copy"><label htmlFor={`${fieldId}-target`}>目标</label><small>{target === "append" ? "把方块写进当前地图的副本，原文件不变。" : "生成一张只有这个模型的新地图。"}</small></div>
+              <div className="setting-copy"><label htmlFor={`${fieldId}-target`}>目标</label><small>{target === "append" ? appendNote : "生成一张只有这个模型的新地图。"}</small></div>
               <div className="setting-control">
                 <select id={`${fieldId}-target`} className="setting-select" value={target} onChange={(event) => setTarget(event.target.value as BuildTarget)}>
                   <option value="blank">新建空白地图</option>
@@ -433,7 +434,7 @@ export function ModelToBlocksDialog(props: ModelToBlocksDialogProps) {
             </div>
             {target === "blank"
               ? <div className="setting-row">
-                <div className="setting-copy"><label htmlFor={`${fieldId}-size`}>地图大小</label><small>与侧边栏「地图设置」是同一个值；模式、地板与天空也在那里设置。</small></div>
+                <div className="setting-copy"><label htmlFor={`${fieldId}-size`}>地图大小</label><small>与右上角「地图设置」是同一个值；模式、地板与天空也在那里设置。</small></div>
                 <div className="setting-control">
                   <select id={`${fieldId}-size`} className="setting-select" value={props.blankMapSize} onChange={(event) => props.onBlankMapSizeChange(Number(event.target.value))}>
                     {Object.keys(MAP_SIZE_CELLS).map(Number).map((value) => <option key={value} value={value}>{mapSizeLabel(value)}</option>)}
@@ -445,19 +446,18 @@ export function ModelToBlocksDialog(props: ModelToBlocksDialogProps) {
         </div>
       </div>
 
-      <footer className="dialog-footer">
-        <span className="tool-footer-note">
-          {working === "loading" ? "正在读取模型..."
-            : working === "planning" ? "正在体素化..."
-              : working === "building" ? "正在写入 .data..."
-                : plan ? `将写入 ${plan.stats.blocks.toLocaleString()} 块（普通 ${plan.stats.compact.toLocaleString()}，缩放 ${plan.stats.scaled.toLocaleString()}）`
-                  : "选择模型后即可预览"}
-        </span>
-        <span className="settings-actions">
-          <button className="secondary-command" type="button" disabled={!canSubmit} onClick={() => void submit("preview")}><Eye size={15} />生成并预览</button>
-          <button className="primary-command" type="button" disabled={!canSubmit} onClick={() => void submit("save")}><Download size={15} />生成并保存</button>
-        </span>
-      </footer>
+      <GeneratorFooter
+        target={target}
+        writable={props.currentMapWritable}
+        mapLabel={mapLabel}
+        status={working === "loading" ? "正在读取模型..."
+          : working === "planning" ? "正在体素化..."
+            : working === "building" ? "正在写入 .data..."
+              : plan ? `将写入 ${plan.stats.blocks.toLocaleString()} 块（普通 ${plan.stats.compact.toLocaleString()}，缩放 ${plan.stats.scaled.toLocaleString()}）`
+                : "选择模型后即可预览"}
+        disabled={!canSubmit}
+        onRun={(action) => void submit(action)}
+      />
     </section>
   </div>;
 }

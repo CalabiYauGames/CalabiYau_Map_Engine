@@ -13,7 +13,7 @@ import { aes256EcbDecrypt, expandKey } from "./aesEcb";
 import { md5, toHex } from "./md5";
 import { bytesEqual, sha1Bytes } from "./hashes";
 import { BinaryReader, UgcMapError } from "./reader";
-import type { ActorRecord, ActorTransform, NavTile, UgcMap, UgcNavMesh } from "./types";
+import type { ActorGroup, ActorRecord, ActorTransform, MapLinks, NavTile, UgcMap, UgcNavMesh } from "./types";
 import type { Vector3 } from "./coords";
 
 const FILE_HEADER_SIZE = 1 + 4 + 20;
@@ -158,18 +158,30 @@ function readActor(reader: BinaryReader, actorIndex: number, fileVersion: number
   return { transform, itemId, actorId, unknownValue, params };
 }
 
-function skipIntMap(reader: BinaryReader, maxEntries: number): void {
+/** `ConnectActorIDMap`: `TMap<int32, int32>`, one entry per connected pair. */
+function readIntMap(reader: BinaryReader, maxEntries: number): [number, number][] {
   const count = reader.readCount("connect actor ID map count", maxEntries, 8);
-  reader.skip(count * 8, "connect actor ID map entries");
+  const pairs: [number, number][] = new Array(count);
+  for (let i = 0; i < count; i += 1) {
+    pairs[i] = [reader.readI32(`connect actor ID map[${i}] key`), reader.readI32(`connect actor ID map[${i}] value`)];
+  }
+  return pairs;
 }
 
-function skipIntArrayMap(reader: BinaryReader, maxEntries: number, maxValues: number): void {
+/** `MainChildActorIDMap`: `TMap<int32, TArray<int32>>`; the child order matters. */
+function readIntArrayMap(reader: BinaryReader, maxEntries: number, maxValues: number): ActorGroup[] {
   const count = reader.readCount("main-child actor ID map count", maxEntries, 8);
+  const groups: ActorGroup[] = new Array(count);
   for (let i = 0; i < count; i += 1) {
-    reader.readI32(`main-child actor ID map[${i}] key`);
+    const main = reader.readI32(`main-child actor ID map[${i}] key`);
     const valueCount = reader.readCount(`main-child actor ID map[${i}] child count`, maxValues, 4);
-    reader.skip(valueCount * 4, `main-child actor ID map[${i}] children`);
+    const children: number[] = new Array(valueCount);
+    for (let child = 0; child < valueCount; child += 1) {
+      children[child] = reader.readI32(`main-child actor ID map[${i}] child[${child}]`);
+    }
+    groups[i] = { main, children };
   }
+  return groups;
 }
 
 function readDetourTile(tileData: Uint8Array, tileIndex: number): NavTile {
@@ -331,8 +343,11 @@ export function parsePayload(
 
   const skyLevelNameIndex = reader.readI32("sky level name index");
   const groundNameIndex = reader.readI32("ground name index");
-  if (file.fileVersion >= 5) skipIntMap(reader, limits.maxContainerEntries);
-  if (file.fileVersion >= 6) skipIntArrayMap(reader, limits.maxContainerEntries, limits.maxContainerValuesPerEntry);
+  const linksStart = reader.offset;
+  const links: MapLinks = { pairs: [], groups: [] };
+  if (file.fileVersion >= 5) links.pairs = readIntMap(reader, limits.maxContainerEntries);
+  if (file.fileVersion >= 6) links.groups = readIntArrayMap(reader, limits.maxContainerEntries, limits.maxContainerValuesPerEntry);
+  const linksEnd = reader.offset;
   let navmesh: UgcNavMesh | null = null;
   if (file.fileVersion >= 7) navmesh = readNavmeshBlob(reader, limits.maxNavmeshSize, limits.maxNavmeshTiles);
   const logicalEnd = reader.offset;
@@ -350,8 +365,9 @@ export function parsePayload(
     groundNameIndex,
     actors,
     actorOffsets,
+    links,
     navmesh,
     plaintext: file.plaintext,
-    sections: { prefixEnd, actorsStart, actorsEnd, logicalEnd },
+    sections: { prefixEnd, actorsStart, actorsEnd, linksStart, linksEnd, logicalEnd },
   };
 }

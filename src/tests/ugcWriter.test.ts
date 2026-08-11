@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { decryptUgcFile, parsePayload } from "../data/ugc/parseData";
-import { appendBlocks, buildBlankMap, type BlockBatch, type BoxBatch, type PlateBatch } from "../data/ugc/writer";
+import { appendBlocks, buildBlankMap, DEFAULT_BLANK_MAP, type BlockBatch, type BoxBatch, type PlateBatch } from "../data/ugc/writer";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const TEST_MAPS = resolve(here, "../../../Test_Maps");
@@ -94,6 +94,32 @@ describe("writing a blank map", () => {
     ]))).bytes);
     expect(map.actors[0].itemId).toBe(121);
     expect(map.actors[0].actorId).toBe(0);
+  });
+
+  /**
+   * A record is the dye plus one float per entry in the item's `CustomProperty`
+   * list, and the game indexes those by position without a bounds check -- so a
+   * batch has to look them up per ItemID rather than write a fixed three.
+   */
+  it("appends each item's custom parameters after the dye", async () => {
+    const map = await reparse((await buildBlankMap(
+      batch([
+        { cell: [0, 0, 0], color: [255, 255, 255], itemId: 1 },
+        { cell: [1, 0, 0], color: [255, 0, 0], itemId: 10 },
+        { cell: [2, 0, 0], color: [0, 0, 0], itemId: 134 },
+      ]),
+      { ...DEFAULT_BLANK_MAP, itemParams: { 10: [1], 134: [4000000, 1] } },
+    )).bytes);
+    expect(map.actors[0].params).toEqual([1, 1, 1]);
+    expect(map.actors[1].params).toEqual([1, 0, 0, 1]);
+    expect(map.actors[2].params).toEqual([0, 0, 0, 4000000, 1]);
+  });
+
+  it("writes the dye alone when no item table was supplied", async () => {
+    // An absent table is the "no custom properties" answer, which is true of
+    // 134 of the 150 shipped items and never produces an unloadable record.
+    const map = await reparse((await buildBlankMap(batch([{ cell: [0, 0, 0], color: [1, 2, 3], itemId: 10 }]))).bytes);
+    expect(map.actors[0].params).toHaveLength(3);
   });
 
   it("honours the requested map size", async () => {

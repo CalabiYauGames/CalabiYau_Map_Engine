@@ -59,6 +59,9 @@ function part(patch: Partial<AssetPart> = {}): AssetPart {
     maskPan: [0, 0],
     maskClamp: [false, false],
     depthFade: 0,
+    flame: null,
+    water: null,
+    rangeFade: null,
     animation: null,
     ...patch,
   };

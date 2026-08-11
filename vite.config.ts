@@ -11,12 +11,13 @@ const here = fileURLToPath(new URL(".", import.meta.url));
 const GENERATED = resolve(here, "generated");
 // Only the map-independent libraries ship with the site; scene-v1 and the
 // server catalog belonged to the old backend and are compiled in-browser now.
-const PUBLISHED = ["items-v1.json", "assets-v1.json", "mesh-v1", "texture-v1"];
+const PUBLISHED = ["items-v1.json", "assets-v1.json", "mesh-v1", "texture-v1", "environment-v1", "icon-v1"];
 
 const CONTENT_TYPES: Record<string, string> = {
   ".json": "application/json; charset=utf-8",
   ".glb": "model/gltf-binary",
   ".bin": "application/octet-stream",
+  ".png": "image/png",
 };
 
 /**
@@ -39,7 +40,14 @@ function serveArtifacts(): Plugin {
         }
         response.setHeader("Content-Type", CONTENT_TYPES[extname(filePath)] ?? "application/octet-stream");
         response.setHeader("Cache-Control", "no-cache");
-        createReadStream(filePath).pipe(response);
+        // Closed with the response, not left to the collector. A client that
+        // navigates away mid-download -- which a reload during the four-megabyte
+        // environment payload does -- otherwise leaves the fd open, and on
+        // Windows an open fd is enough to make the next bake's atomic rename
+        // fail with EACCES on a file nothing appears to be using.
+        const stream = createReadStream(filePath);
+        response.on("close", () => stream.destroy());
+        stream.pipe(response);
       });
     },
     closeBundle() {
@@ -60,10 +68,20 @@ function serveArtifacts(): Plugin {
   };
 }
 
+/**
+ * Vite watches its root, and chokidar follows junctions by default -- two of
+ * which escape this repo. `.claude/worktrees/` holds git worktrees that link
+ * out to `../paks` (~490k files) and `../Test_Maps`, so the watcher walked half
+ * a million pak entries on boot: an *idle* dev server, no browser attached, sat
+ * at 3 GB RSS and ~85% CPU with a quarter-million open handles, still climbing.
+ * Pruning `.claude` and refusing to follow links keeps it near 200 MB.
+ */
+const WATCH = { ignored: ["**/.claude/**"], followSymlinks: false };
+
 export default defineConfig({
   plugins: [react(), serveArtifacts()],
   // ugc.pack is the encrypted parser bundle, imported with `?url`.
   assetsInclude: ["**/*.pack"],
-  server: { host: "127.0.0.1", port: 5173, strictPort: true },
+  server: { host: "127.0.0.1", port: 5173, strictPort: true, watch: WATCH },
   preview: { host: "127.0.0.1", port: 5173, strictPort: true },
 });

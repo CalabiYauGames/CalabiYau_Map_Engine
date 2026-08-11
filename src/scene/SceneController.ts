@@ -2,6 +2,7 @@ import {
   BatchedMesh,
   BoxGeometry,
   Clock,
+  Color,
   EdgesGeometry,
   LineBasicMaterial,
   LineSegments,
@@ -10,6 +11,7 @@ import {
   Matrix4,
   PerspectiveCamera,
   Plane,
+  Quaternion,
   Raycaster,
   Scene,
   Vector2,
@@ -17,34 +19,76 @@ import {
   WebGLRenderer,
   type Texture,
 } from "three";
-import type { ActorRecord, Bounds, ViewerMetrics } from "../api/contracts";
+import type { ActorRecord, Bounds, EnvironmentPostProcess, EnvironmentSkyPreset, ViewerMetrics } from "../api/contracts";
 import { readActorRecord } from "../data/ActorRecordReader";
 import type { AssetLookup } from "../api/loadAssetMap";
+import type { EnvironmentLibrary } from "../api/loadEnvironmentLibrary";
 import type { ItemLookup } from "../api/loadItemCatalog";
 import type { MeshLibrary } from "../api/loadMeshLibrary";
 import type { TextureLibrary } from "../api/loadTextureLibrary";
 import type { LoadedScene } from "../data/loadScene";
 import type { MapGrid } from "../data/mapGrid";
-import { boxBounds, cellAt, cellBox, cellFromHit, cellsEqual, clipBox, withinGrid, type Cell, type CellBox } from "../editor/cells";
-import { Stroke, LayerPlane, type EditDrag, type EditDragMode } from "../editor/drag";
+import {
+  boxBounds,
+  boxesEqual,
+  cellAt,
+  cellBox,
+  cellCentre,
+  cellFromHit,
+  cellsEqual,
+  clipBox,
+  withinGrid,
+  type Cell,
+  type CellBox,
+} from "../editor/cells";
+import {
+  Stroke,
+  PlaneDrag,
+  CELL_DIRECTION,
+  type EditDrag,
+  type EditDragMode,
+} from "../editor/drag";
+import {
+  AXIS_ON_SCREEN,
+  FaceDrag,
+  axisParameterOf,
+  defaultFace,
+  faceAnchor,
+  facesEqual,
+  resizeFace,
+  type RegionFace,
+} from "../editor/region";
+import {
+  DEFAULT_SNAP,
+  GizmoDrag,
+  handlesEqual,
+  type GizmoHandle,
+  type GizmoSnap,
+  type TransformMode,
+} from "../editor/gizmo";
 import type { OverlayArtifact } from "../editor/overlay";
+import { partScaleResolver } from "./actors/partScale";
 import { DEFAULT_SETTINGS, type ViewerSettings } from "../state/settingsStore";
 import { decodeActors } from "../workers/decodeActors";
 import type { DecodeResult } from "../workers/sceneDecoder.types";
-import { ActorBatch, DEPTH_PREPASS_LAYER } from "./actors/ActorBatch";
+import { ActorBatch, DEPTH_PREPASS_LAYER, SHADOW_CASTER_LAYER } from "./actors/ActorBatch";
 import { advanceActorTime, clearSceneDepth, setSceneDepth } from "./actors/ActorMaterial";
 import { FreeCameraController } from "./camera/FreeCameraController";
-import { frameBounds } from "./camera/frameBounds";
+import { fitClipPlanes, frameBounds, type CameraPose } from "./camera/frameBounds";
 import { createRenderer } from "./createRenderer";
 import { EditGizmos, type HoverTone } from "./edit/EditGizmos";
-import { createEnvironment } from "./environment";
+import { createEnvironment, createProbeEnvironment, measureProbeRadiance, type ProbeRadiance, type RadianceProbe } from "./environment";
+import { EnvironmentLayer } from "./EnvironmentLayer";
 import { gpuAccelerationAvailable } from "./gpuSupport";
 import { AxesLayer } from "./helpers/AxesLayer";
 import { GridLayer } from "./helpers/GridLayer";
-import { createSceneLights } from "./lighting";
+import { skyAmbientColor, skyAmbientTint, SceneLighting } from "./lighting";
 import { NavMeshLayer } from "./navmesh/NavMeshLayer";
 import { ScenePost } from "./postprocess";
 import { SceneDepth } from "./SceneDepth";
+import { SunShadow } from "./shadows/SunShadow";
+import { setReflectionsEnabled } from "./reflectionRange";
+import { AmbientOcclusion } from "./ssao/AmbientOcclusion";
 
 /** How solid the placement preview is drawn. */
 const GHOST_OPACITY = 0.55;
@@ -57,17 +101,13 @@ const SELECTION_INFLATE = 1.03;
 const SELECTION_MIN_FOCUS_RADIUS = 0.25;
 
 /**
- * Anisotropy the ground and wall maps are sampled with.
+ * Anisotropy while running without acceleration.
  *
- * A floor seen down its own plane is where trilinear filtering gives up, and
- * these maps tile several times per block, so the far half of every room was
- * grey mush. Eight is where the returns flatten on the tiling patterns this map
- * uses, and it is capped by what the device actually supports.
- *
- * A software rasteriser pays for every one of those samples out of the frame
- * budget, so the compatibility path drops back to plain trilinear.
+ * How sharp the ground and wall maps stay at grazing angles is a quality
+ * setting -- see `ViewerSettings.anisotropy` -- but a software rasteriser pays
+ * for every one of those samples out of the frame budget, so the compatibility
+ * path ignores the preference and drops back to plain trilinear.
  */
-const TEXTURE_ANISOTROPY = 8;
 const COMPATIBILITY_ANISOTROPY = 1;
 
 /**
@@ -79,6 +119,45 @@ const COMPATIBILITY_ANISOTROPY = 1;
  */
 const COMPATIBILITY_PIXEL_RATIO = 1;
 
+/**
+ * When a lift stops being draggable along its own axis on screen.
+ *
+ * Past this the axis is pointing close enough at the eye that its projection is
+ * a point, and which way the pointer should move to push the corner along it
+ * has no honest answer -- so the vertical convention takes over instead. Shared
+ * with `axisParameterOf`, which gives up on exactly the same geometry.
+ */
+/** The shortest a projected cell may be before the gearing is nonsense. */
+const MIN_LIFT_PIXELS = 6;
+
+/** A change nobody held a key for: the wheel, and anything else automatic. */
+const NO_MODIFIERS: EditModifiers = { shift: false, ctrl: false, alt: false, repeat: false };
+
+/**
+ * How far the right button may travel and still count as a click.
+ *
+ * The right button turns the camera for as long as it is held, so a menu can
+ * only have the presses that never turned anything. A few pixels of slop is
+ * what a hand gives a click on the way down and up.
+ */
+const MENU_SLOP_PIXELS = 4;
+
+
+/**
+ * A finished transformer drag, in the scene's own axes and units.
+ *
+ * Scene-space rather than the file's, because that is what the pointer produced
+ * and this is the renderer talking. `editor/actors.ts` is the bilingual layer
+ * that turns these into Unreal's centimetres and degrees, and the app calls it
+ * on the way into the model.
+ */
+export type TransformChange =
+  /** Scene metres. */
+  | { kind: "translate"; delta: [number, number, number] }
+  /** A scene axis and an angle in radians. */
+  | { kind: "rotate"; axis: [number, number, number]; angle: number }
+  /** A factor per scene axis. */
+  | { kind: "scale"; factor: [number, number, number] };
 
 export interface SceneControllerCallbacks {
   onMetrics(metrics: ViewerMetrics): void;
@@ -92,6 +171,10 @@ export interface SceneControllerCallbacks {
   onEditDrag?(drag: EditDrag | null): void;
   /** Edit mode only: a drag that finished, to be applied in one go. */
   onEditCommit?(drag: EditDrag, modifiers: EditModifiers): void;
+  /** Edit mode only: a right click that never became a camera turn. */
+  onEditMenu?(point: { x: number; y: number }): void;
+  /** Edit mode only: a transformer handle let go of, to be applied in one go. */
+  onTransformCommit?(change: TransformChange): void;
 }
 
 /** Where a pointer landed, in the terms the editor's tools act in. */
@@ -115,41 +198,90 @@ export interface EditModifiers {
 }
 
 /**
+ * What the pointer means once the middle button has handed it to the lift.
+ *
+ * A gearing rather than a plane to cast against: the axis a lift runs along is
+ * very often the one pointing at the eye -- it is the axis of the layer being
+ * looked at, and a picture is looked at square on -- and a ray cast at a plane
+ * containing that axis meets it at infinity.
+ */
+interface LiftGear {
+  /** Where the pointer was when the button handed it over. */
+  fromX: number;
+  fromY: number;
+  /** The lift at that moment, so the first pixel of movement changes nothing. */
+  base: number;
+  /** Cells per pixel, as a screen vector: `cells = x * dx + y * dy`. */
+  x: number;
+  y: number;
+}
+
+/**
  * The drag in progress, and what letting go will do with it.
  *
- * A stroke acts as it goes and has nothing left to do on release. The other two
- * do nothing at all until then -- which is what makes a box one fill and a move
- * one entry in the undo stack, rather than one of each per frame.
+ * A stroke acts as it goes and has nothing left to do on release. The other
+ * three do nothing at all until then -- which is what makes a box one fill and
+ * a move one entry in the undo stack, rather than one of each per frame.
  *
- * Both of those carry a layer and a lift for the same reason: the pointer can
+ * `region` and `move` hand their geometry to a `PlaneDrag`: the pointer can
  * only ever name a cell that something is *at* -- a surface, or the build plane
- * -- so the far corner needs an answer for a pointer aimed at the sky, and a
- * way to leave the ground at all.
+ * -- so a corner read off the scene cannot be put beside a thing, only on it,
+ * and a drag needs corners beside things to box an irregular one in at all.
+ * `face` is the other half of the story: once the box is standing there, one of
+ * its faces is taken hold of and pushed along its own axis, which is how the
+ * third dimension is given without a mode to switch into.
  */
 type Gesture =
   | { kind: "stroke"; stroke: Stroke; modifiers: EditModifiers }
   | {
     kind: "region";
-    anchor: Cell;
-    /** Where the pointer resolves to, before the lift is added. */
-    raw: Cell;
-    /** Layers the far corner has been raised by, with Page Up and Page Down. */
-    lift: number;
-    /** The anchor's own layer, for a pointer that is over nothing at all. */
-    layer: LayerPlane;
+    /** The two corners, the layer they are read on, and the lift off it. */
+    drag: PlaneDrag;
+    /** Set while the pointer is driving the lift instead of the rectangle. */
+    lift: LiftGear | null;
+    /** What the press was over, for a press that turns out not to be a drag. */
+    hit: EditHit | null;
+    /** Set once a crossed surface has taken the layer over, for the readout. */
+    replanted: boolean;
     modifiers: EditModifiers;
     moved: boolean;
     commitUnmoved: boolean;
   }
   | {
+    kind: "face";
+    /** The box and the grabbed face as they stood at the press. */
+    drag: FaceDrag;
+    /** Where the pointer has pushed them to. */
+    box: CellBox;
+    face: RegionFace;
+    /**
+     * Set when the axis is pointing at the eye, where the honest reading has
+     * no answer and the pointer's own movement has to stand in for one.
+     */
+    gear: LiftGear | null;
+    modifiers: EditModifiers;
+  }
+  | {
     kind: "move";
     hit: EditHit;
-    anchor: Cell;
-    raw: Cell;
-    lift: number;
-    layer: LayerPlane;
+    drag: PlaneDrag;
+    lift: LiftGear | null;
     /** The delta last published, so a frame that changes nothing costs nothing. */
     delta: Cell;
+    modifiers: EditModifiers;
+  }
+  | {
+    /**
+     * A transformer handle being dragged.
+     *
+     * The odd one out in one respect: it is the only gesture whose geometry is
+     * fixed at the press and never re-read from the scene. An arrow is a line
+     * in the world, and where the pointer is along that line is the whole
+     * answer -- there is no layer to adopt, no cell to name, and nothing the
+     * blocks it is moving can do to change where the line runs.
+     */
+    kind: "transform";
+    drag: GizmoDrag;
     modifiers: EditModifiers;
   };
 
@@ -160,8 +292,16 @@ export class SceneController {
   private post: ScenePost;
   /** The opaque scene's depth, for the surfaces that fade against it. */
   private readonly depth = new SceneDepth();
+  /** The sun's cascades, and the screen-space occlusion that reads the same depth. */
+  private readonly shadows = new SunShadow();
+  private readonly occlusion = new AmbientOcclusion();
   /** The radiance map every lit surface reflects; rebuilt with the renderer. */
   private environment: Texture | null = null;
+  private readonly lighting = new SceneLighting();
+  /** The game's own sky and ground, drawn behind and beneath the map. */
+  private readonly preview: EnvironmentLayer;
+  /** Kept so a renderer swap can re-apply filtering to the preview's maps too. */
+  private environmentLibrary: EnvironmentLibrary | null = null;
   private readonly actors: ActorBatch;
   private readonly navmesh: NavMeshLayer;
   private readonly grid: GridLayer;
@@ -178,6 +318,18 @@ export class SceneController {
   private frameOnLoad = DEFAULT_SETTINGS.frameOnLoad;
   /** Whether the live context was created for the GPU or for the fallback. */
   private accelerated: boolean;
+  /** Whether it was created with a multisampled default framebuffer. */
+  private antialiased: boolean;
+  /** How sharp the baked maps are kept at grazing angles; see `applyAnisotropy`. */
+  private anisotropy = DEFAULT_SETTINGS.anisotropy;
+  /** Whether the effects are allowed the depth prepass they fade against. */
+  private softParticles = DEFAULT_SETTINGS.softParticles;
+  /** Whether the frame is drawn the way the game draws it; see `applySkyLighting`. */
+  private gameRendering = DEFAULT_SETTINGS.gameRendering;
+  /** The atlas the sun's cascades are rendered at; zero switches them off. */
+  private shadowResolution = DEFAULT_SETTINGS.shadowResolution;
+  private ambientOcclusion = DEFAULT_SETTINGS.ambientOcclusion;
+  private bloom = DEFAULT_SETTINGS.bloom;
   /** Kept so a renderer swap can re-apply filtering to the same textures. */
   private textures: TextureLibrary | null = null;
   private animationFrame = 0;
@@ -192,6 +344,8 @@ export class SceneController {
   private readonly selectionBounds = new Box3();
   private readonly scratchBox = new Box3();
   private readonly scratchCenter = new Vector3();
+  /** Reused while turning links into line endpoints; see `setEditLinks`. */
+  private readonly linkScratch = new Vector3();
   private readonly scratchExtent = new Vector3();
   private readonly scratchSize = new Vector2();
   /* ---- edit mode ---------------------------------------------------------- */
@@ -215,9 +369,22 @@ export class SceneController {
   private categories: Map<number, string> | null = null;
   /** `[ItemID, M]` for the blocks that keep part of their own colour under dye. */
   private dyeMasks: [number, number][] | null = null;
+  /**
+   * The compiled map's per-actor parameters, by record index.
+   *
+   * Sparse, and only the ones past the dye: the manifest carries them because a
+   * `UGCA/2` record has no room, and the batch needs them because 防御塔's ring
+   * is drawn at the size its own `TurretAttackRange` says.
+   */
+  private customParams: Map<number, number[]> = new Map();
   /** The newest pointer position, resolved once per frame rather than per event. */
   private pendingPointer: { x: number; y: number } | null = null;
   private lastHover: EditHit | null = null;
+  /** The pointer and the camera the last hover was resolved from; see `updateHover`. */
+  private hoverPointerX = Number.NaN;
+  private hoverPointerY = Number.NaN;
+  private readonly hoverView = new Matrix4();
+  private readonly hoverProjection = new Matrix4();
   /** What a drag means right now; the app owns the policy, this obeys it. */
   private dragMode: EditDragMode = "stroke";
   private gesture: Gesture | null = null;
@@ -225,38 +392,127 @@ export class SceneController {
   private pointerId: number | null = null;
   /** The selection, as a set, so a press can tell whether it landed on one. */
   private selectedIds = new Set<number>();
+  /** The box currently outlined, since the hover outline stands down for one. */
+  private regionOutline: CellBox | null = null;
+  /** The standing region box, which outlives the drag that drew it. */
+  private regionBox: CellBox | null = null;
+  /** Which of its faces the wheel and Page Up are driving. */
+  private regionFace: RegionFace | null = null;
+  /** The handle under the pointer, which outranks every tool. */
+  private hoveredFace: RegionFace | null = null;
+  /** Where the transformer stands, in scene metres, or null when it is down. */
+  private transformOrigin: [number, number, number] | null = null;
+  private transformMode: TransformMode = "translate";
+  private transformSnap: GizmoSnap = { ...DEFAULT_SNAP };
+  /** Whether snapping is on at all; Alt turns it off for the drag in hand. */
+  private transformSnapping = true;
+  /** The transformer handle under the pointer, which outranks even a face. */
+  private hoveredHandle: GizmoHandle | null = null;
+  /** Whether the pointer is inside the box at all; the wheel is gated on it. */
+  private overRegion = false;
+  /** Where the right button went down, to tell a click from a camera turn. */
+  private menuPress: { x: number; y: number } | null = null;
+  /** Whether Ctrl is down, which pins a drag to the layer it already has. */
+  private pointerLocked = false;
+  /** Whether Alt is down, which suspends the transformer's snapping. */
+  private pointerAlt = false;
+  /** The cursor last written to the canvas, so it is not set every frame. */
+  private cursorName = "";
+  private readonly liftForward = new Vector3();
+  private readonly liftFrom = new Vector3();
+  private readonly liftTo = new Vector3();
   private readonly buildPlane = new Plane(new Vector3(0, 1, 0), 0);
   private readonly normalMatrix = new Matrix3();
   private readonly scratchNormal = new Vector3();
   /** The surface normal of the newest hover, which is what locks a stroke. */
   private readonly hitNormal = new Vector3(0, 1, 0);
   private readonly scratchPoint = new Vector3();
+  private readonly scratchQuaternion = new Quaternion();
   private readonly hoverBox = new Box3();
   private readonly onPointerDown = (event: PointerEvent) => {
-    if (event.button !== 0) return;
+    // The middle button belongs to a move that is already under way: it swaps
+    // the pointer between sliding the selection along its layer and lifting it
+    // off. Prevented for every middle press in the viewport, not only the ones
+    // that toggle something, because the browser's autoscroll would otherwise
+    // start and eat every mouse move that followed. A box no longer needs it --
+    // its faces are grabbed directly.
+    if (event.button === 1) {
+      if (!this.editing) return;
+      event.preventDefault();
+      if (this.gesture?.kind !== "move") return;
+      this.toggleLift(event.clientX, event.clientY);
+      return;
+    }
+    if (event.button !== 0) {
+      // The right button belongs to the camera, which turns the view for as
+      // long as it is held. Where it went down is remembered so the way up can
+      // tell a turn from a click, and only a click has a menu to open.
+      if (event.button === 2) this.menuPress = this.editing && !this.gesture ? { x: event.clientX, y: event.clientY } : null;
+      return;
+    }
     if (!this.editing) {
       this.pick(event);
       return;
     }
     this.pendingPointer = { x: event.clientX, y: event.clientY };
+    this.pointerLocked = event.ctrlKey || event.metaKey;
     const hit = this.resolveHover();
-    if (!hit) return;
-    // Captured, so that a drag ends when the button does rather than when the
-    // pointer happens to be over the canvas: a box dragged out past the edge of
-    // the viewport is an ordinary thing to do, and without this it would either
-    // never be applied or still be armed on the way back in.
-    this.renderer.domElement.setPointerCapture?.(event.pointerId);
-    this.pointerId = event.pointerId;
     const modifiers: EditModifiers = {
       shift: event.shiftKey,
       ctrl: event.ctrlKey || event.metaKey,
       alt: event.altKey,
       repeat: false,
     };
-    const anchor = this.targetCell(hit);
+    // A transformer handle outranks everything, including a region face. It is
+    // the smallest target on screen and the one deliberately aimed at, so a
+    // press that found one can only mean it.
+    if (this.hoveredHandle && this.transformOrigin) {
+      this.renderer.domElement.setPointerCapture?.(event.pointerId);
+      this.pointerId = event.pointerId;
+      // The camera's forward, for the handles whose plane has to face the eye.
+      this.camera.getWorldDirection(this.scratchNormal);
+      const drag = new GizmoDrag(
+        this.hoveredHandle,
+        this.transformMode,
+        new Vector3(...this.transformOrigin),
+        this.raycaster.ray.clone(),
+        this.scratchNormal.clone(),
+      );
+      if (!drag.valid) {
+        this.releasePointer();
+        return;
+      }
+      this.gesture = { kind: "transform", drag, modifiers };
+      this.gizmos.setTransformHighlight(this.hoveredHandle, this.hoveredHandle);
+      return;
+    }
+    // A handle outranks every tool. It belongs to a box that is already on
+    // screen and was put there deliberately, so a press on one can only mean
+    // "push this face" -- there is nothing else it could plausibly be.
+    if (this.hoveredFace && this.regionBox) {
+      this.renderer.domElement.setPointerCapture?.(event.pointerId);
+      this.pointerId = event.pointerId;
+      this.gesture = this.beginFace(this.regionBox, this.hoveredFace, event.clientX, event.clientY, modifiers);
+      this.refreshRegionBox();
+      return;
+    }
+    const boxed = this.dragMode !== "single"
+      && (this.dragMode === "region" || this.dragMode === "select" || modifiers.shift);
+    // A box may be started over nothing at all -- a ray aimed above the horizon
+    // meets no geometry and no build plane, and that is exactly where the far
+    // corner of a box around a tall thing has to go. A stroke and a single
+    // click need something to act on, and nothing can start before there is a
+    // map to act in.
+    if (!hit && (!boxed || !this.mapGrid)) return;
+    // Captured, so that a drag ends when the button does rather than when the
+    // pointer happens to be over the canvas: a box dragged out past the edge of
+    // the viewport is an ordinary thing to do, and without this it would either
+    // never be applied or still be armed on the way back in.
+    this.renderer.domElement.setPointerCapture?.(event.pointerId);
+    this.pointerId = event.pointerId;
 
     if (this.dragMode === "single") {
-      this.callbacks.onEditPick?.(hit, modifiers);
+      if (hit) this.callbacks.onEditPick?.(hit, modifiers);
       return;
     }
     if (this.dragMode === "select") {
@@ -264,30 +520,32 @@ export class SceneController {
       // selection rather than replacing it -- otherwise dragging a group
       // somewhere else would throw the group away on the way there. If the
       // press turns out not to be a drag, the release picks after all.
-      if (hit.id !== null && this.selectedIds.has(hit.id) && !modifiers.shift && !modifiers.ctrl) {
+      if (hit && hit.id !== null && this.selectedIds.has(hit.id) && !modifiers.shift && !modifiers.ctrl) {
         this.gesture = {
           kind: "move",
           hit,
-          anchor,
-          raw: anchor,
-          lift: 0,
-          layer: new LayerPlane(anchor, this.hitNormal),
+          drag: this.beginDrag(hit),
+          lift: null,
           delta: [0, 0, 0],
           modifiers,
         };
         return;
       }
-      this.callbacks.onEditPick?.(hit, modifiers);
-      this.gesture = this.beginRegion(anchor, modifiers, false);
+      // A press on nothing at all names no cell, so there is nothing to pick;
+      // the box the drag turns into will replace the selection on its own.
+      if (hit) this.callbacks.onEditPick?.(hit, modifiers);
+      this.gesture = this.beginRegion(hit, modifiers, false);
       return;
     }
     if (this.dragMode === "region" || modifiers.shift) {
-      const region = this.beginRegion(anchor, modifiers, true);
+      const region = this.beginRegion(hit, modifiers, true);
       this.gesture = region;
-      this.showRegion(region);
+      this.showRegion();
       this.showHover(hit);
       return;
     }
+    if (!hit) return;
+    const anchor = this.targetCell(hit);
     const stroke = new Stroke(anchor, this.hitNormal, event.clientX, event.clientY);
     if (this.hoverTone === "add") stroke.took({ kind: "cell", cell: anchor });
     else if (hit.id !== null) stroke.took({ kind: "actor", id: hit.id });
@@ -299,15 +557,76 @@ export class SceneController {
   };
   private readonly onPointerMove = (event: PointerEvent) => {
     this.pendingPointer = { x: event.clientX, y: event.clientY };
+    // Read live rather than off the press: it is a hold, not a chord. The
+    // adoption it suppresses can only happen on a move, so the flag is always
+    // as fresh as the decision that reads it.
+    this.pointerLocked = event.ctrlKey || event.metaKey;
+    this.pointerAlt = event.altKey;
+  };
+  /**
+   * The wheel, while the pointer is on the region box.
+   *
+   * Everywhere else it is the camera's travel speed, and that is not a binding
+   * worth taking away -- it is used constantly while flying, and a wheel that
+   * silently resized something instead would be a nasty surprise. Over the box
+   * it can only mean the box, so it pushes the armed face one layer per notch,
+   * outwards for up. Registered before the camera's own listener (see
+   * `attachCanvas`), which is what lets it take the event away.
+   */
+  private readonly onWheel = (event: WheelEvent) => {
+    if (!this.editing || this.gesture || !this.regionBox || !this.regionFace) return;
+    if (!this.hoveredFace && !this.overRegion) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    const face = this.hoveredFace ?? this.regionFace;
+    // Outwards for a wheel forwards, whichever end of the axis the face is:
+    // "away from the middle of the box" is the only reading of bigger that
+    // does not depend on which side happens to be armed.
+    const step = (event.deltaY < 0 ? 1 : -1) * (face.side === 1 ? 1 : -1);
+    this.applyRegionFace(resizeFace(this.regionBox, face, step, this.mapGrid));
   };
   private readonly onPointerUp = (event: PointerEvent) => {
+    // A right click that never turned the camera is the menu's. Judged here
+    // rather than off `contextmenu`, which fires for a turn as readily as for a
+    // click and is taken away over the canvas anyway.
+    if (event.button === 2) {
+      const press = this.menuPress;
+      this.menuPress = null;
+      if (!press || !this.editing || this.gesture) return;
+      const travelled = Math.abs(event.clientX - press.x) > MENU_SLOP_PIXELS
+        || Math.abs(event.clientY - press.y) > MENU_SLOP_PIXELS;
+      if (!travelled) this.callbacks.onEditMenu?.({ x: event.clientX, y: event.clientY });
+      return;
+    }
+    // Only the button that started the drag ends it: the middle one is busy
+    // switching what the pointer means while it is held down.
+    if (event.button !== 0) return;
     if (this.pointerId !== null && event.pointerId !== this.pointerId) return;
     this.releasePointer();
     const gesture = this.gesture;
     if (!gesture) return;
     this.gesture = null;
+    // Adopted before the visuals are refreshed, so the box does not flash back
+    // to where it was for the frame it takes the app to echo this.
+    if (gesture.kind === "face") {
+      this.regionBox = gesture.box;
+      this.regionFace = gesture.face;
+    }
     this.clearDragVisuals();
     if (gesture.kind === "stroke") return;
+    if (gesture.kind === "transform") {
+      const change = this.transformChangeOf(gesture.drag);
+      // A press on a handle that never moved is not an operation: it should
+      // cost no undo step, and it must not be reported as a no-op edit either.
+      if (change) this.callbacks.onTransformCommit?.(change);
+      return;
+    }
+    if (gesture.kind === "face") {
+      // Committed even when nothing moved: a click on a handle is how a face is
+      // armed for the wheel and for Page Up.
+      this.callbacks.onEditCommit?.({ kind: "face", box: gesture.box, face: gesture.face }, gesture.modifiers);
+      return;
+    }
     if (gesture.kind === "move") {
       // A press that never left its own cell was a plain click after all, and
       // on a block that is already selected that means "just this one".
@@ -315,9 +634,18 @@ export class SceneController {
       else this.callbacks.onEditCommit?.({ kind: "move", delta: [...gesture.delta] }, gesture.modifiers);
       return;
     }
-    if (!gesture.moved && !gesture.commitUnmoved) return;
-    const box = this.regionOf(gesture);
-    if (box) this.callbacks.onEditCommit?.({ kind: "region", box }, gesture.modifiers);
+    if (!gesture.moved) {
+      // A press that never became a drag is a plain click, box mode or not:
+      // placing one block by clicking is far too common to spend on defining a
+      // one-cell region nobody asked for. The select tool has already picked on
+      // the way down, which is what `commitUnmoved` distinguishes.
+      if (gesture.commitUnmoved && gesture.hit) this.callbacks.onEditPick?.(gesture.hit, gesture.modifiers);
+      return;
+    }
+    const box = this.regionOf(gesture.drag);
+    if (!box) return;
+    this.adoptRegion(box, gesture.drag.axis);
+    this.callbacks.onEditCommit?.({ kind: "region", box }, gesture.modifiers);
   };
   private readonly onPointerCancel = (event: PointerEvent) => {
     if (this.pointerId !== null && event.pointerId !== this.pointerId) return;
@@ -374,12 +702,16 @@ export class SceneController {
     settings: ViewerSettings = DEFAULT_SETTINGS,
   ) {
     this.accelerated = settings.gpuAcceleration && gpuAccelerationAvailable();
-    this.renderer = createRenderer(this.accelerated);
+    this.antialiased = this.accelerated && settings.antialiasing > 0;
+    this.renderer = createRenderer(this.accelerated, this.antialiased);
     this.attachCanvas();
     this.camera.position.set(122, 98, 122);
     this.camera.lookAt(0, 0, 0);
-    this.scene.add(...createSceneLights());
+    this.scene.add(...this.lighting.lights);
     this.post = new ScenePost(this.renderer, this.scene, this.camera);
+    // Before the radiance map: with no preset chosen it draws nothing, but it
+    // owns the dome that map may have to be generated from.
+    this.preview = new EnvironmentLayer(this.scene);
     this.applyEnvironment();
     this.actors = new ActorBatch(this.scene);
     this.overlay = new ActorBatch(this.scene);
@@ -419,6 +751,10 @@ export class SceneController {
     canvas.addEventListener("pointerup", this.onPointerUp);
     canvas.addEventListener("pointercancel", this.onPointerCancel);
     canvas.addEventListener("pointerleave", this.onPointerLeave);
+    // Before the camera controller is built, and that ordering is load-bearing:
+    // it puts its own wheel listener on this same canvas, and listeners run in
+    // the order they were added, so this one gets first refusal on the event.
+    canvas.addEventListener("wheel", this.onWheel, { passive: false });
     canvas.addEventListener("webglcontextlost", this.onContextLost, false);
     canvas.addEventListener("webglcontextrestored", this.onContextRestored, false);
   }
@@ -430,23 +766,25 @@ export class SceneController {
     canvas.removeEventListener("pointerup", this.onPointerUp);
     canvas.removeEventListener("pointercancel", this.onPointerCancel);
     canvas.removeEventListener("pointerleave", this.onPointerLeave);
+    canvas.removeEventListener("wheel", this.onWheel);
     canvas.removeEventListener("webglcontextlost", this.onContextLost);
     canvas.removeEventListener("webglcontextrestored", this.onContextRestored);
     canvas.remove();
   }
 
   /**
-   * Swap in a context created for the other adapter.
+   * Swap in a context created for the other adapter, or for the other
+   * antialiasing.
    *
    * `powerPreference` and `antialias` are fixed when a context is created, so
-   * the GPU preference cannot be applied to a live renderer -- and the obvious
+   * neither preference can be applied to a live renderer -- and the obvious
    * alternative, reloading the page, would throw away the compiled map and the
    * directory permissions with it. What is rebuilt is only what is bound to the
    * canvas: the renderer, the post chain and the pointer controls. The scene
    * graph, the batches and the textures are untouched, and three re-uploads
    * them to the new context on the first frame from the copies it already holds.
    */
-  private rebuildRenderer(accelerated: boolean): void {
+  private rebuildRenderer(accelerated: boolean, antialias: boolean): void {
     cancelAnimationFrame(this.animationFrame);
     this.post.dispose();
     // The depth target and its texture belong to the context being dropped;
@@ -465,7 +803,8 @@ export class SceneController {
     previous.forceContextLoss();
 
     this.accelerated = accelerated;
-    this.renderer = createRenderer(accelerated);
+    this.antialiased = antialias;
+    this.renderer = createRenderer(accelerated, antialias);
     this.attachCanvas();
     this.post = new ScenePost(this.renderer, this.scene, this.camera);
     // A radiance map belongs to the context that produced it, so the old one
@@ -474,6 +813,7 @@ export class SceneController {
     this.controls = new FreeCameraController(this.camera, this.renderer.domElement);
     // The ceiling on anisotropy belongs to the renderer, so it is re-read here.
     if (this.textures) this.applyAnisotropy(this.textures);
+    if (this.environmentLibrary) this.sharpen(this.environmentLibrary.byPath);
     // Whatever the old context's state was, the new one is live.
     this.contextLost = false;
     // Force `resize` to redo the work the new renderer has not been told about.
@@ -490,6 +830,15 @@ export class SceneController {
     textures: TextureLibrary | null = null,
     catalog: ItemLookup | null = null,
     dyeMasks: [number, number][] | null = null,
+    /**
+     * Leave the camera where it is, whatever 载入后自动取景 says.
+     *
+     * For a reload of the map already on screen -- what a save does, to rebase
+     * the edit session on the file that now exists. That is not a load anyone
+     * asked for, and framing the whole map every time a save landed would move
+     * the builder off whatever corner they are working in.
+     */
+    keepCamera = false,
   ): void {
     this.actorBuffer = loaded.actors;
     this.sceneBounds = loaded.manifest.bounds.scene;
@@ -505,6 +854,7 @@ export class SceneController {
     // they are decoded here rather than in the worker, so the same table has to
     // be within reach of a click.
     this.dyeMasks = dyeMasks;
+    this.customParams = new Map((loaded.manifest.customParams ?? []).map((entry) => [entry.index, entry.values]));
     this.categories = catalog ? new Map([...catalog.byId].map(([id, item]) => [id, item.category])) : null;
     if (textures) this.applyAnisotropy(textures);
     // An asset with no baked geometry falls back to a marker box, so a missing
@@ -516,6 +866,7 @@ export class SceneController {
       library?.geometryByAssetKey ?? new Map(),
       textures?.byPath ?? new Map(),
       this.categories,
+      partScaleResolver(catalog?.byId ?? null, (record) => this.customParams.get(record)),
     );
     this.setOverlay(null);
     this.setGhost(null);
@@ -523,33 +874,40 @@ export class SceneController {
     else this.navmesh.dispose();
     this.updateDepthPass();
     this.clearSelection();
-    if (this.frameOnLoad) this.frame();
+    if (this.frameOnLoad && !keepCamera) this.frame();
   }
 
   /**
    * Bring the depth prepass up or down to match what the map actually needs.
    *
-   * It is gated on the data rather than on a preference: fourteen of the map's
-   * parts declare a depth fade and the rest cannot tell whether the buffer
-   * exists, so a map without one pays nothing. It is gated on acceleration for
-   * the same reason bloom is -- a second pass over the whole map is not
-   * something a software rasteriser can find the time for.
+   * Two things want it now and they want it for different reasons. Fourteen of
+   * the map's parts declare a depth fade, and those pay for it only on a map
+   * that has one; the ambient occlusion reads the same buffer and wants it
+   * whenever it is switched on. Both are gated on acceleration for the reason
+   * bloom is -- a second pass over the whole map is not something a software
+   * rasteriser can find the time for.
    */
   private updateDepthPass(): void {
-    this.depth.setEnabled(this.accelerated && this.actors.needsSceneDepth);
+    const occluding = this.ambientOcclusion && this.gamePost !== null;
+    const fading = this.softParticles && this.actors.needsSceneDepth;
+    this.depth.setEnabled(this.accelerated && (fading || occluding));
+    this.occlusion.setEnabled(this.accelerated && occluding);
     // Sized unconditionally: the target is allocated by the first `setSize`
     // after it is enabled, and `setSize` is a no-op while it is not, so gating
     // this on `active` would leave the pass permanently unbuilt.
     this.renderer.getDrawingBufferSize(this.scratchSize);
     this.depth.setSize(this.scratchSize.x, this.scratchSize.y);
+    this.occlusion.setSize(this.depth.resolution.x, this.depth.resolution.y);
     if (!this.depth.active) clearSceneDepth();
   }
 
   /**
-   * Draw the solid geometry's depth, for whatever fades against it.
+   * Draw the solid geometry's depth, then whatever reads it.
    *
    * The camera is narrowed to the prepass layer, which only the solid actor
-   * batches are on, and put back before anything else can observe it.
+   * batches and the ground are on, and put back before anything else can
+   * observe it. The occlusion follows immediately, because it wants the same
+   * camera and the buffer that was just filled.
    */
   private drawSceneDepth(): void {
     if (!this.depth.active) return;
@@ -561,9 +919,23 @@ export class SceneController {
       this.camera.layers.mask = layers;
     }
     const texture = this.depth.texture;
-    if (texture) {
-      setSceneDepth(texture, this.depth.viewport.x, this.depth.viewport.y, this.camera.near, this.camera.far);
-    }
+    if (!texture) return;
+    setSceneDepth(texture, this.depth.viewport.x, this.depth.viewport.y, this.camera.near, this.camera.far);
+    this.occlusion.render(this.renderer, texture, this.camera, this.depth.viewport);
+  }
+
+  /**
+   * Fit the sun's cascades to where the camera is now, and draw them.
+   *
+   * Before the scene and before the depth prepass, because both of those draw
+   * with the shadow already applied. The map's own bounds go in with it: a
+   * cascade has to contain everything that could cast into it, which reaches
+   * back towards the sun as far as the map is tall.
+   */
+  private drawSunShadows(): void {
+    if (!this.shadows.active) return;
+    this.shadows.update(this.camera, this.lighting.sunTravel, this.actors.worldBounds());
+    this.shadows.render(this.renderer, this.scene, SHADOW_CASTER_LAYER);
   }
 
   /**
@@ -578,14 +950,91 @@ export class SceneController {
    * compressed block in the library.
    */
   private applyAnisotropy(textures: TextureLibrary): void {
-    const wanted = this.accelerated ? TEXTURE_ANISOTROPY : COMPATIBILITY_ANISOTROPY;
+    this.sharpen(textures.byPath);
+  }
+
+  private sharpen(textures: Map<string, Texture>): void {
+    const wanted = this.accelerated ? this.anisotropy : COMPATIBILITY_ANISOTROPY;
     const anisotropy = Math.min(wanted, this.renderer.capabilities.getMaxAnisotropy());
-    for (const texture of textures.byPath.values()) {
+    for (const texture of textures.values()) {
       if (texture.anisotropy === anisotropy) continue;
       texture.anisotropy = anisotropy;
       texture.needsUpdate = true;
     }
   }
+
+  /**
+   * Adopt the baked sky and ground presets, or drop them.
+   *
+   * The library is loaded on demand -- nothing needs it until one of the
+   * preview switches is turned on -- so this can arrive at any point in a
+   * session, including while a preset is already selected.
+   */
+  setEnvironmentLibrary(library: EnvironmentLibrary | null): void {
+    this.environmentLibrary = library;
+    if (library) this.sharpen(library.byPath);
+    this.preview.setLibrary(library);
+    this.applySkyLighting();
+  }
+
+  /**
+   * Draw the game's own sky and ground behind and beneath this map.
+   *
+   * Both are indices out of a map's settings, and either may be null to leave
+   * that half of the preview off. The grid is what the ground is sized to: with
+   * a map open it is that map's, and with none it is whatever footprint the
+   * settings panel is currently set to write.
+   */
+  setEnvironmentPreview(sky: number | null, ground: number | null, grid: MapGrid): void {
+    // Only when something moved: the relight below rebuilds a radiance map, and
+    // this is called again for every settings change the panel makes.
+    if (this.preview.apply(sky, ground, grid)) this.applySkyLighting();
+  }
+
+  /**
+   * Adopt the whole render setup of whichever sky is now up.
+   *
+   * This is the one place the game's pipeline is switched on and off, and it
+   * runs whenever anything that decides it moves: the preset, the library
+   * arriving, or the preference. Everything it applies is a number the cooked
+   * level states, and it hands each of them to whichever part of the frame owns
+   * it -- the lights, the radiance probe, the fog, the cascades, the occlusion
+   * and the post chain -- rather than reading them again in six places.
+   *
+   * The radiance map is the expensive half and is regenerated with the rest: a
+   * metal surface reflects the environment and nothing else, so leaving the
+   * neutral room behind a dusk sky would put a grey afternoon in every polished
+   * face of the map.
+   */
+  private applySkyLighting(): void {
+    // Acceleration is part of the question, not just of the quality: the film
+    // curve, the vignette and the glow all live in the post chain, and without
+    // a GPU there is no chain -- so the game's lighting would be graded through
+    // three's neutral curve, which is neither look. The settings page says the
+    // same thing by disabling the switch.
+    const sky = this.gameRendering && this.accelerated && this.preview.skyVisible ? this.preview.sky : null;
+    this.gamePost = sky?.postProcess ?? null;
+    // Before the rig, and that ordering is load-bearing now: this is where the
+    // probe's own brightness is measured, and the ambient is that number times
+    // the level's two intensities. Lighting first would relight through the
+    // *previous* preset's probe, which is a whole sky behind.
+    this.applyEnvironment();
+    if (sky) this.lighting.applyGameRig(sky, this.probeRadiance);
+    else this.lighting.applyEditorRig();
+    this.shadows.configure(sky?.sun?.shadow ?? null, this.accelerated ? this.shadowResolution : 0);
+    this.occlusion.configure(this.gamePost);
+    this.post.setUnrealPost(this.gamePost);
+    this.updateDepthPass();
+  }
+
+  /**
+   * The sky preset's own post-process chain, or null under the editor rig.
+   *
+   * Held rather than re-derived because three things ask for it at moments the
+   * preset is not in reach: the depth pass, which the occlusion needs, the post
+   * chain, and the occlusion's own parameters.
+   */
+  private gamePost: EnvironmentPostProcess | null = null;
 
   /**
    * Drop the loaded scene while keeping the renderer alive.
@@ -632,12 +1081,24 @@ export class SceneController {
     this.gizmos.setVisible(value);
     this.gizmos.setVolume(value ? grid : null);
     this.gizmos.setBuildPlane(value ? grid : null, this.buildHeight);
-    this.renderer.domElement.style.cursor = value ? "cell" : "";
+    this.setCursor(value ? "cell" : "");
     if (value) return;
     this.releasePointer();
     this.gesture = null;
     this.pendingPointer = null;
+    this.menuPress = null;
     this.lastHover = null;
+    // The box belongs to a session of editing. The app clears its own copy at
+    // the same moment; this makes sure nothing stale is left to be picked.
+    this.regionBox = null;
+    this.regionFace = null;
+    this.hoveredFace = null;
+    this.overRegion = false;
+    // The transformer belongs to a selection, and leaving edit mode drops the
+    // selection; handles for blocks nobody can act on any more are furniture.
+    this.transformOrigin = null;
+    this.hoveredHandle = null;
+    this.gizmos.setTransform(null, this.transformMode);
     // Clears the box and the drag readout, and through the now-null hover the
     // outline and the placement ghost with them.
     this.clearDragVisuals();
@@ -658,10 +1119,13 @@ export class SceneController {
   /**
    * Outline a box the app worked out for itself, such as where a paste lands.
    *
-   * The same line a dragged region uses, because the two can never be on screen
-   * at once: pasting takes the drag away from the tools entirely.
+   * A different line from the standing region box, and not the same thing at
+   * all: this one is a preview of something about to happen elsewhere, and the
+   * two are never on screen together because a pending paste takes the drag
+   * away from the tools entirely.
    */
   setRegionOutline(box: CellBox | null): void {
+    this.regionOutline = box;
     if (!box) {
       this.gizmos.setRegion(null, this.hoverTone);
       return;
@@ -670,6 +1134,240 @@ export class SceneController {
     this.hoverBox.min.set(bounds.min[0], bounds.min[1], bounds.min[2]);
     this.hoverBox.max.set(bounds.max[0], bounds.max[1], bounds.max[2]);
     this.gizmos.setRegion(this.hoverBox, this.hoverTone);
+  }
+
+  /* ---------------------------------------------------------------------- *
+   * The standing region box
+   *
+   * A box drawn out with a drag used to be applied the moment the button came
+   * up, which meant all three of its axes had to be right inside one press --
+   * and the pointer on a layer can only ever supply two of them. Now the box
+   * stays, with a handle on each of its six faces, and the third axis is given
+   * the same way the first two were: by pointing at it. What it is *for* is the
+   * app's business; this only draws it and lets it be taken hold of.
+   * ---------------------------------------------------------------------- */
+
+  /**
+   * Adopt the box the app is holding.
+   *
+   * Refused outright while a handle is being dragged: what the app is pushing
+   * back is what this told it a frame ago, and treating the echo as an
+   * instruction would fight the hand that is holding the face.
+   */
+  setRegionBox(box: CellBox | null, face: RegionFace | null): void {
+    if (this.gesture?.kind === "face") return;
+    this.regionBox = box ? { min: [...box.min], max: [...box.max] } : null;
+    this.regionFace = box ? face : null;
+    if (!this.regionBox) {
+      this.hoveredFace = null;
+      this.overRegion = false;
+    }
+    this.refreshRegionBox();
+  }
+
+  /**
+   * Work out whether the pointer is on a handle, or merely inside the box.
+   *
+   * Answers whether the tools may go on to look at what is under the pointer:
+   * a handle is not a cell, and a press on one can only mean one thing.
+   */
+  private resolveRegionHover(): boolean {
+    const previous = this.hoveredFace;
+    this.hoveredFace = null;
+    this.overRegion = false;
+    // Nothing to hover while a box is being dragged out: what is on screen is
+    // the drag's own preview, and its handles are put away.
+    if (this.regionBox && this.gesture?.kind !== "region") {
+      const handles = this.gizmos.regionHandles;
+      const grabbed = handles.length > 0 ? this.raycaster.intersectObjects(handles, false)[0] : undefined;
+      this.hoveredFace = this.gizmos.regionFaceOf(grabbed?.object);
+      if (!this.hoveredFace) {
+        const volume = this.gizmos.regionVolume;
+        this.overRegion = volume !== null && this.raycaster.intersectObject(volume, false).length > 0;
+      }
+    }
+    if (!facesEqual(previous, this.hoveredFace)) {
+      this.refreshRegionBox();
+      this.setCursor(this.hoveredFace ? "grab" : "cell");
+    }
+    return this.hoveredFace === null;
+  }
+
+  /**
+   * Whether the pointer is clear of the transformer, and light up what it is on.
+   *
+   * Tested before anything else a ray could hit, because the gizmo is drawn
+   * over the map with the depth test off: it is in front by construction, so
+   * the block behind an arrow is never what a press on that arrow meant. A
+   * `false` answer takes the cell away from the tools entirely, exactly as a
+   * region handle does.
+   */
+  private resolveTransformHover(): boolean {
+    const previous = this.hoveredHandle;
+    // A handle already being dragged owns the highlight; re-testing under a
+    // pointer that is holding one could only take it away from itself.
+    if (this.gesture?.kind === "transform") return false;
+    this.hoveredHandle = null;
+    const handles = this.gizmos.transformHandles;
+    if (handles.length > 0) {
+      const grabbed = this.raycaster.intersectObjects(handles, false)[0];
+      this.hoveredHandle = this.gizmos.transformHandleOf(grabbed?.object);
+    }
+    if (!handlesEqual(previous, this.hoveredHandle)) {
+      this.gizmos.setTransformHighlight(this.hoveredHandle, null);
+      this.setCursor(this.hoveredHandle ? "grab" : "cell");
+    }
+    return this.hoveredHandle === null;
+  }
+
+  /**
+   * Stand the transformer at a point, or take it away.
+   *
+   * The app works the point out from the selection, in the file's centimetres,
+   * and hands it over in the scene's metres -- the renderer has no idea what a
+   * selection is, only where to draw the thing that acts on one.
+   */
+  setTransformGizmo(origin: readonly [number, number, number] | null, mode: TransformMode): void {
+    // A gesture in flight owns the gizmo's position: it is being previewed a
+    // frame at a time, and an echo of the selection it has not yet moved would
+    // snap it back to where it started on every frame.
+    if (this.gesture?.kind === "transform") return;
+    this.transformOrigin = origin ? [...origin] : null;
+    this.transformMode = mode;
+    this.gizmos.setTransform(this.transformOrigin, mode);
+    if (!origin) {
+      this.hoveredHandle = null;
+      this.gizmos.setTransformHighlight(null, null);
+    }
+  }
+
+  /** The steps a dragged handle rounds to, and whether it rounds at all. */
+  setTransformSnap(snap: GizmoSnap, snapping: boolean): void {
+    this.transformSnap = { ...snap };
+    this.transformSnapping = snapping;
+  }
+
+  /**
+   * One frame of a transformer handle being dragged.
+   *
+   * The preview costs three numbers rather than a rebuild: the outline is
+   * already the right shape, so turning and stretching it is a transform on one
+   * line object, and the blocks themselves are not touched until the button
+   * comes up. That is what keeps a drag across fifty frames one entry in the
+   * undo stack.
+   */
+  private advanceTransform(gesture: Extract<Gesture, { kind: "transform" }>): void {
+    // Alt suspends snapping mid-drag, which is what "fine adjustment" means to
+    // a hand that has already grabbed the handle.
+    const snapping = this.transformSnapping && !this.pointerAlt;
+    if (!gesture.drag.track(this.raycaster.ray, this.transformSnap, snapping)) return;
+    this.previewTransform(gesture.drag);
+  }
+
+  private previewTransform(drag: GizmoDrag): void {
+    const origin = this.transformOrigin;
+    if (!origin) return;
+    if (drag.mode === "translate") {
+      const delta = drag.translation;
+      this.gizmos.setSelectionOffset(delta.x, delta.y, delta.z);
+      // The handles travel with what they are moving, so the arrow stays under
+      // the hand rather than being left behind at the selection's old centre.
+      this.gizmos.setTransform([origin[0] + delta.x, origin[1] + delta.y, origin[2] + delta.z], drag.mode);
+      return;
+    }
+    if (drag.mode === "rotate") {
+      const { axis, angle } = drag.rotation;
+      this.scratchQuaternion.setFromAxisAngle(axis, angle);
+      this.gizmos.setSelectionPreview(origin, this.scratchQuaternion, [1, 1, 1]);
+      return;
+    }
+    const factor = drag.scale;
+    this.scratchQuaternion.identity();
+    this.gizmos.setSelectionPreview(origin, this.scratchQuaternion, [factor.x, factor.y, factor.z]);
+  }
+
+  /** What a finished handle drag asks the model for, or null when it asks nothing. */
+  private transformChangeOf(drag: GizmoDrag): TransformChange | null {
+    if (!drag.moved) return null;
+    if (drag.mode === "translate") {
+      const delta = drag.translation;
+      return { kind: "translate", delta: [delta.x, delta.y, delta.z] };
+    }
+    if (drag.mode === "rotate") {
+      const { axis, angle } = drag.rotation;
+      return { kind: "rotate", axis: [axis.x, axis.y, axis.z], angle };
+    }
+    const factor = drag.scale;
+    return { kind: "scale", factor: [factor.x, factor.y, factor.z] };
+  }
+
+  /** Draw whichever box is the live one: a drag's, or the standing one. */
+  private refreshRegionBox(): void {
+    const gesture = this.gesture;
+    if (gesture?.kind === "region") {
+      // Still being dragged out. No handles: there is nothing to grab them with
+      // while the button is down, and six targets chasing the pointer is noise.
+      this.gizmos.setRegionBox(this.regionOf(gesture.drag), null, null, false);
+      return;
+    }
+    if (gesture?.kind === "face") {
+      this.gizmos.setRegionBox(gesture.box, gesture.face, gesture.face, true);
+      return;
+    }
+    this.gizmos.setRegionBox(this.regionBox, this.regionFace, this.hoveredFace, true);
+  }
+
+  /** Take a box straight from the wheel or a keyboard step, and report it. */
+  private applyRegionFace(next: { box: CellBox; face: RegionFace }): void {
+    this.regionBox = next.box;
+    this.regionFace = next.face;
+    this.refreshRegionBox();
+    this.callbacks.onEditCommit?.({ kind: "face", box: next.box, face: next.face }, NO_MODIFIERS);
+  }
+
+  /**
+   * Stand a freshly dragged box up, and arm a face on it.
+   *
+   * The one worth offering is the face the drag could not reach: a rectangle
+   * says everything about two axes and nothing about the layer's own, so that
+   * is the one the wheel and Page Up should find under their hands. Which end
+   * of it is the near one -- see `defaultFace`.
+   */
+  private adoptRegion(box: CellBox, axis: 0 | 1 | 2 | null): void {
+    this.regionBox = box;
+    this.regionFace = defaultFace(box, axis ?? 2, this.camera.position);
+    this.refreshRegionBox();
+  }
+
+  /** Take hold of one face, reading where along its axis the pointer is. */
+  private beginFace(
+    box: CellBox,
+    face: RegionFace,
+    pointerX: number,
+    pointerY: number,
+    modifiers: EditModifiers,
+  ): Gesture {
+    const anchor = faceAnchor(box, face);
+    const parameter = axisParameterOf(this.raycaster.ray, anchor, face.axis);
+    // No honest reading means the axis is pointing at the eye, which is not a
+    // corner case -- a picture is looked at square on, and the axis its box is
+    // thickened along is the one running towards the viewer. The pointer's own
+    // movement stands in, at the scale that axis would have been drawn at.
+    const geared = parameter === null ? this.axisGearing(face.axis, anchor) : null;
+    return {
+      kind: "face",
+      drag: new FaceDrag(box, face, parameter ?? 0),
+      box,
+      face,
+      gear: geared === null ? null : { fromX: pointerX, fromY: pointerY, base: 0, x: geared.x, y: geared.y },
+      modifiers,
+    };
+  }
+
+  private setCursor(name: string): void {
+    if (this.cursorName === name) return;
+    this.cursorName = name;
+    this.renderer.domElement.style.cursor = name;
   }
 
   private releasePointer(): void {
@@ -681,8 +1379,17 @@ export class SceneController {
   }
 
   private clearDragVisuals(): void {
-    this.gizmos.setRegion(null, this.hoverTone);
+    this.setRegionOutline(null);
     this.gizmos.setSelectionOffset(0, 0, 0);
+    // The transformer goes back to where the selection actually is, rather than
+    // wherever a preview had carried it. The app re-places it a moment later
+    // from the model it has just changed; this is what stops it flashing back
+    // to the old centre for the frame in between.
+    this.gizmos.setTransform(this.transformOrigin, this.transformMode);
+    this.gizmos.setTransformHighlight(this.hoveredHandle, null);
+    // Back to the standing box, with its handles: whatever a drag was showing
+    // instead of it has either become it or been abandoned.
+    this.refreshRegionBox();
     this.callbacks.onEditDrag?.(null);
     // The single-cell outline was suppressed while a box was on screen, so it
     // has to be asked for again now that the box is gone.
@@ -718,6 +1425,10 @@ export class SceneController {
       this.library?.geometryByAssetKey ?? new Map(),
       this.textures?.byPath ?? new Map(),
       this.categories,
+      // The artifact's own parameters, not the map's: an overlay record index
+      // is a position in *this* buffer, and the edited tower's ring has to
+      // follow the value the panel is showing rather than the file's.
+      partScaleResolver(this.catalog?.byId ?? null, (record) => artifact.params[record]),
     );
     return true;
   }
@@ -735,9 +1446,33 @@ export class SceneController {
     if (this.buildInto(this.ghost, artifact)) this.ghost.makePreview(GHOST_OPACITY);
   }
 
+  /**
+   * Draw a line between every connected actor and what it is connected to.
+   *
+   * Given in editor ids and resolved here, because only the controller knows
+   * which batch is currently drawing an actor and therefore where it is: an
+   * edited one lives in the overlay and an untouched one in the compiled batch.
+   * An id whose box cannot be found is skipped rather than drawn at the origin.
+   */
+  setEditLinks(links: readonly { kind: "pair" | "group"; main: number; children: number[] }[]): void {
+    const points: Record<"pair" | "group", number[]> = { pair: [], group: [] };
+    const from = new Box3();
+    const to = new Box3();
+    for (const link of links) {
+      if (!this.boundsOf(link.main, from)) continue;
+      from.getCenter(this.linkScratch);
+      const [ax, ay, az] = [this.linkScratch.x, this.linkScratch.y, this.linkScratch.z];
+      for (const child of link.children) {
+        if (!this.boundsOf(child, to)) continue;
+        to.getCenter(this.linkScratch);
+        points[link.kind].push(ax, ay, az, this.linkScratch.x, this.linkScratch.y, this.linkScratch.z);
+      }
+    }
+    this.gizmos.setLinks(points.pair, points.group);
+  }
+
   /** Outline these actors, wherever they are currently drawn. */
-  setEditSelection(ids: readonly number[]): void {
-    this.selectedIds = new Set(ids);
+  setEditSelection(ids: readonly number[]): void {    this.selectedIds = new Set(ids);
     // Whatever a drag had shifted the outline by is spent: the actors it
     // described have either moved or they have not, and either way this is
     // where they are now.
@@ -778,6 +1513,9 @@ export class SceneController {
    *
    * A ray that hits nothing still has to produce a cell, or building in open
    * air would be impossible; it falls through to the build plane.
+   *
+   * The region box is tested first and answers `null` for a handle: a handle is
+   * not a cell, and while the pointer is on one the tools have nothing to say.
    */
   private resolveHover(): EditHit | null {
     if (!this.pendingPointer) return null;
@@ -792,7 +1530,16 @@ export class SceneController {
     // pointer is, whatever this then decides about the hit.
     this.raycaster.setFromCamera(this.pointer, this.camera);
     if (!this.mapGrid) return null;
-    const targets = [...this.actors.meshes, ...this.overlay.meshes];
+    // A face being dragged owns the box and the highlight both; re-testing the
+    // handles under a pointer that is already holding one could only take it
+    // away from itself.
+    if (this.gesture?.kind === "face") return null;
+    if (!this.resolveTransformHover()) return null;
+    if (!this.resolveRegionHover()) return null;
+    // Not `meshes`: 防御塔's range ball is a readout about the actor at its
+    // centre, and one big enough to matter covers every cell a builder would
+    // want to click. A click has to reach the ground through it.
+    const targets = [...this.actors.pickableMeshes, ...this.overlay.pickableMeshes];
     const hit = this.raycaster.intersectObjects(targets, false)[0];
     const mesh = hit?.object as BatchedMesh | undefined;
     const instanceId = (hit as { batchId?: number } | undefined)?.batchId;
@@ -827,11 +1574,30 @@ export class SceneController {
    * frame anyway. Whatever gesture is under way is then advanced with the same
    * answer -- unconditionally, not only when the hovered cell changed, because
    * a stroke samples a plane that moves with the pointer inside a single cell.
+   *
+   * Once per frame is still once too often for a ray that has not moved. A ray
+   * is the pointer and the camera and nothing else, so when neither has changed
+   * the raycast can only arrive at the answer it arrived at last frame -- and
+   * arriving at it costs a walk over every instance in the map, which on a
+   * large one is about as much as drawing it. Resting the pointer on a block to
+   * look at it is the ordinary way to use the editor rather than a corner of
+   * it, so this is worth the two comparisons.
    */
   private updateHover(): void {
     if (!this.editing) return;
     if (this.controls.isDragging) return;
     const pointer = this.pendingPointer;
+    if (pointer
+      && pointer.x === this.hoverPointerX
+      && pointer.y === this.hoverPointerY
+      && this.hoverView.equals(this.camera.matrixWorld)
+      && this.hoverProjection.equals(this.camera.projectionMatrix)) return;
+    if (pointer) {
+      this.hoverPointerX = pointer.x;
+      this.hoverPointerY = pointer.y;
+      this.hoverView.copy(this.camera.matrixWorld);
+      this.hoverProjection.copy(this.camera.projectionMatrix);
+    }
     const hit = pointer ? this.resolveHover() : null;
     const moved = hit === null || this.lastHover === null
       ? hit !== this.lastHover
@@ -852,27 +1618,73 @@ export class SceneController {
       this.advanceStroke(gesture.stroke, gesture.modifiers, hit, pointerX, pointerY);
       return;
     }
-    // A pointer over nothing at all -- the sky, or past the edge of the world --
-    // still has to answer with a cell, or the box stops following the moment
-    // you look up to see how tall to make it. The anchor's own layer is that
-    // answer, and it is the same plane a stroke would have locked to.
-    const raw = hit ? this.targetCell(hit) : gesture.layer.cellFor(this.raycaster.ray);
-    if (!raw || cellsEqual(raw, gesture.raw)) return;
-    gesture.raw = raw;
+    if (gesture.kind === "face") {
+      this.advanceFace(gesture, pointerX, pointerY);
+      return;
+    }
+    if (gesture.kind === "transform") {
+      this.advanceTransform(gesture);
+      return;
+    }
+    // While the middle button has handed the pointer to the lift, the rectangle
+    // is finished: what moves is how far off its layer the far corner stands.
+    if (gesture.lift) {
+      const gear = gesture.lift;
+      const cells = gear.base + gear.x * (pointerX - gear.fromX) + gear.y * (pointerY - gear.fromY);
+      if (!gesture.drag.setLift(cells, this.liftLimit(gesture.drag.axis))) return;
+      this.refreshGesture(gesture);
+      return;
+    }
+    // Both corners are read on the drag's own layer, never off the scene: what
+    // the pointer happens to be over -- the ground past the edge of a picture,
+    // or whatever shows through a gap in one -- would otherwise take the far
+    // corner off the layer, and a box that cannot be dragged past the edge of a
+    // thing is a box that cannot be drawn around it. The exception is a drag
+    // that began over nothing and is still carrying a guess; see `PlaneDrag`,
+    // which is also where the two limits on that exception live. Ctrl holds a
+    // drag to the layer it already has, for the case where the automatic answer
+    // is not the wanted one.
+    const adopted = hit?.onSurface && !this.pointerLocked
+      ? gesture.drag.adopt(this.targetCell(hit), this.hitNormal, { x: pointerX, y: pointerY })
+      : false;
+    if (adopted && gesture.kind === "region") gesture.replanted = true;
+    const tracked = gesture.drag.track(this.raycaster.ray);
+    if (!adopted && !tracked) return;
     this.refreshGesture(gesture);
   }
 
-  /** Where the far corner of a drag currently is, lift included. */
-  private liveCell(gesture: { raw: Cell; lift: number }): Cell {
-    return [gesture.raw[0], gesture.raw[1], gesture.raw[2] + gesture.lift];
+  /**
+   * One frame of a face being pushed by its handle.
+   *
+   * The axis line is fixed at the press -- it runs through the anchor the face
+   * had then -- so the reading cannot chase itself as the box changes shape
+   * underneath it, which is the same discipline `Stroke` keeps against the
+   * blocks it is laying down.
+   */
+  private advanceFace(gesture: Extract<Gesture, { kind: "face" }>, pointerX: number, pointerY: number): void {
+    const gear = gesture.gear;
+    const parameter = gear
+      ? gear.base + gear.x * (pointerX - gear.fromX) + gear.y * (pointerY - gear.fromY)
+      : axisParameterOf(this.raycaster.ray, gesture.drag.anchor, gesture.drag.face.axis);
+    if (parameter === null) return;
+    const next = gesture.drag.at(parameter, this.mapGrid);
+    if (boxesEqual(next.box, gesture.box) && facesEqual(next.face, gesture.face)) return;
+    gesture.box = next.box;
+    gesture.face = next.face;
+    this.refreshRegionBox();
+    this.callbacks.onEditDrag?.({ kind: "face", box: next.box, face: next.face });
   }
 
   /** Redraw and republish whatever the drag now describes. */
   private refreshGesture(gesture: Gesture): void {
-    if (gesture.kind === "stroke") return;
-    const live = this.liveCell(gesture);
+    // A transformer drag has no layer, no cells and no anchor: it previews
+    // itself as it tracks, so there is nothing left for this to do.
+    if (gesture.kind === "stroke" || gesture.kind === "face" || gesture.kind === "transform") return;
+    const anchor = gesture.drag.anchor;
+    const live = gesture.drag.corner;
     if (gesture.kind === "move") {
-      const delta: Cell = [live[0] - gesture.anchor[0], live[1] - gesture.anchor[1], live[2] - gesture.anchor[2]];
+      if (!anchor || !live) return;
+      const delta: Cell = [live[0] - anchor[0], live[1] - anchor[1], live[2] - anchor[2]];
       if (cellsEqual(delta, gesture.delta)) return;
       gesture.delta = delta;
       // Cell indices grow as the scene coordinate shrinks on two of the three
@@ -881,40 +1693,132 @@ export class SceneController {
       this.callbacks.onEditDrag?.({ kind: "move", delta: [...delta] });
       return;
     }
-    gesture.moved = gesture.moved || !cellsEqual(live, gesture.anchor);
-    this.showRegion(gesture);
+    gesture.moved = gesture.moved || (anchor !== null && live !== null && !cellsEqual(live, anchor));
+    this.showRegion();
   }
 
   /**
-   * Raise or lower the far corner of a drag, a layer at a time.
+   * Push the far corner of a drag off its layer, one layer at a time.
    *
    * The pointer can only ever name a cell that something is at -- a surface, or
    * the one build plane -- so without this a box is only ever as tall as
    * whatever has already been built next to it, and a selection can only be
-   * dragged along the ground. Whole layers rather than a free height, because a
-   * build is counted in layers and a box wants to end on one.
+   * dragged along the ground. Along the layer's own axis rather than always
+   * upwards: the pointer already reaches everything *in* the layer, so the axis
+   * it pins is the only one left, and on a wall that is thickness rather than
+   * height. Whole layers rather than a free distance, because a build is
+   * counted in layers and a box wants to end on one.
+   *
+   * A face being dragged has no lift of its own -- the pointer is already on
+   * the third axis -- but it still swallows the keys, so that the app does not
+   * take them as a nudge of the selection instead.
    */
   private liftGesture(delta: number): void {
     const gesture = this.gesture;
-    if (!gesture || gesture.kind === "stroke") return;
-    const limit = this.mapGrid?.z ?? 0;
-    const next = Math.max(-limit, Math.min(limit, gesture.lift + delta));
-    if (next === gesture.lift) return;
-    gesture.lift = next;
+    if (!gesture || gesture.kind === "stroke" || gesture.kind === "face" || gesture.kind === "transform") return;
+    if (!gesture.drag.raise(delta, this.liftLimit(gesture.drag.axis))) return;
     this.refreshGesture(gesture);
   }
 
-  private beginRegion(anchor: Cell, modifiers: EditModifiers, commitUnmoved: boolean): Extract<Gesture, { kind: "region" }> {
+  /** How far off its layer a drag may be pushed: the map's depth on that axis. */
+  private liftLimit(axis: 0 | 1 | 2 | null): number {
+    if (axis === null || !this.mapGrid) return 0;
+    return axis === 0 ? this.mapGrid.x : axis === 1 ? this.mapGrid.y : this.mapGrid.z;
+  }
+
+  /**
+   * Hand the pointer to the third axis of a move, or give it back.
+   *
+   * A selection is dragged along the layer it was picked up on, so by the time
+   * the pointer has slid it about it has said everything it can about two of
+   * the three axes. The middle button is what lets the same hand say the third
+   * without letting go of the first two. A *box* no longer needs this: it
+   * stands there afterwards with a handle on each face.
+   */
+  private toggleLift(pointerX: number, pointerY: number): void {
+    const gesture = this.gesture;
+    if (gesture?.kind !== "move") return;
+    if (gesture.lift) {
+      gesture.lift = null;
+      return;
+    }
+    const gear = this.liftGearing(gesture.drag);
+    if (!gear) return;
+    gesture.lift = { fromX: pointerX, fromY: pointerY, base: gesture.drag.lift, x: gear.x, y: gear.y };
+  }
+
+  /**
+   * How much of a lift one pixel of pointer movement is worth.
+   *
+   * The honest answer is the layer's own axis as it appears on screen: drag the
+   * way that axis points and the corner follows the hand, a cell for a cell,
+   * whichever way round the camera happens to be. It runs out when the axis
+   * points at the eye, which is not a corner case -- a picture is looked at
+   * square on, and its layer's axis is the one running towards the viewer --
+   * and there it falls back to the one convention nobody has to be taught: up
+   * is further away, at the scale a cell is being drawn at.
+   */
+  private liftGearing(drag: PlaneDrag): { x: number; y: number } | null {
+    const axis = drag.axis;
+    const corner = drag.corner;
+    if (axis === null || !corner) return null;
+    return this.axisGearing(axis, cellCentre(corner));
+  }
+
+  /** The same gearing for any cell axis, about any point in the scene. */
+  private axisGearing(axis: 0 | 1 | 2, at: readonly [number, number, number]): { x: number; y: number } | null {
+    if (this.viewportHeight === 0) return null;
+    const step = CELL_DIRECTION[axis];
+    this.liftFrom.set(at[0], at[1], at[2]);
+    this.liftTo.set(at[0] + step[0], at[1] + step[1], at[2] + step[2]);
+    const distance = this.camera.position.distanceTo(this.liftFrom);
+    const forward = this.camera.getWorldDirection(this.liftForward);
+    const facing = forward.x * step[0] + forward.y * step[1] + forward.z * step[2];
+    if (Math.abs(facing) < AXIS_ON_SCREEN) {
+      this.liftFrom.project(this.camera);
+      this.liftTo.project(this.camera);
+      const x = (this.liftTo.x - this.liftFrom.x) * this.viewportWidth / 2;
+      const y = -(this.liftTo.y - this.liftFrom.y) * this.viewportHeight / 2;
+      const pixels = Math.hypot(x, y);
+      // Cells per pixel *along that direction*: a pointer moved by the length
+      // of one projected cell is worth exactly one cell.
+      if (pixels >= MIN_LIFT_PIXELS) return { x: x / (pixels * pixels), y: y / (pixels * pixels) };
+    }
+    // The same scale the projection would have given, worked out from the
+    // frustum rather than from a direction that has collapsed to a point.
+    const perCell = this.viewportHeight / (2 * Math.max(distance, 1) * Math.tan(this.camera.fov * Math.PI / 360));
+    return { x: 0, y: -Math.sign(facing || 1) / Math.max(perCell, MIN_LIFT_PIXELS) };
+  }
+
+  private beginRegion(hit: EditHit | null, modifiers: EditModifiers, commitUnmoved: boolean): Extract<Gesture, { kind: "region" }> {
     return {
       kind: "region",
-      anchor,
-      raw: anchor,
-      lift: 0,
-      layer: new LayerPlane(anchor, this.hitNormal),
+      drag: this.beginDrag(hit),
+      lift: null,
+      hit,
+      replanted: false,
       modifiers,
       moved: false,
       commitUnmoved,
     };
+  }
+
+  /**
+   * The two rays and the one layer a box or a move is dragged out on.
+   *
+   * The press ray is kept rather than only the cell it resolved to, because a
+   * drag that started over nothing has to be able to say where its first corner
+   * was once a layer turns up -- see `PlaneDrag.adopt`. The press *point* and
+   * the map go with it, which is what lets that method refuse a re-planing the
+   * hand has already moved past, or one whose anchor lands off the world.
+   */
+  private beginDrag(hit: EditHit | null): PlaneDrag {
+    return new PlaneDrag(
+      this.raycaster.ray.clone(),
+      hit ? { cell: this.targetCell(hit), normal: this.hitNormal, settled: hit.onSurface } : null,
+      this.pendingPointer ? { ...this.pendingPointer } : null,
+      this.mapGrid,
+    );
   }
 
   /**
@@ -945,10 +1849,17 @@ export class SceneController {
     this.callbacks.onEditPick?.(hit, modifiers);
   }
 
-  private showRegion(gesture: { anchor: Cell; raw: Cell; lift: number }): void {
-    const box = this.regionOf(gesture);
-    this.setRegionOutline(box);
-    this.callbacks.onEditDrag?.(box ? { kind: "region", box } : null);
+  private showRegion(): void {
+    const gesture = this.gesture;
+    if (gesture?.kind !== "region") return;
+    this.refreshRegionBox();
+    // Reported even with no box in it: a drag that has not found its layer yet
+    // is still a drag, and Page Up and Page Down belong to it either way.
+    this.callbacks.onEditDrag?.({
+      kind: "region",
+      box: this.regionOf(gesture.drag),
+      replanted: gesture.replanted,
+    });
   }
 
   /**
@@ -959,8 +1870,9 @@ export class SceneController {
    * same box. A drag that runs off the edge of the map should stop drawing
    * where the map stops, not promise cells that will be quietly dropped.
    */
-  private regionOf(gesture: { anchor: Cell; raw: Cell; lift: number }): CellBox | null {
-    const box = cellBox(gesture.anchor, this.liveCell(gesture));
+  private regionOf(drag: PlaneDrag): CellBox | null {
+    const box = drag.box;
+    if (!box) return null;
     return this.mapGrid ? clipBox(box, this.mapGrid) : box;
   }
 
@@ -976,9 +1888,12 @@ export class SceneController {
     const illegal = this.hoverTone === "add" && this.mapGrid !== null && !withinGrid(hit.cell, this.mapGrid);
     const tone = illegal ? "remove" : this.hoverTone;
     this.ghost.setVisible(this.hoverTone === "add" && !illegal);
-    // While a box is on screen it already says what is about to happen, and a
-    // second outline nested inside it only competes with it.
-    if (this.gesture?.kind === "region" && (this.gesture.moved || this.gesture.commitUnmoved)) {
+    // While a box is being dragged out it already says what is about to happen,
+    // and a second outline nested inside it only competes with it. A drag still
+    // looking for its layer has no box, and the hover is all there is to see.
+    // The *standing* box is not the same case: it is not what the next click
+    // does, so the cell outline still has something to say over it.
+    if (this.regionOutline || this.gesture?.kind === "region") {
       this.gizmos.setHover(null, tone);
       return;
     }
@@ -1001,6 +1916,14 @@ export class SceneController {
   get hoveredCell(): Cell | null { return this.lastHover?.cell ?? null; }
 
   setGridVisible(value: boolean): void { this.grid.setVisible(value); }
+  /**
+   * Which footprint the build grid marks out.
+   *
+   * Separate from `setEditing`, which also carries a grid: the helper marks the
+   * buildable area whether or not anything is being edited, and it is the
+   * clearest thing on screen saying how big the map actually is.
+   */
+  setMapGrid(grid: MapGrid): void { this.grid.setGrid(grid); }
   setNavmeshVisible(value: boolean): void { this.navmesh.setVisible(value); }
   setActorsVisible(value: boolean): void {
     this.actors.setVisible(value);
@@ -1018,15 +1941,21 @@ export class SceneController {
    * it has to be idempotent and cheap: the pixel ratio is the one field whose
    * setter reallocates the drawing buffer, so it is compared before assignment.
    *
-   * `gpuAcceleration` is the exception to cheap -- it is fixed at context
-   * creation, so a change to it costs a renderer. It is also the one preference
-   * the machine can veto: with no hardware adapter behind the browser the flag
-   * is honoured as "off", and everything it gates goes with it.
+   * Two of them are the exception to cheap, and for the same reason:
+   * `gpuAcceleration` and whether antialiasing is on at all are both fixed at
+   * context creation, so changing either costs a renderer. Acceleration is also
+   * the one preference the machine can veto -- with no hardware adapter behind
+   * the browser the flag is honoured as "off", and everything it gates goes with
+   * it, the quality settings below included.
    */
   applySettings(settings: ViewerSettings): void {
     const accelerated = settings.gpuAcceleration && gpuAccelerationAvailable();
-    const rebuilt = accelerated !== this.accelerated;
-    if (rebuilt) this.rebuildRenderer(accelerated);
+    // The effective value rather than the preference: with acceleration off
+    // there is no multisampling either way, and comparing the preference would
+    // rebuild the context every time the dropdown moved under a veto.
+    const antialiased = accelerated && settings.antialiasing > 0;
+    const rebuilt = accelerated !== this.accelerated || antialiased !== this.antialiased;
+    if (rebuilt) this.rebuildRenderer(accelerated, antialiased);
     this.frameOnLoad = settings.frameOnLoad;
     this.controls.setSpeed(settings.moveSpeed);
     this.controls.setBoostMultiplier(settings.boostMultiplier);
@@ -1038,7 +1967,38 @@ export class SceneController {
       this.camera.updateProjectionMatrix();
     }
     this.renderer.setClearColor(settings.backgroundColor, 1);
-    this.post.setEnabled(settings.bloom && accelerated);
+    // Before the chain is switched on, so that turning bloom on builds it at the
+    // wanted quality rather than at the last one and then again.
+    this.post.setQuality({
+      samples: accelerated ? settings.antialiasing : 0,
+      bloomScale: settings.bloomScale,
+    });
+    this.bloom = settings.bloom;
+    this.post.setBloomEnabled(settings.bloom);
+    this.post.setColorGrading(settings.colorGrading);
+    // The chain itself is wanted whenever there is a GPU to run it on: with the
+    // game's pipeline up it carries the vignette and the film curve as well as
+    // the glow, and neither of those is a preference in the game either.
+    this.post.setEnabled(accelerated);
+    this.softParticles = settings.softParticles;
+    const relight = settings.gameRendering !== this.gameRendering
+      || settings.shadowResolution !== this.shadowResolution
+      || settings.ambientOcclusion !== this.ambientOcclusion;
+    this.gameRendering = settings.gameRendering;
+    this.shadowResolution = settings.shadowResolution;
+    this.ambientOcclusion = settings.ambientOcclusion;
+    // Nothing to relight and nothing to rebuild: the fade is three shared
+    // uniforms every lit material already carries, so this reaches the whole
+    // map on the next frame.
+    setReflectionsEnabled(settings.screenSpaceReflections && settings.gameRendering);
+    if (this.anisotropy !== settings.anisotropy) {
+      this.anisotropy = settings.anisotropy;
+      // Sampler state travels with an upload, so this is the one quality setting
+      // whose change costs the texture library a re-upload; `applyAnisotropy`
+      // skips the textures already at the wanted value.
+      if (this.textures) this.applyAnisotropy(this.textures);
+      if (this.environmentLibrary) this.sharpen(this.environmentLibrary.byPath);
+    }
     const pixelRatio = accelerated
       ? Math.min(window.devicePixelRatio || 1, settings.pixelRatioCap)
       : COMPATIBILITY_PIXEL_RATIO;
@@ -1046,9 +2006,12 @@ export class SceneController {
       this.renderer.setPixelRatio(pixelRatio);
       this.post.setSize(Math.max(1, this.viewportWidth), Math.max(1, this.viewportHeight));
     }
-    // Acceleration gates the prepass, and the pixel ratio decides how large it
-    // is, so it is re-evaluated after both have settled.
-    this.updateDepthPass();
+    // Acceleration and the soft-particle preference gate the prepass, and the
+    // pixel ratio decides how large it is, so it is re-evaluated after all three
+    // have settled. Anything that changes what the game's pipeline is doing goes
+    // through the one place that owns it, which re-evaluates the prepass itself.
+    if (relight || rebuilt) this.applySkyLighting();
+    else this.updateDepthPass();
     // The new renderer knows nothing about the viewport, and its loop was
     // stopped for the swap; `resize` sizes it and draws the first frame.
     if (rebuilt) {
@@ -1069,14 +2032,44 @@ export class SceneController {
   }
 
   frame(): void {
-    // Frame what is actually drawn. The manifest's scene bounds describe the
-    // placeholder box geometry, which is no longer what the batch contains.
+    const bounds = this.drawnBounds();
+    if (bounds) frameBounds(this.camera, bounds);
+  }
+
+  /**
+   * What is actually on screen.
+   *
+   * The manifest's scene bounds describe the placeholder box geometry, which is
+   * no longer what the batch contains; they are the fallback for a map whose
+   * actors have not been built into anything yet.
+   */
+  private drawnBounds(): Bounds | null {
     const drawn = this.actors.worldBounds();
-    if (drawn && !drawn.isEmpty()) {
-      frameBounds(this.camera, { min: drawn.min.toArray(), max: drawn.max.toArray() });
-      return;
-    }
-    if (this.sceneBounds) frameBounds(this.camera, this.sceneBounds);
+    if (drawn && !drawn.isEmpty()) return { min: drawn.min.toArray(), max: drawn.max.toArray() };
+    return this.sceneBounds;
+  }
+
+  /** Where the camera stands now, in the form `restoreCamera` takes it back. */
+  cameraPose(): CameraPose {
+    const ahead = this.camera.getWorldDirection(new Vector3());
+    // A point on the view ray rather than the direction itself: `placeAt` looks
+    // at a place. Any distance reproduces the same heading; ten units is far
+    // enough that the two points do not round together.
+    const target = ahead.multiplyScalar(10).add(this.camera.position);
+    return { position: this.camera.position.toArray(), target: target.toArray() };
+  }
+
+  /**
+   * Put the camera back on a view it held before.
+   *
+   * The clip planes are refitted rather than restored, because they are a fact
+   * about the map now being drawn: the same pose over a map of a different size
+   * needs different planes.
+   */
+  restoreCamera(pose: CameraPose): void {
+    this.placeCamera(pose.position, pose.target);
+    const bounds = this.drawnBounds();
+    if (bounds) fitClipPlanes(this.camera, bounds);
   }
 
   focusSelection(): void {
@@ -1107,7 +2100,7 @@ export class SceneController {
     const rect = this.renderer.domElement.getBoundingClientRect();
     this.pointer.set(((event.clientX - rect.left) / rect.width) * 2 - 1, -((event.clientY - rect.top) / rect.height) * 2 + 1);
     this.raycaster.setFromCamera(this.pointer, this.camera);
-    const hit = this.raycaster.intersectObjects(this.actors.meshes, false)[0];
+    const hit = this.raycaster.intersectObjects(this.actors.pickableMeshes, false)[0];
     const picked = hit?.object as BatchedMesh | undefined;
     const instanceId = (hit as { batchId?: number } | undefined)?.batchId;
     const recordIndex = picked && instanceId !== undefined ? this.actors.recordIndexAt(picked, instanceId) : undefined;
@@ -1169,6 +2162,7 @@ export class SceneController {
     this.post.setSize(width, height);
     this.updateDepthPass();
     if (!this.disposed && !this.contextLost) {
+      this.drawSunShadows();
       this.drawSceneDepth();
       this.post.render();
     }
@@ -1179,14 +2173,33 @@ export class SceneController {
     this.animationFrame = requestAnimationFrame(this.animate);
     const delta = Math.min(this.clock.getDelta(), 0.05);
     this.controls.update(delta);
+    // The renderer would settle these on its way into the frame, but the culler
+    // has to see where the camera is *now*: culling against the matrices the
+    // last frame left behind drops a chunk at the edge of the screen for as
+    // long as the camera keeps turning towards it.
+    this.camera.updateMatrixWorld();
+    this.camera.matrixWorldInverse.copy(this.camera.matrixWorld).invert();
+    // Before the hover as well as before the draw: what a ray can hit is what
+    // is being drawn, and an instance the culler has just put away is one the
+    // raycast no longer has to consider.
+    this.actors.updateCulling(this.camera);
+    this.overlay.updateCulling(this.camera);
+    // The sky is a backdrop, so it travels with the eye rather than standing
+    // somewhere the camera could leave behind.
+    this.preview.follow(this.camera);
     // Before the draw, so a hovered outline lands in the same frame as the
     // pointer move that produced it.
     this.updateHover();
+    // After it, so the handles are scaled about wherever the box has just been
+    // pushed to rather than about where it was last frame.
+    this.gizmos.faceCamera(this.camera, this.viewportHeight);
     // The scrolling surfaces read one shared clock, so it is advanced with the
     // camera rather than per material.
     advanceActorTime(delta);
     // Before the scene pass, and necessarily: the fade reads the depth of the
-    // geometry the scene pass is about to draw over.
+    // geometry the scene pass is about to draw over, and both the shadow and
+    // the occlusion are already applied by the time it draws.
+    this.drawSunShadows();
     this.drawSceneDepth();
     this.post.render();
     this.frames += 1;
@@ -1201,7 +2214,7 @@ export class SceneController {
         fps: this.lastMetricsAt === 0 ? 0 : Math.round(this.frames * 1000 / elapsed),
         drawCalls: drawn.calls,
         triangles: drawn.triangles,
-        visibleChunks: this.actors.visibleChunks(this.camera),
+        visibleChunks: this.actors.visibleChunkCount,
         totalChunks: this.actors.totalChunks,
         camera: [position.x, position.y, position.z],
       });
@@ -1216,11 +2229,60 @@ export class SceneController {
    * Without one, `MeshStandardMaterial` has nothing to reflect: metalness reads
    * entirely from the environment, so metal comes out black and the glass, whose
    * base colour is nearly black by design, disappears altogether.
+   *
+   * With a sky preview up the room is tinted the sky's own colour, the same one
+   * the ambient light takes, so that a reflection and a diffuse response cannot
+   * end up under different skies.
+   *
+   * With the game's pipeline on it is not a room at all but the level's own HDR
+   * probe, which is both the reflection and the ambient -- the hemisphere light
+   * is turned off for it. The synthetic room is still the answer when the probe
+   * cannot be uploaded, which on a browser without BPTC it cannot: BC6H is the
+   * one format in the libraries that has no fallback, because a half-float sky
+   * has nothing to be re-encoded into.
    */
+  /**
+   * The cosine-weighted mean radiance of the sky light's own cube, measured.
+   *
+   * Null until a preset with a cube is up, and null again on a context that
+   * will not read a half-float target back -- the rig keeps its own fallback
+   * for both. Held rather than measured per relight: it costs one small draw
+   * and one `readPixels`, which is a synchronous stall, and it only changes
+   * when the cube does.
+   */
+  private probeRadiance: ProbeRadiance | null = null;
+
   private applyEnvironment(): void {
     this.environment?.dispose();
-    this.environment = createEnvironment(this.renderer);
+    const sky = this.preview.skyVisible ? this.preview.sky : null;
+    const probe = this.gamePost && sky ? this.skyProbe(sky) : null;
+    // Before the map is generated from it, and off the raw cube: what the
+    // ambient wants is the probe's own brightness, with the level's own
+    // `LightColor` and its two intensities applied on top by the rig rather
+    // than counted twice here.
+    this.probeRadiance = probe?.cube ? measureProbeRadiance(this.renderer, probe.cube) : null;
+    this.environment = probe
+      ? createProbeEnvironment(this.renderer, probe)
+      : createEnvironment(this.renderer, skyAmbientTint(sky));
     this.scene.environment = this.environment;
+  }
+
+  /** Everything the level says about the probe, once its cube has been found. */
+  private skyProbe(sky: EnvironmentSkyPreset): RadianceProbe | null {
+    const light = sky.skyLight;
+    const cube = light?.cubemap ? this.environmentLibrary?.cubesByPath.get(light.cubemap) ?? null : null;
+    if (!light || !cube) return null;
+    return {
+      cube,
+      tint: skyAmbientColor(sky),
+      intensity: light.intensity,
+      angle: light.cubemapAngle,
+      lowerHemisphere: light.replaceLowerHemisphere && light.lowerHemisphere
+        ? new Color(light.lowerHemisphere[0], light.lowerHemisphere[1], light.lowerHemisphere[2])
+        : light.replaceLowerHemisphere
+          ? new Color(0, 0, 0)
+          : null,
+    };
   }
 
   dispose(): void {
@@ -1233,6 +2295,8 @@ export class SceneController {
     this.controls.dispose();
     this.post.dispose();
     this.depth.dispose();
+    this.shadows.dispose();
+    this.occlusion.dispose();
     clearSceneDepth();
     this.environment?.dispose();
     this.environment = null;
@@ -1244,6 +2308,7 @@ export class SceneController {
     this.navmesh.dispose();
     this.grid.dispose();
     this.axes.dispose();
+    this.preview.dispose();
     this.selection.geometry.dispose();
     (this.selection.material as LineBasicMaterial).dispose();
     this.renderer.dispose();

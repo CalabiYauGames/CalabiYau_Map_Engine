@@ -124,6 +124,24 @@ export interface Bounds {
   max: [number, number, number];
 }
 
+/** One main actor and the actors attached to it; the child order is meaningful. */
+export interface ActorGroup {
+  main: number;
+  children: number[];
+}
+
+/** One actor's parameters past the dye, by its index in the record array. */
+export interface ActorCustomParams {
+  index: number;
+  values: number[];
+}
+
+/** The two relationship maps a `.data` file carries, by actor ID. */
+export interface MapLinks {
+  pairs: [number, number][];
+  groups: ActorGroup[];
+}
+
 export interface SceneManifest {
   schemaVersion: 1;
   sceneKey: string;
@@ -138,6 +156,25 @@ export interface SceneManifest {
   groundNameIndex: number;
   actorCount: number;
   distinctItemIdCount: number;
+  /**
+   * How placed actors are related to one another, by `actorId`.
+   *
+   * `pairs` is the one-to-one connect map -- 传送门 and 机关门套件, whose second
+   * half has no menu entry of its own -- and `groups` is the one-to-many
+   * main-child map, whose child order is the patrol route for a 小兵出生点.
+   * Carried on the manifest rather than in the `UGCA/2` record because a record
+   * is one actor and a link is two.
+   */
+  links: MapLinks;
+  /**
+   * Each actor's gameplay values, past the dye, for the ones that have any.
+   *
+   * Sparse and keyed by record index. A `UGCA/2` record has room for the dye
+   * and nothing else, so the tail an item's `CustomProperty` adds -- 可摧毁方块's
+   * 血量, 防御塔's seven -- rides here instead of widening a fixed-stride
+   * artifact the Python exporter has goldens for.
+   */
+  customParams: ActorCustomParams[];
   coordinateSystem: {
     world: "right-handed-y-up-meter";
     actors: "actor-to-three-v1";
@@ -185,6 +222,32 @@ export interface ActorRecord {
   hasColor: boolean;
 }
 
+/**
+ * One row of `UGCCustomAttribute`: a gameplay value a player can set.
+ *
+ * The panel shows `stored / conversionRate` and writes back `shown * rate`, so
+ * `default` here is already the *stored* form -- the float a freshly placed
+ * actor's record carries -- while `min`, `max` and `step` are in shown units.
+ * The two are not comparable, which is exactly the trap this table exists to
+ * keep out of the UI: 防御塔's 攻击范围 runs 1..6 and stores 1000..6000.
+ */
+export interface ItemAttribute {
+  id: number;
+  /** The row's own name; the prefix the option labels are keyed by. */
+  name: string;
+  /** The localized label the panel puts beside the control. */
+  description: string;
+  /** 1 is a number with + / - ; 2 and 3 are one button per value. */
+  kind: number;
+  conversionRate: number;
+  default: number;
+  min: number;
+  max: number;
+  step: number;
+  /** For a choice, every value and its label, ascending. Empty for a scalar. */
+  options: { value: number; label: string }[];
+}
+
 /** One row of the cooked UGCItem table, published as `items-v1.json`. */
 export interface ItemCatalogEntry {
   id: number;
@@ -196,13 +259,90 @@ export interface ItemCatalogEntry {
   order: number;
   maxCount: number;
   unlockType: string;
+  /** The cooked texture the game's build menu draws; `icon-v1` is baked from it. */
+  icon: string;
+  /**
+   * `CustomProperty`: the gameplay attributes this item exposes, in the order
+   * their floats follow the dye in an actor's parameter array.
+   */
+  customProperty: number[];
+  /**
+   * Those attributes' stored values before anyone changes them.
+   *
+   * An actor record is three dye floats followed by exactly these, and the game
+   * indexes them without a bounds check -- so this is what a newly placed actor
+   * of this item has to be written with. `colorable` decides whether the *dye*
+   * is the player's or the constant white; it never removes it.
+   */
+  customDefaults: number[];
+  /**
+   * `ConnectItemID`: the ItemID of the partner placed alongside this item, or 0.
+   *
+   * Only 89 -> 92 (机关门套件) and 112 -> 113 (传送门) have one, and neither
+   * partner has a display name -- they are never offered by the build menu, so
+   * placing the parent is the only way either exists. Recorded in the file's
+   * connect map, one-to-one.
+   */
+  connectItemId: number;
+  /**
+   * `ChildItemID`: the ItemID this item accepts as a group child, or 0.
+   *
+   * Unlike a connect partner, a child is an ordinary placeable item -- 得分区,
+   * 移动路径, 复活点 -- so attaching is a separate act and a child with no
+   * parent is still a legal actor. Recorded in the main-child map, one-to-many,
+   * and the child order is the route order for 140 -> 141.
+   */
+  childItemId: number;
+  /**
+   * Part of this item's prefab whose size is one of its own parameters.
+   *
+   * `CyUGCTransformScene` carries `UGCCustomParamScaleName` and `ScaleRatio`
+   * and scales itself and its whole subtree by `stored * ratio`. 防御塔 is the
+   * only item that uses it, and it is what makes the twenty-metre attack-range
+   * ball show the range the tower was actually set to.
+   */
+  paramScale: ItemParamScale | null;
+}
+
+/** See `ItemCatalogEntry.paramScale`. */
+export interface ItemParamScale {
+  attribute: string;
+  /** Its `UGCCustomAttribute` row ID, to find the slot in `customProperty`. */
+  attributeId: number;
+  ratio: number;
+  /** Component templates under the scaling node; an `AssetPart.component`
+   *  matches when it equals one or is one of its emitters (`name/emitter`). */
+  components: string[];
 }
 
 export interface ItemCatalog {
-  schemaVersion: 1;
+  schemaVersion: 5;
   sourceSha256: string;
   itemCount: number;
   items: ItemCatalogEntry[];
+  /** Every attribute row, not only the referenced ones. */
+  attributes: ItemAttribute[];
+}
+
+/** One item icon, decoded and re-encoded as a PNG under `icon-v1/`. */
+export interface IconLibraryEntry {
+  /** The ItemID the icon belongs to; the file is named after it. */
+  id: number;
+  /** Relative to the artifact root, as in every other index. */
+  url: string;
+  width: number;
+  height: number;
+  byteLength: number;
+}
+
+export interface IconLibraryIndex {
+  schemaVersion: 1;
+  /** The longest side any published icon was shrunk to fit within. */
+  sizeCap: number;
+  iconCount: number;
+  byteLength: number;
+  icons: IconLibraryEntry[];
+  unresolved: string[];
 }
 
 /**
@@ -236,6 +376,14 @@ export interface MeshPlacement {
   mesh: string;
   /** Which cooked format `mesh` is: "static" or "skeletal". Baker-only. */
   meshKind: string;
+  /**
+   * Which section of `mesh` this part draws, or -1 for all of it. Baker-only.
+   *
+   * A cooked StaticMesh slices its index buffer into sections with a material
+   * slot each, and the carved models use two or three: 冰雕拱门 is ice
+   * brickwork, a carved surround and snow. Every one is a part of its own.
+   */
+  section: number;
   material: string;
   /** Unreal blend mode of this part's own material, e.g. BLEND_Opaque. */
   blendMode: string;
@@ -283,6 +431,24 @@ export interface MeshPlacement {
    * the floor it stands on. Zero for a surface that does not fade.
    */
   depthFade: number;
+  /**
+   * The hazard volumes' own terms, or null for every other material.
+   *
+   * `M_UGC_Flame` draws all six of the blocks that act on whoever stands in
+   * them -- damage, instant kill, health, armour, ammunition, invisibility --
+   * and each is an additive skirt around a flat translucent cube. Its graph is
+   * stripped by the cook, so what survives is the ramp its colour runs through
+   * and the remap of the mesh's V that gives the flame its height.
+   */
+  flame: PartFlame | null;
+  /**
+   * 禁弦块's own terms, or null for every other material.
+   *
+   * `M_UGC_Water` is the shader the ground presets lay over a whole map as
+   * 水面, wrapped round one cell here. Its one texture is caustics, not a
+   * colour map, so the colour and the light are published apart from it.
+   */
+  water: PartWater | null;
   /** The ParticleSystem this part came from, or "" for a placed mesh. */
   source: string;
   /** The emitter's own loop, or null when it places a still particle. */
@@ -290,6 +456,61 @@ export interface MeshPlacement {
   location: [number, number, number];
   rotation: [number, number, number];
   scale: [number, number, number];
+}
+
+/**
+ * What `M_UGC_Flame` needs beyond an ordinary surface.
+ *
+ * Read from the instance's parameters by `tools/ugc_asset_map.read_flame_volume`,
+ * which is also where the terms it deliberately leaves behind are listed.
+ */
+export interface PartFlame {
+  /**
+   * The three stops of the colour ramp: `Color`, `ColorB`, `ColorC`, dim to
+   * bright. Empty on the flat inner cube, which has no ramp.
+   */
+  ramp: [number, number, number][];
+  /**
+   * `UV_Vscale` and `UV_Voffset`, which remap the mesh's own V into the
+   * vertical falloff. `[0, 0]` on the flat inner cube.
+   */
+  gradient: [number, number];
+  /**
+   * `FireTexUV_Tiling`: the *size* of one tile of the noise in UV units, not
+   * how many tiles there are. See `read_flame_volume` -- the sibling water
+   * master spells the same parameter as a tile, and read as a repeat count the
+   * skirt comes out a fine speckle instead of one soft blob to a block.
+   */
+  tiling: [number, number];
+  /** `FireTexUV_Uspeed`/`_Vspeed`, applied before the tile divides. */
+  pan: [number, number];
+  /**
+   * The exponent the noise is raised to before it drives the ramp, `1 / p`.
+   *
+   * The noise occupies about 0.55 to 1.0, so a ramp driven by the raw sample
+   * never leaves its top third; this opens it back out. One leaves the sample
+   * alone. See `read_flame_volume` for how firm a reading this is.
+   */
+  contrast: number;
+  /** The material's `Alpha`; one when it states none, as the skirt does. */
+  opacity: number;
+}
+
+/**
+ * What `M_UGC_Water` needs beyond an ordinary surface.
+ *
+ * Read by `tools/ugc_asset_map.read_water_volume`, which is also where the
+ * failure this exists to prevent is written down: the material's `diffuse` is
+ * `T_Water_Caustics_03_C`, bright ripples on black, and drawing it as a colour
+ * map turns 禁弦块 into an opaque box veined with dark red.
+ */
+export interface PartWater {
+  /** `WaterBaseColor`, linear RGB; its alpha is the part's `opacity`. */
+  color: [number, number, number];
+  /** `WaveColor`, authored above white because the ripples are light. */
+  wave: [number, number, number];
+  /** Metres of world the caustics repeat over, projected horizontally. */
+  tileMetres: number;
 }
 
 export interface AssetMapEntry {
@@ -305,7 +526,7 @@ export interface AssetMapEntry {
 
 /** The ItemID to asset map published as `assets-v1.json`. */
 export interface AssetMap {
-  schemaVersion: 5;
+  schemaVersion: 9;
   itemCount: number;
   assetCount: number;
   translucentAssetKeys: string[];
@@ -360,6 +581,15 @@ export interface TextureLibraryEntry {
   width: number;
   height: number;
   /**
+   * Faces packed into every mip: one for a plane, six for a cube.
+   *
+   * Absent on libraries baked before cubes existed, which is why every reader
+   * treats it as one. The sky light's HDR probe is the only cube either baker
+   * publishes, and its six faces sit end to end in each mip in Unreal's own
+   * order, which is the order WebGL uploads them in.
+   */
+  slices?: number;
+  /**
    * The whole texture averaged to one texel, in 0-255 display bytes.
    *
    * Decoded from the 1x1 mip the cooker already box-filtered, so a diffuse's
@@ -379,6 +609,257 @@ export interface TextureLibraryIndex {
   sha256: string;
   mipCap: number;
   textureCount: number;
+  textures: TextureLibraryEntry[];
+  unresolved: string[];
+}
+
+/**
+ * A level's exponential height fog, in Unreal's own units.
+ *
+ * Rates are per thousand world units and heights and distances are
+ * centimetres; `scene/heightFog.ts` is the one place that converts them.
+ */
+export interface EnvironmentFog {
+  /** Linear RGB the fog adds. */
+  inscattering: [number, number, number];
+  density: number;
+  heightFalloff: number;
+  /** The height the density is quoted at. */
+  height: number;
+  startDistance: number;
+  /** The most of the scene the fog may replace; two of the three ship 0.8. */
+  maxOpacity: number;
+  /** A second layer, offset from the first; null when the level has none. */
+  second: { density: number; heightFalloff: number; heightOffset: number } | null;
+}
+
+/**
+ * One sky preset, published as `environment-v1/index.json`.
+ *
+ * `index` is the `skyLevelNameIndex` a map file stores, which is the N in the
+ * `UGCMap_SkyRender_N` level this was read from.
+ */
+export interface EnvironmentSkyPreset {
+  index: number;
+  level: string;
+  material: string;
+  /** The equirectangular panorama the game paints its sky sphere with. */
+  panorama: string;
+  /** The sky material's own multiplier over that panorama, linear RGB. */
+  tint: [number, number, number];
+  /**
+   * The wash the sky sphere shows where the panorama has nothing: below the
+   * horizon.
+   *
+   * `falloff` is the game's own `Horizon Falloff`, unaltered -- see the dome's
+   * shader for why it is read as a softness rather than as a power.
+   */
+  gradient: {
+    zenith: [number, number, number];
+    horizon: [number, number, number];
+    falloff: number;
+  };
+  /** The level's key light; null for a level that ships without one. */
+  sun: {
+    /** Unreal's `FRotator`, in degrees: pitch, yaw, roll. */
+    rotation: [number, number, number];
+    /** Display bytes, 0-255, as Unreal stores an `FColor`. */
+    color: [number, number, number];
+    /** Unreal's own units, so only the ratio between presets is meaningful. */
+    intensity: number;
+    /**
+     * Kelvin the colour above is multiplied by a blackbody of, or null.
+     *
+     * 晴天 lights at 4500K and 黄昏 at 3800K, and neither warmth is anywhere in
+     * `LightColor` -- which is the same near-white on all three presets.
+     */
+    temperature: number | null;
+    /** The cascade setup, in Unreal's units: `distance` is centimetres. */
+    shadow: EnvironmentSunShadow;
+  } | null;
+  /** The ambient the level bathes its map in; null when it ships no sky light. */
+  skyLight: {
+    color: [number, number, number];
+    intensity: number;
+    /**
+     * What the diffuse half of the ambient is scaled by, on top of `intensity`.
+     *
+     * Unreal's `IndirectLightingIntensity`, and for a stationary sky light it is
+     * the diffuse it puts into the scene -- the engine counts that as indirect
+     * lighting, which is what it is. The three skies ship 5, 3 and 5, and it is
+     * the difference between a shaded surface that is part of the picture and
+     * one that is black.
+     */
+    indirectIntensity: number;
+    /** The HDR probe it is drawn from; empty when the level captures instead. */
+    cubemap: string;
+    /** Degrees that probe is turned about the vertical. */
+    cubemapAngle: number;
+    /** What the sky light returns from below; null when the level states none. */
+    lowerHemisphere: [number, number, number] | null;
+    /**
+     * Whether that colour replaces the probe's own lower hemisphere.
+     *
+     * Unreal's flag is called `bLowerHemisphereIsBlack` and defaults on; the
+     * colour beside it was added later, so "on" now means "replace with
+     * `lowerHemisphere`" rather than "black". 黄昏 turns it off.
+     */
+    replaceLowerHemisphere: boolean;
+  } | null;
+  /** The level's height fog; null when it ships none. */
+  fog: EnvironmentFog | null;
+  /** Everything between the lit scene and the screen. */
+  postProcess: EnvironmentPostProcess;
+}
+
+/** How far and how finely the sun's cascaded shadows reach. */
+export interface EnvironmentSunShadow {
+  /** Centimetres of view distance the cascades cover; zero casts nothing. */
+  distance: number;
+  cascades: number;
+  /** How the splits are spaced: 1 is even, higher packs them near the eye. */
+  distributionExponent: number;
+  /** How much of each cascade is spent fading into the next. */
+  transitionFraction: number;
+  /** How much of the far end is spent fading out of shadow entirely. */
+  fadeoutFraction: number;
+  /** Degrees the sun subtends, which is what softens a shadow with distance. */
+  sourceAngle: number;
+  casts: boolean;
+}
+
+/**
+ * One tonal range's grading terms, each an Unreal `FVector4`.
+ *
+ * `xyz` is per channel and `w` multiplies all three, exactly as Unreal's
+ * colour wheels present them.
+ */
+export interface EnvironmentGradingTerms {
+  saturation: [number, number, number, number];
+  contrast: [number, number, number, number];
+  gamma: [number, number, number, number];
+  gain: [number, number, number, number];
+  offset: [number, number, number, number];
+}
+
+/**
+ * The post-process chain a sky level sets up, already resolved.
+ *
+ * The baker merges every unbound volume in the level onto Unreal's own
+ * defaults, so nothing here is an override to be interpreted: an absent
+ * setting is not possible and a present one is what the game draws with.
+ */
+export interface EnvironmentPostProcess {
+  /** The filmic curve's five parameters; the game reshapes three of them. */
+  film: {
+    slope: number;
+    toe: number;
+    shoulder: number;
+    blackClip: number;
+    whiteClip: number;
+  };
+  grading: {
+    ranges: {
+      global: EnvironmentGradingTerms;
+      shadows: EnvironmentGradingTerms;
+      midtones: EnvironmentGradingTerms;
+      highlights: EnvironmentGradingTerms;
+    };
+    /** Luma the shadow range has faded out by, and the highlights faded in by. */
+    shadowsMax: number;
+    highlightsMin: number;
+  };
+  /**
+   * Six gaussians summed into one glow.
+   *
+   * Sizes are a percentage of the screen's width, all multiplied by
+   * `sizeScale`. A negative `threshold` means the glow fades in below it
+   * rather than being cut off, which is why the game blooms mid-greys.
+   */
+  bloom: {
+    intensity: number;
+    threshold: number;
+    sizeScale: number;
+    size1: number; size2: number; size3: number;
+    size4: number; size5: number; size6: number;
+    tint1: [number, number, number, number];
+    tint2: [number, number, number, number];
+    tint3: [number, number, number, number];
+    tint4: [number, number, number, number];
+    tint5: [number, number, number, number];
+    tint6: [number, number, number, number];
+  };
+  /** Equal min and max is Unreal's way of switching eye adaptation off. */
+  exposure: { minBrightness: number; maxBrightness: number; bias: number };
+  ambientOcclusion: {
+    intensity: number;
+    /** How much of it also lands on lighting Unreal treats as already baked. */
+    staticFraction: number;
+    /** Centimetres. */
+    radius: number;
+    power: number;
+    fadeDistance: number;
+    fadeRadius: number;
+    quality: number;
+  };
+  vignetteIntensity: number;
+  sceneFringeIntensity: number;
+  /** Which volumes were merged, in the order they were applied. Diagnostics. */
+  volumes: string[];
+}
+
+/** The maps one ground preset's plane wears. */
+export interface EnvironmentGroundSurface {
+  material: string;
+  diffuse: string;
+  normal: string;
+  orm: string;
+  ormPacking: string;
+  tint: [number, number, number];
+  /** Repeats across the whole ground plane, from the material's `DiffusUV`. */
+  uvTiling: [number, number];
+}
+
+/** The translucent sheet 水面 lays over its ground. */
+export interface EnvironmentWaterSurface {
+  material: string;
+  /** Linear RGB, and the alpha the sheet is drawn at. */
+  color: [number, number, number];
+  opacity: number;
+  /**
+   * The caustics rippling over it, as light rather than as paint.
+   *
+   * The texture is bright ripples on black and its colour is authored above
+   * white, so it is added to the sheet; multiplied in as a base map it would
+   * drown the water in its own black.
+   */
+  wave: {
+    texture: string;
+    color: [number, number, number];
+    /** Metres of water surface per repeat. */
+    tileMetres: number;
+  } | null;
+}
+
+/** One ground preset; `index` is the `groundNameIndex` a map file stores. */
+export interface EnvironmentGroundPreset {
+  index: number;
+  blueprint: string;
+  surface: EnvironmentGroundSurface;
+  water: EnvironmentWaterSurface | null;
+}
+
+export interface EnvironmentLibraryIndex {
+  schemaVersion: 3;
+  url: string;
+  byteLength: number;
+  sha256: string;
+  skyMipCap: number;
+  groundMipCap: number;
+  dataMipCap: number;
+  radianceMipCap: number;
+  skies: EnvironmentSkyPreset[];
+  grounds: EnvironmentGroundPreset[];
   textures: TextureLibraryEntry[];
   unresolved: string[];
 }

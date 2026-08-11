@@ -63,6 +63,16 @@ interface BuildRequest extends PackRequestBase {
   /** Present for an append or an edit; the file being written into. */
   sourceBytes?: ArrayBuffer;
   blankOptions?: Record<string, unknown>;
+  /**
+   * Generators: the custom-property defaults per ItemID.
+   *
+   * A batch names only an ItemID per actor, so the floats an item's record has
+   * to carry after its dye have to be looked up rather than carried; the pack
+   * refuses nothing without it, it just writes the dye alone.
+   */
+  itemParams?: Record<number, number[]>;
+  /** The editor: the relationship maps a fresh map should carry. */
+  links?: unknown;
 }
 
 type PackRequest = CompileRequest | BuildRequest;
@@ -147,11 +157,11 @@ function buildArguments(request: BuildRequest): unknown {
   }
   if (request.target === "append") {
     if (!source) throw new Error("an append needs the file it is appending to");
-    return { target: "append", batch: request.batch, sourceBytes: source };
+    return { target: "append", batch: request.batch, sourceBytes: source, itemParams: request.itemParams };
   }
   return request.batch
-    ? { target: "blank", batch: request.batch, options: request.blankOptions }
-    : { target: "blank", actors: request.actors ?? [], options: request.blankOptions };
+    ? { target: "blank", batch: request.batch, options: { ...request.blankOptions, itemParams: request.itemParams } }
+    : { target: "blank", actors: request.actors ?? [], options: { ...request.blankOptions, itemParams: request.itemParams }, links: request.links };
 }
 
 async function runBuild(request: BuildRequest): Promise<void> {

@@ -1,6 +1,6 @@
 import packUrl from "../generated/ugc.pack?url";
 import { assembleKey } from "../generated/packKey";
-import type { ImportedMap, SceneManifest } from "../api/contracts";
+import type { ImportedMap, MapLinks, SceneManifest } from "../api/contracts";
 import type { LoadedScene } from "./loadScene";
 
 export interface CompiledMap {
@@ -81,8 +81,10 @@ export interface ActorSpec {
   transform: TransformSpec;
   itemId: number;
   actorId?: number;
-  /** Paint colour bytes, or null for an actor that carries no parameters. */
+  /** Paint colour bytes, or null for an actor nobody has dyed (i.e. white). */
   color: [number, number, number] | null;
+  /** The item's custom-property floats, which follow the dye in the record. */
+  params?: number[];
 }
 
 /** A change to an actor the open file already has; omitted fields are kept. */
@@ -90,7 +92,11 @@ export interface ActorEditSpec {
   index: number;
   transform?: TransformSpec;
   itemId?: number;
+  /** A fresh `Ord` for a record that had none, so a link can name it. */
+  actorId?: number;
   color?: [number, number, number];
+  /** Rewrites the item's custom properties, leaving the dye alone. */
+  params?: number[];
 }
 
 export interface MapHeaderPatch {
@@ -106,6 +112,14 @@ export interface EditPlan {
   edited?: ActorEditSpec[];
   added?: ActorSpec[];
   header?: MapHeaderPatch;
+  /**
+   * The complete relationship set the saved file should have.
+   *
+   * Omitted keeps the source's, which is what an edit that touches no linked
+   * actor wants; supplied, it replaces them wholesale. The writer refuses any
+   * entry naming an actor the file will not contain.
+   */
+  links?: MapLinks;
 }
 
 export interface BuiltMap {
@@ -119,6 +133,11 @@ export interface BuiltMap {
   deletedCount?: number;
   editedCount?: number;
   addedCount?: number;
+  /** Records an edit had to repair because their parameters were unloadable. */
+  repairedCount?: number;
+  /** Connected pairs and main-child groups the saved file carries. */
+  pairCount?: number;
+  groupCount?: number;
 }
 
 export interface BlankMapOptions {
@@ -128,6 +147,16 @@ export interface BlankMapOptions {
   skyLevelNameIndex: number;
   groundNameIndex: number;
 }
+
+/**
+ * The floats an actor's record carries after its dye, per ItemID.
+ *
+ * The game's own record is three dye floats plus one per entry in the item's
+ * `CustomProperty` list, and it reads them back without a bounds check -- so a
+ * writer that does not know this table cannot produce a record the game will
+ * load correctly. `itemParamTable` in `api/loadItemCatalog` builds it.
+ */
+export type ItemParamTable = Record<number, number[]>;
 
 interface WorkerReply {
   type: "compiled" | "built" | "error";
@@ -225,10 +254,14 @@ function batchBuffers(batch: ActorBatch): ArrayBufferLike[] {
  * generator mixes compact grid records with freely scaled ones. The batches'
  * typed arrays are transferred, so a caller that still needs them must copy
  * first.
+ *
+ * `itemParams` is what tells the writer how long each item's parameter array
+ * has to be; without it every record gets the bare dye, which is right for the
+ * ordinary building blocks a generator uses and short for a prefab.
  */
 export function buildMapFile(
   batch: ActorBatch | ActorBatch[],
-  target: { sourceBytes: ArrayBuffer } | { blankOptions: BlankMapOptions },
+  target: ({ sourceBytes: ArrayBuffer } | { blankOptions: BlankMapOptions }) & { itemParams?: ItemParamTable },
   signal?: AbortSignal,
 ): Promise<BuiltMap> {
   const source = "sourceBytes" in target ? target.sourceBytes : undefined;
@@ -240,6 +273,7 @@ export function buildMapFile(
       batch,
       sourceBytes: source,
       blankOptions: "blankOptions" in target ? target.blankOptions : undefined,
+      itemParams: target.itemParams,
     },
     [...buffers, ...(source ? [source] : [])] as Transferable[],
     (reply) => reply.written!,
@@ -269,10 +303,12 @@ export function editMapFile(sourceBytes: ArrayBuffer, plan: EditPlan, signal?: A
 export function buildMapFromActors(
   actors: ActorSpec[],
   blankOptions: BlankMapOptions,
+  itemParams?: ItemParamTable,
+  links?: MapLinks,
   signal?: AbortSignal,
 ): Promise<BuiltMap> {
   return request<BuiltMap>(
-    { type: "build", target: "blank", actors, blankOptions },
+    { type: "build", target: "blank", actors, blankOptions, itemParams, links },
     [],
     (reply) => reply.written!,
     "地图写入失败",

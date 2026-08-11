@@ -25,8 +25,10 @@ import {
   type BlankMapOptions,
   type EditPlan,
   type EditResult,
+  type ItemParamTable,
   type WrittenMap,
 } from "./writer";
+import type { MapLinks } from "./types";
 
 export interface PackApi {
   compile(sourceBytes: Uint8Array, displayName: string, limits?: ParseLimits): ReturnType<typeof compileUgcData>;
@@ -43,11 +45,14 @@ export interface PackApi {
  * variant. The blank form takes either a generator's packed batch -- one, or a
  * list when the generator mixes record modes -- or the editor's list of
  * individual actors.
+ *
+ * `itemParams` rides along on the two batch forms because a batch names only an
+ * ItemID per actor; the editor's forms carry each actor's parameters instead.
  */
 export type BuildRequest =
   | { target: "blank"; batch: ActorBatches; options?: Partial<BlankMapOptions> }
-  | { target: "blank"; actors: readonly ActorSpec[]; options?: Partial<BlankMapOptions> }
-  | { target: "append"; batch: ActorBatches; sourceBytes: Uint8Array }
+  | { target: "blank"; actors: readonly ActorSpec[]; options?: Partial<BlankMapOptions>; links?: MapLinks }
+  | { target: "append"; batch: ActorBatches; sourceBytes: Uint8Array; itemParams?: ItemParamTable }
   | { target: "edit"; sourceBytes: Uint8Array; plan: EditPlan };
 
 export const compile: PackApi["compile"] = (sourceBytes, displayName, limits = DEFAULT_LIMITS) =>
@@ -55,9 +60,11 @@ export const compile: PackApi["compile"] = (sourceBytes, displayName, limits = D
 
 export const build: PackApi["build"] = (request): Promise<WrittenMap | AppendResult | EditResult> => {
   if (request.target === "edit") return applyEdits(request.sourceBytes, request.plan);
-  if (request.target === "append") return appendBlocks(request.sourceBytes, request.batch);
+  if (request.target === "append") return appendBlocks(request.sourceBytes, request.batch, request.itemParams);
   const options = { ...DEFAULT_BLANK_MAP, ...request.options };
-  return "batch" in request ? buildBlankMap(request.batch, options) : writeMapFromSpecs(request.actors, options);
+  return "batch" in request
+    ? buildBlankMap(request.batch, options)
+    : writeMapFromSpecs(request.actors, options, request.links);
 };
 
 export const defaultLimits = DEFAULT_LIMITS;

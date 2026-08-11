@@ -7,6 +7,8 @@ import {
   Monitor,
   RefreshCw,
   RotateCcw,
+  Save,
+  Sparkles,
   Trash2,
   TriangleAlert,
   X,
@@ -17,11 +19,39 @@ import { listMaps } from "../api/listMaps";
 import { removeMapRoot } from "../api/removeMapRoot";
 import type { SourceListResponse, SourceRoot } from "../api/contracts";
 import { gpuReport } from "../scene/gpuSupport";
-import { SETTING_RANGES, settingsAreDefault, type SettingRange, type ViewerSettings } from "../state/settingsStore";
+import {
+  IMAGE_QUALITY_ORDER,
+  IMAGE_QUALITY_PRESETS,
+  SETTING_CHOICES,
+  SETTING_RANGES,
+  imageQualityOf,
+  settingsAreDefault,
+  type ImageQuality,
+  type SettingRange,
+  type ViewerSettings,
+} from "../state/settingsStore";
 import { sortRoots } from "./workspace/sourceTree";
+import { keyboardLockSupported } from "./keyboardGuards";
 import { isPrimaryButton } from "./pointerGuards";
 
-type SettingsSection = "camera" | "display" | "roots" | "about";
+type SettingsSection = "camera" | "display" | "quality" | "editing" | "roots" | "about";
+
+/** The game's own names for its 整体图像质量 tiers, in its own order. */
+const IMAGE_QUALITY_LABELS: Record<ImageQuality, string> = {
+  low: "低",
+  medium: "中",
+  high: "高",
+  ultra: "极高",
+};
+
+/**
+ * The tier row's values: one per tier, plus -1 for 自定义.
+ *
+ * The row reads the tier off the settings rather than storing it, so 自定义 is
+ * an answer it can arrive at but never one it can be set to -- picking it would
+ * mean "change nothing", which the handler below does.
+ */
+const QUALITY_CHOICES: readonly number[] = [-1, ...IMAGE_QUALITY_ORDER.map((_, index) => index)];
 
 interface SettingsDialogProps {
   open: boolean;
@@ -42,6 +72,8 @@ interface SettingsDialogProps {
 const SECTIONS: { id: SettingsSection; label: string; icon: React.ReactNode }[] = [
   { id: "camera", label: "相机与操作", icon: <Gauge size={15} /> },
   { id: "display", label: "显示与渲染", icon: <Monitor size={15} /> },
+  { id: "quality", label: "画质", icon: <Sparkles size={15} /> },
+  { id: "editing", label: "编辑与保存", icon: <Save size={15} /> },
   { id: "roots", label: "地图目录", icon: <HardDrive size={15} /> },
   { id: "about", label: "关于", icon: <Info size={15} /> },
 ];
@@ -113,6 +145,40 @@ function ColorRow({ label, hint, value, onChange }: {
   </div>;
 }
 
+/**
+ * One of a fixed list of numbers, rather than a range.
+ *
+ * Sample counts, mip scales and anisotropy are powers of two the hardware
+ * either honours or rounds to, so a slider would offer values that quietly
+ * become other values. The list is rendered exactly as `SETTING_CHOICES` orders
+ * it, which is best quality first.
+ */
+function ChoiceRow({ label, hint, value, choices, format, disabled, onChange }: {
+  label: string;
+  hint: string;
+  value: number;
+  choices: readonly number[];
+  format(value: number): string;
+  disabled?: boolean;
+  onChange(value: number): void;
+}) {
+  const id = useId();
+  return <div className={`setting-row${disabled ? " is-disabled" : ""}`}>
+    <div className="setting-copy"><label htmlFor={id}>{label}</label><small>{hint}</small></div>
+    <div className="setting-control">
+      <select
+        className="setting-select"
+        id={id}
+        value={value}
+        disabled={disabled}
+        onChange={(event) => onChange(Number(event.target.value))}
+      >
+        {choices.map((choice) => <option key={choice} value={choice}>{format(choice)}</option>)}
+      </select>
+    </div>
+  </div>;
+}
+
 function CameraPane({ settings, onPatch }: { settings: ViewerSettings; onPatch(values: Partial<ViewerSettings>): void }) {
   return <section className="settings-section">
     <h3>相机与操作</h3>
@@ -154,17 +220,27 @@ function CameraPane({ settings, onPatch }: { settings: ViewerSettings; onPatch(v
       format={(value) => `${Math.round(value)}°`}
       onChange={(fieldOfView) => onPatch({ fieldOfView })}
     />
+    <ToggleRow
+      label="全屏时接管系统快捷键"
+      hint={keyboardLockSupported()
+        ? "浏览器快捷键（Ctrl+S、Ctrl+F、F5、Alt+←…）一律已被拦截。开启本项后，进入全屏还会接管 Ctrl+W、Ctrl+T、Ctrl+Tab 这些平时拦不下来的键。按 F11 进出全屏。"
+        : "当前浏览器不支持键盘独占（仅 Chrome、Edge 等 Chromium 内核可用）。浏览器快捷键的常规拦截不受影响，仍然生效。"}
+      checked={settings.keyboardLock}
+      disabled={!keyboardLockSupported()}
+      onChange={(keyboardLock) => onPatch({ keyboardLock })}
+    />
   </section>;
 }
 
 /**
- * The rendering preferences, headed by the one the machine can veto.
+ * The renderer preferences that are not a quality trade.
  *
- * "GPU 加速" gates the three settings below it that only a GPU can pay for, so
- * when it is off -- by choice or because the browser is rasterising in software
- * -- those rows are shown disabled rather than left looking live. A checkbox
- * that stays ticked while nothing it promises is happening is the failure mode
- * this pane exists to avoid.
+ * "GPU 加速" heads it because it is the one the machine can veto, and because
+ * everything on the 画质 pane hangs off it: when it is off -- by choice or
+ * because the browser is rasterising in software -- that whole pane is shown
+ * disabled rather than left looking live. A checkbox that stays ticked while
+ * nothing it promises is happening is the failure mode this dialog exists to
+ * avoid.
  */
 function DisplayPane({ settings, onPatch }: { settings: ViewerSettings; onPatch(values: Partial<ViewerSettings>): void }) {
   const gpu = gpuReport();
@@ -174,7 +250,7 @@ function DisplayPane({ settings, onPatch }: { settings: ViewerSettings; onPatch(
     <h3>显示与渲染</h3>
     <ToggleRow
       label="GPU 加速"
-      hint="优先使用独立显卡绘制，并启用多重采样抗锯齿、各向异性过滤与高分辨率渲染。关闭后进入兼容模式：低功耗适配器、渲染分辨率 1×、不做后处理。"
+      hint="优先使用独立显卡绘制，并允许「画质」中的多重采样、辉光、各向异性过滤与高分辨率渲染运行。关闭后进入兼容模式：低功耗适配器、渲染分辨率 1×、不做后处理。"
       checked={accelerated}
       disabled={vetoed}
       onChange={(gpuAcceleration) => onPatch({ gpuAcceleration })}
@@ -196,18 +272,87 @@ function DisplayPane({ settings, onPatch }: { settings: ViewerSettings; onPatch(
       onChange={(backgroundColor) => onPatch({ backgroundColor })}
     />
     <ToggleRow
-      label="辉光"
-      hint={accelerated
-        ? "让出生点光柱、伤害区火焰等自发光材质真正发光。多一遍全屏后处理，低端设备可关闭。"
-        : "让自发光材质真正发光。需要一遍全屏后处理，GPU 加速关闭时不可用。"}
-      checked={settings.bloom && accelerated}
+      label="载入后自动取景"
+      hint="首次载入一张地图时取景；切回本次会话看过的地图会回到离开时的视角。关闭后载入完全不移动相机，可用工具栏「全图取景」或 Home 键手动定位。"
+      checked={settings.frameOnLoad}
+      onChange={(frameOnLoad) => onPatch({ frameOnLoad })}
+    />
+  </section>;
+}
+
+/**
+ * What the frame is allowed to spend, itemised.
+ *
+ * Ordered by where the cost lands rather than by what the setting is called:
+ * the resolution every other per-pixel cost is multiplied by comes first, then
+ * the two passes that cost a whole trip over the frame, then the one paid per
+ * texture fetch. Every hint says which direction the trade runs, because "8×"
+ * on its own tells a builder nothing about what it will cost them.
+ *
+ * The whole pane hangs off GPU 加速 and goes disabled with it: none of this is
+ * something a software rasteriser can be asked for.
+ */
+function QualityPane({ settings, onPatch }: { settings: ViewerSettings; onPatch(values: Partial<ViewerSettings>): void }) {
+  const gpu = gpuReport();
+  const accelerated = settings.gpuAcceleration && gpu.status === "hardware";
+  const bloomOn = settings.bloom && accelerated;
+  const gameOn = settings.gameRendering && accelerated;
+  const tier = imageQualityOf(settings);
+  return <section className="settings-section">
+    <h3>画质</h3>
+    <p className="settings-note">这些设置只改变视口如何绘制，不改动地图数据。改动立即生效，帧率与绘制统计见底部状态栏。{accelerated ? "" : "GPU 加速已关闭或不可用，本页设置暂不生效。"}</p>
+    <ChoiceRow
+      label="整体图像质量"
+      hint="按游戏自己的档位一次设定下面全部，动了下面任何一项就变回「自定义」。要和游戏截图对比就选「低」——游戏那份截图正是在全屏泛光、阴影、屏幕空间环境遮蔽全关下截的。"
+      value={tier === null ? -1 : IMAGE_QUALITY_ORDER.indexOf(tier)}
+      choices={QUALITY_CHOICES}
+      format={(value) => (value < 0 ? "自定义" : IMAGE_QUALITY_LABELS[IMAGE_QUALITY_ORDER[value]])}
       disabled={!accelerated}
-      onChange={(bloom) => onPatch({ bloom })}
+      onChange={(value) => { if (value >= 0) onPatch(IMAGE_QUALITY_PRESETS[IMAGE_QUALITY_ORDER[value]]); }}
+    />
+    <ToggleRow
+      label="游戏画面还原"
+      hint={accelerated
+        ? "按所选天空关卡自己的渲染管线绘制：它的太阳（含色温）与级联阴影、它的天光 HDR 探针作为环境光与反射、它的高度雾、环境光遮蔽、六段辉光与暗角，以及它的胶片曲线与调色。这里的每个数字都来自游戏烘焙好的关卡。关闭则回到编辑器自己的中性打光——平、亮、好搭积木。"
+        : "按游戏自己的渲染管线绘制。需要 GPU 加速。"}
+      checked={gameOn}
+      disabled={!accelerated}
+      onChange={(gameRendering) => onPatch({ gameRendering })}
+    />
+    <ChoiceRow
+      label="阴影"
+      hint="太阳的四级级联共用的图集边长，中档即每级 1024。阴影投得多远、分几级、怎么分布、边缘多软全部由关卡决定，只有这一个数字是给机器的：每一级都要把地图的实体几何重画一遍。游戏自己的画质面板里这一项是关的。"
+      value={settings.shadowResolution}
+      choices={SETTING_CHOICES.shadowResolution}
+      format={(value) => (value === 0 ? "关" : value >= 4096 ? "高" : value >= 2048 ? "中" : "低")}
+      disabled={!gameOn}
+      onChange={(shadowResolution) => onPatch({ shadowResolution })}
+    />
+    <ToggleRow
+      label="屏幕空间环境遮蔽"
+      hint="按关卡自己的强度与半径把相接的表面压暗。地图几乎全是直角，不开的话每一条接缝都被天光从两侧照满，看起来像缝而不像角。需要场景深度预渲染，外加一遍半分辨率计算与一次模糊；游戏自己的画质面板里也是关的。"
+      checked={settings.ambientOcclusion && gameOn}
+      disabled={!gameOn}
+      onChange={(ambientOcclusion) => onPatch({ ambientOcclusion })}
+    />
+    <ToggleRow
+      label="屏幕空间反射"
+      hint="让金属与光滑表面映出周围环境。游戏用的是屏幕空间追踪，只能反射屏幕上已有的东西，所以天然只在近处成立；这里能拿到的是天光的 HDR 探针，两百米外的墙和两米外的墙照的是同一面镜子。所以开启时反射只保留 6 米以内，26 米外衰减到二十分之一。游戏自己的画质面板里这一项是关的，默认也关。"
+      checked={settings.screenSpaceReflections && gameOn}
+      disabled={!gameOn}
+      onChange={(screenSpaceReflections) => onPatch({ screenSpaceReflections })}
+    />
+    <ToggleRow
+      label="校色"
+      hint="按关卡后处理体积里的饱和度、对比度、伽马、增益与偏移调色——三种天空都把对比度抬了 5%。关掉只去掉调色，胶片曲线还在：没有曲线高光就无处安放，那在游戏里也不是一个可关的项。"
+      checked={settings.colorGrading && gameOn}
+      disabled={!gameOn}
+      onChange={(colorGrading) => onPatch({ colorGrading })}
     />
     <SliderRow
       label="渲染分辨率上限"
       hint={accelerated
-        ? "以设备像素比为上限的倍数。降低可提升大地图的帧率。"
+        ? "以设备像素比为上限的倍数。每个像素的开销都乘在这一项上，掉帧时最该先降它——1.5× 是 1× 的 2.25 倍片元。"
         : "以设备像素比为上限的倍数。GPU 加速关闭时固定为 1×。"}
       value={accelerated ? settings.pixelRatioCap : 1}
       range={SETTING_RANGES.pixelRatioCap}
@@ -215,11 +360,85 @@ function DisplayPane({ settings, onPatch }: { settings: ViewerSettings; onPatch(
       disabled={!accelerated}
       onChange={(pixelRatioCap) => onPatch({ pixelRatioCap })}
     />
+    <ChoiceRow
+      label="多重采样抗锯齿"
+      hint="平滑几何边缘。地图几乎全是硬直边，这一项观感差别最明显，代价也最大：开启辉光时场景画进半浮点缓冲，每多一档采样就多一份写入与解析。关闭会重建渲染器，画面会闪一下；关闭辉光时浏览器自行决定采样数，此项只作开关。"
+      value={settings.antialiasing}
+      choices={SETTING_CHOICES.antialiasing}
+      format={(value) => (value === 0 ? "关闭" : `${value}×`)}
+      disabled={!accelerated}
+      onChange={(antialiasing) => onPatch({ antialiasing })}
+    />
     <ToggleRow
-      label="载入后自动取景"
-      hint="关闭后地图载入不移动相机，可用工具栏「全图取景」或 Home 键手动定位。"
-      checked={settings.frameOnLoad}
-      onChange={(frameOnLoad) => onPatch({ frameOnLoad })}
+      label="全屏泛光"
+      hint={gameOn
+        ? "游戏画面下是六段高斯叠加的宽幅辉光，宽度与强度都由关卡的后处理体积给出；这是画面里最费的一项，关掉不影响暗角与胶片曲线。"
+        : accelerated
+          ? "让出生点光柱、伤害区火焰等自发光材质真正发光。多一遍全屏后处理，低端设备可关闭。"
+          : "让自发光材质真正发光。需要一遍全屏后处理，GPU 加速关闭时不可用。"}
+      checked={bloomOn}
+      disabled={!accelerated}
+      onChange={(bloom) => onPatch({ bloom })}
+    />
+    <ChoiceRow
+      label="泛光分辨率"
+      hint="辉光是模糊出来的低频图像，本来就没有细节可言，降到一半只需四分之一的片元而几乎看不出差别。后处理吃帧时先降这一项。"
+      value={settings.bloomScale}
+      choices={SETTING_CHOICES.bloomScale}
+      format={(value) => (value === 1 ? "完整" : `1/${Math.round(1 / value)}`)}
+      disabled={!bloomOn}
+      onChange={(bloomScale) => onPatch({ bloomScale })}
+    />
+    <ChoiceRow
+      label="纹理采样"
+      hint="掠射角下地面与墙面贴图的清晰度。这些贴图每格重复一次，只用三线性时房间的远端会糊成一片；各向异性按采样次数计费，正好落在大地图最费片元的地方。实际档位受显卡上限限制。"
+      value={settings.anisotropy}
+      choices={SETTING_CHOICES.anisotropy}
+      format={(value) => (value === 1 ? "三线性" : `各向异性 ${value}×`)}
+      disabled={!accelerated}
+      onChange={(anisotropy) => onPatch({ anisotropy })}
+    />
+    <ToggleRow
+      label="特效柔化边缘"
+      hint="让风洞、火焰等特效在穿过地面处渐隐，而不是切出一条直线。需要先把场景深度单独画一遍，关闭可省掉整趟几何 pass；地图里没有此类特效时本来就不会画。"
+      checked={settings.softParticles && accelerated}
+      disabled={!accelerated}
+      onChange={(softParticles) => onPatch({ softParticles })}
+    />
+  </section>;
+}
+
+/**
+ * When the editor writes back on its own.
+ *
+ * Its own pane rather than a row on 地图目录 below: what the roots pane manages
+ * is which folders this page may touch, and this is what the editor does with
+ * one of them unprompted -- the only setting here that changes a file on disk.
+ *
+ * The hint spells out all three things it cannot do, because each of them is a
+ * case where a ticked box would otherwise be doing nothing: a map with no file
+ * of its own, a directory whose write permission was declined when it was asked
+ * for, and a save that is the same save Ctrl+S makes -- edit session and undo
+ * history restarted on the file that now exists.
+ */
+function EditingPane({ settings, onPatch }: { settings: ViewerSettings; onPatch(values: Partial<ViewerSettings>): void }) {
+  return <section className="settings-section">
+    <h3>编辑与保存</h3>
+    <p className="settings-note">自动保存只会写回地图自己的文件，等同于替你按下 Ctrl+S：写回后立即重新读回，撤销历史随之重置，相机停在原处。保存时不会打断视野，只在右下角提示一行。</p>
+    <ToggleRow
+      label="自动保存"
+      hint="默认开启。每隔一段时间把未保存的改动写回地图自己的文件。仅对从「地图目录」打开的地图生效——生成后还没落盘的地图没有文件可写，浏览器也只允许由点击来选择新文件。写入权限在添加目录、以及每次重新打开地图的那一次点击里一并取得；若当时拒绝过，会提示而不会静默失败。"
+      checked={settings.autoSave}
+      onChange={(autoSave) => onPatch({ autoSave })}
+    />
+    <ChoiceRow
+      label="自动保存间隔"
+      hint="每到间隔检查一次：只有当前地图确实有未保存的改动、且没有其他读写正在进行时才写回，否则跳过等下一次。"
+      value={settings.autoSaveMinutes}
+      choices={SETTING_CHOICES.autoSaveMinutes}
+      format={(value) => `${value} 分钟`}
+      disabled={!settings.autoSave}
+      onChange={(autoSaveMinutes) => onPatch({ autoSaveMinutes })}
     />
   </section>;
 }
@@ -414,6 +633,8 @@ export function SettingsDialog(props: SettingsDialogProps) {
           <div className="settings-pane">
             {section === "camera" ? <CameraPane settings={props.settings} onPatch={props.onPatch} /> : null}
             {section === "display" ? <DisplayPane settings={props.settings} onPatch={props.onPatch} /> : null}
+            {section === "quality" ? <QualityPane settings={props.settings} onPatch={props.onPatch} /> : null}
+            {section === "editing" ? <EditingPane settings={props.settings} onPatch={props.onPatch} /> : null}
             {section === "roots" ? <RootsPane busy={props.busy} fileSystemSupported={props.fileSystemSupported} onRootsChanged={props.onRootsChanged} /> : null}
             {section === "about" ? <AboutPane fileSystemSupported={props.fileSystemSupported} librariesMissing={props.librariesMissing} /> : null}
           </div>

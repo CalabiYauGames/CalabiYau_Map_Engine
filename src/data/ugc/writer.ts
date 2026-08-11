@@ -18,6 +18,16 @@
  * the one both writer tests assert, is that an empty batch or an empty plan
  * reproduces the source file byte for byte.
  *
+ * They also share the other rule, which is about the records this module does
+ * write: **an actor's parameter array is three dye floats followed by one float
+ * per entry in the item's `CustomProperty` list, always**.  Not "when the item
+ * is paintable" -- the game writes `(1, 1, 1)` for the items whose build menu
+ * offers no dye picker, and it reads all three back without checking the array
+ * length, so a record with none is a null `TArray` dereference at load time.
+ * That was a real crash: 打滑块 and 伤害区 are `IfNotColored`, the editor wrote
+ * them with an empty array, and the game died opening the map.  `PARAM_COUNT`
+ * below is a floor, never a total.
+ *
  * The envelope follows `UGC_SaveMapFile`: serialize, zero-pad to the AES block,
  * SHA-1 the padded plaintext, derive the key from that digest, encrypt.
  */
@@ -27,21 +37,48 @@ import { sha1Bytes } from "./hashes";
 import { md5, toHex } from "./md5";
 import { decryptUgcFile, parsePayload, DEFAULT_LIMITS, type ParseLimits } from "./parseData";
 import { UgcMapError } from "./reader";
-import type { UgcMap } from "./types";
+import type { MapLinks, UgcMap } from "./types";
 
 const AES_BLOCK_SIZE = 16;
 const FILE_VERSION = 7;
-/** A mode 1 record: 8 transform + 2 + 4 + 8 + 4 + 12. */
+/** A mode 1 record with the bare dye: 8 transform + 2 + 4 + 8 + 4 + 12. */
 const BLOCK_RECORD_SIZE = 38;
-/** A mode 2 record: 1 + 36 transform + 2 + 4 + 8 + 4 + 12. */
+/** A mode 2 record with the bare dye: 1 + 36 transform + 2 + 4 + 8 + 4 + 12. */
 const PLATE_RECORD_SIZE = 67;
+/** The dye: the leading three parameters every record carries. */
 const PARAM_COUNT = 3;
+/** What the game stores for an item whose build menu offers no dye picker. */
+const UNDYED: readonly [number, number, number] = [255, 255, 255];
 /** Bytes each transform mode occupies, mode byte included. */
 const TRANSFORM_SIZE: Record<number, number> = { 1: 8, 2: 37, 3: 16 };
 /** The first version whose actor record carries a length-prefixed parameter array. */
 const MIN_EDITABLE_FILE_VERSION = 6;
 /** `int32 actorCount` has to hold the result. */
 const MAX_ACTOR_COUNT = 0x7fffffff;
+
+/**
+ * Per ItemID, the floats that follow the dye -- the item's `CustomProperty`
+ * defaults, as `items-v1.json` publishes them.
+ *
+ * A batch is a picture or a model, so the tail is the same for every actor of a
+ * given item and there is nothing per-actor to carry; the editor, which can
+ * place one of anything, passes the same table through `ActorSpec.params`.
+ * An item the table does not mention has no custom properties, which is true of
+ * 134 of the 150 shipped rows -- so an absent table is a correct fallback for
+ * almost every map and, unlike the empty parameter array this replaces, cannot
+ * crash the game for any of them.
+ */
+export type ItemParamTable = Readonly<Record<number, readonly number[]>>;
+
+/** A map with nothing connected to anything, which is most of them. */
+export const EMPTY_LINKS: MapLinks = { pairs: [], groups: [] };
+
+const EMPTY_TAIL: readonly number[] = [];
+
+function itemTail(table: ItemParamTable | undefined, itemId: number): readonly number[] {
+  const tail = table?.[itemId];
+  return tail && tail.length > 0 ? tail : EMPTY_TAIL;
+}
 
 /**
  * One painting's worth of grid blocks, in the layout the planner produces.
@@ -134,6 +171,8 @@ export interface BlankMapOptions {
   mapName: string;
   skyLevelNameIndex: number;
   groundNameIndex: number;
+  /** Custom-property defaults per ItemID; see `ItemParamTable`. */
+  itemParams?: ItemParamTable;
 }
 
 export const DEFAULT_BLANK_MAP: BlankMapOptions = {
@@ -189,18 +228,36 @@ function blockCount(batch: ActorBatch): number {
  * Write the fields every actor record shares, after its transform.
  *
  * `actorId` 0 and a zero unknown value are what the game itself writes for a
- * plain unconnected block, and the three parameters are the paint colour the
- * renderer reads back in `encode.paintColor`.
+ * plain unconnected block. The parameters are the paint colour the renderer
+ * reads back in `encode.paintColor`, followed by whatever the item's custom
+ * properties add -- see the module comment for why the dye is unconditional.
+ * Returns the byte length written, since the tail makes the record variable.
  */
-function writeActorTail(view: DataView, offset: number, itemId: number, colors: Uint8Array, index: number): void {
+function writeActorTail(
+  view: DataView,
+  offset: number,
+  itemId: number,
+  colors: Uint8Array,
+  index: number,
+  tail: readonly number[],
+): number {
   view.setUint16(offset, itemId, true);
   view.setInt32(offset + 2, 0, true); // actorId
   view.setUint32(offset + 6, 0, true); // unknownValue, low half
   view.setUint32(offset + 10, 0, true); // unknownValue, high half
-  view.setInt32(offset + 14, PARAM_COUNT, true);
+  view.setInt32(offset + 14, PARAM_COUNT + tail.length, true);
   view.setFloat32(offset + 18, colors[index * 3] / 255, true);
   view.setFloat32(offset + 22, colors[index * 3 + 1] / 255, true);
   view.setFloat32(offset + 26, colors[index * 3 + 2] / 255, true);
+  tail.forEach((value, slot) => view.setFloat32(offset + 30 + slot * 4, value, true));
+  return 30 + tail.length * 4;
+}
+
+/** How many bytes `count` records take once each item's tail is counted. */
+function batchByteLength(base: number, itemIds: Uint16Array, count: number, table: ItemParamTable | undefined): number {
+  let total = count * base;
+  if (table) for (let index = 0; index < count; index += 1) total += itemTail(table, itemIds[index]).length * 4;
+  return total;
 }
 
 /**
@@ -210,8 +267,8 @@ function writeActorTail(view: DataView, offset: number, itemId: number, colors: 
  * six location bytes are the grid index split low/high, which is why the
  * planner works in cells rather than centimetres.
  */
-function encodeBlocks(batch: BlockBatch, count: number): Uint8Array {
-  const out = new Uint8Array(count * BLOCK_RECORD_SIZE);
+function encodeBlocks(batch: BlockBatch, count: number, table: ItemParamTable | undefined): Uint8Array {
+  const out = new Uint8Array(batchByteLength(BLOCK_RECORD_SIZE, batch.itemIds, count, table));
   const view = new DataView(out.buffer);
   let offset = 0;
   for (let index = 0; index < count; index += 1) {
@@ -227,15 +284,14 @@ function encodeBlocks(batch: BlockBatch, count: number): Uint8Array {
     view.setUint8(offset + 5, y & 0xff);
     view.setUint8(offset + 6, z & 0xff);
     view.setUint8(offset + 7, batch.rotation);
-    writeActorTail(view, offset + 8, batch.itemIds[index], batch.colors, index);
-    offset += BLOCK_RECORD_SIZE;
+    offset += 8 + writeActorTail(view, offset + 8, batch.itemIds[index], batch.colors, index, itemTail(table, batch.itemIds[index]));
   }
   return out;
 }
 
 /** Encode freely placed, scaled actors as mode 2 records. */
-function encodePlates(batch: PlateBatch, count: number): Uint8Array {
-  const out = new Uint8Array(count * PLATE_RECORD_SIZE);
+function encodePlates(batch: PlateBatch, count: number, table: ItemParamTable | undefined): Uint8Array {
+  const out = new Uint8Array(batchByteLength(PLATE_RECORD_SIZE, batch.itemIds, count, table));
   const view = new DataView(out.buffer);
   let offset = 0;
   for (let index = 0; index < count; index += 1) {
@@ -247,15 +303,14 @@ function encodePlates(batch: PlateBatch, count: number): Uint8Array {
       view.setFloat32(offset + 13 + axis * 4, batch.scale[axis], true);
       view.setFloat32(offset + 25 + axis * 4, batch.rotation[axis], true);
     }
-    writeActorTail(view, offset + 37, batch.itemIds[index], batch.colors, index);
-    offset += PLATE_RECORD_SIZE;
+    offset += 37 + writeActorTail(view, offset + 37, batch.itemIds[index], batch.colors, index, itemTail(table, batch.itemIds[index]));
   }
   return out;
 }
 
 /** Encode freely placed actors that each carry their own scale, as mode 2. */
-function encodeBoxes(batch: BoxBatch, count: number): Uint8Array {
-  const out = new Uint8Array(count * PLATE_RECORD_SIZE);
+function encodeBoxes(batch: BoxBatch, count: number, table: ItemParamTable | undefined): Uint8Array {
+  const out = new Uint8Array(batchByteLength(PLATE_RECORD_SIZE, batch.itemIds, count, table));
   const view = new DataView(out.buffer);
   let offset = 0;
   for (let index = 0; index < count; index += 1) {
@@ -267,24 +322,23 @@ function encodeBoxes(batch: BoxBatch, count: number): Uint8Array {
       view.setFloat32(offset + 13 + axis * 4, batch.scales[index * 3 + axis], true);
       view.setFloat32(offset + 25 + axis * 4, batch.rotation[axis], true);
     }
-    writeActorTail(view, offset + 37, batch.itemIds[index], batch.colors, index);
-    offset += PLATE_RECORD_SIZE;
+    offset += 37 + writeActorTail(view, offset + 37, batch.itemIds[index], batch.colors, index, itemTail(table, batch.itemIds[index]));
   }
   return out;
 }
 
-function encodeOne(batch: ActorBatch): { bytes: Uint8Array; count: number } {
+function encodeOne(batch: ActorBatch, table: ItemParamTable | undefined): { bytes: Uint8Array; count: number } {
   const count = blockCount(batch);
-  if (batch.kind === "blocks") return { bytes: encodeBlocks(batch, count), count };
-  if (batch.kind === "plates") return { bytes: encodePlates(batch, count), count };
-  return { bytes: encodeBoxes(batch, count), count };
+  if (batch.kind === "blocks") return { bytes: encodeBlocks(batch, count, table), count };
+  if (batch.kind === "plates") return { bytes: encodePlates(batch, count, table), count };
+  return { bytes: encodeBoxes(batch, count, table), count };
 }
 
-function encodeBatch(batches: ActorBatches): { bytes: Uint8Array; count: number } {
+function encodeBatch(batches: ActorBatches, table: ItemParamTable | undefined): { bytes: Uint8Array; count: number } {
   const parts: Uint8Array[] = [];
   let count = 0;
   for (const batch of batchList(batches)) {
-    const encoded = encodeOne(batch);
+    const encoded = encodeOne(batch, table);
     parts.push(encoded.bytes);
     count += encoded.count;
   }
@@ -356,7 +410,7 @@ async function seal(gameMode: number, fileVersion: number, payload: Uint8Array):
 
 /** Write a map whose only contents are `batch`. */
 export async function buildBlankMap(batch: ActorBatches, options: BlankMapOptions = DEFAULT_BLANK_MAP): Promise<WrittenMap> {
-  const { bytes: actors, count } = encodeBatch(batch);
+  const { bytes: actors, count } = encodeBatch(batch, options.itemParams);
   const payload = concat([
     serializeFString(options.mapName),
     Uint8Array.of(options.mapSize & 0xff),
@@ -393,9 +447,10 @@ export interface AppendResult extends WrittenMap {
 export async function appendBlocks(
   sourceBytes: Uint8Array,
   batch: ActorBatches,
+  itemParams?: ItemParamTable,
   limits: ParseLimits = DEFAULT_LIMITS,
 ): Promise<AppendResult> {
-  const { bytes: actors, count } = encodeBatch(batch);
+  const { bytes: actors, count } = encodeBatch(batch, itemParams);
   const map = parsePayload(await decryptUgcFile(sourceBytes), limits);
   if (map.header.fileVersion < 6) {
     throw new UgcMapError(`file version ${map.header.fileVersion} stores no per-actor parameters, so it cannot carry painted blocks`);
@@ -453,8 +508,23 @@ export interface ActorSpec {
   itemId: number;
   /** 0 for a plain unconnected actor, which is what the game writes. */
   actorId?: number;
-  /** Paint colour bytes, or null to write no parameters at all. */
+  /**
+   * Paint colour bytes, or null for an actor nobody has dyed.
+   *
+   * Null is white, not "no parameters": the game stores `(1, 1, 1)` for every
+   * item whose build menu offers no dye picker, and reads the three floats back
+   * unconditionally. See the module comment.
+   */
   color: readonly [number, number, number] | null;
+  /**
+   * The floats that follow the dye -- this item's `CustomProperty` values.
+   *
+   * Omitted means the item has none. Getting the *length* wrong is what matters:
+   * the game indexes this array by the item's property order without a bounds
+   * check, so a 伤害区 written with no `ValueFactor` reads whatever is past the
+   * array as its damage multiplier.
+   */
+  params?: readonly number[];
 }
 
 /**
@@ -470,8 +540,25 @@ export interface ActorEditSpec {
   index: number;
   transform?: TransformSpec;
   itemId?: number;
+  /**
+   * A new `Ord` for a record that had none.
+   *
+   * The relationship maps address actors by this number, so an actor the user
+   * has just connected needs one even though nothing about it moved. Changing
+   * one an actor already had would re-point every link naming it, so callers
+   * only ever hand out fresh IDs.
+   */
+  actorId?: number;
   /** Rewrites the leading three parameters; any beyond them survive. */
   color?: readonly [number, number, number];
+  /**
+   * Rewrites everything *after* the dye: the item's custom properties.
+   *
+   * The two halves are separate because they are edited separately -- a repaint
+   * must not disturb a 血量 the editor never showed, and setting a 血量 must not
+   * round-trip a dye through bytes. Omitted keeps whatever the source stored.
+   */
+  params?: readonly number[];
 }
 
 /** Map-wide fields an editor can change without touching a single actor. */
@@ -489,6 +576,16 @@ export interface EditPlan {
   edited?: readonly ActorEditSpec[];
   added?: readonly ActorSpec[];
   header?: MapHeaderPatch;
+  /**
+   * The relationship maps the written file should have, replacing the source's.
+   *
+   * Omitted means "keep the source's bytes", which is right for a plan that
+   * touches no linked actor and is what preserves the byte-for-byte invariant.
+   * Supplied, it is the *complete* set rather than a delta: a link is a fact
+   * about two actors, and expressing "the ones that survive" as a delta means
+   * every caller re-deriving which endpoints a deletion took with it.
+   */
+  links?: MapLinks;
 }
 
 export interface EditResult extends WrittenMap {
@@ -496,6 +593,12 @@ export interface EditResult extends WrittenMap {
   deletedCount: number;
   editedCount: number;
   addedCount: number;
+  /** Untouched records whose parameter array was too short to be loadable. */
+  repairedCount: number;
+  /** Connected pairs the written file carries: 传送门 and 机关门套件. */
+  pairCount: number;
+  /** Main-child groups the written file carries. */
+  groupCount: number;
 }
 
 function requireInteger(value: number, min: number, max: number, label: string): number {
@@ -527,7 +630,13 @@ function encodeTransformSpec(spec: TransformSpec, label: string): Uint8Array {
   requireFinite3(spec.location, `${label} location`);
   requireFinite3(spec.scale, `${label} scale`);
   requireFinite3(spec.rotation, `${label} rotation`);
-  if (spec.scale.some((axis) => axis === 0)) throw new UgcMapError(`${label} scale cannot be zero on any axis`);
+  // A zero scale is allowed here, unlike in the batch encoders above, and the
+  // difference is who is asking. A batch is generated -- a picture cut into
+  // tiles, a model cut into boxes -- and one zero-scaled tile among a hundred
+  // thousand is a bug in the generator that nobody would ever find by eye. A
+  // record from the editor was typed or dragged by a person, one at a time, who
+  // can see the result; flattening a block so the game draws nothing is a thing
+  // they may legitimately want, and the float has somewhere to put it.
   const out = new Uint8Array(TRANSFORM_SIZE[2]);
   const view = new DataView(out.buffer);
   view.setUint8(0, 2);
@@ -556,20 +665,30 @@ function encodeActorTail(itemId: number, actorId: number, unknownValue: bigint, 
 /**
  * The parameter array a paint colour produces.
  *
- * Only the leading three are the dye; anything the source stored past them
- * belongs to the item and is carried through, because nothing here knows what
- * it means.
+ * The dye is always written -- an undyed actor is white, not parameterless --
+ * and `tail` is whatever belongs after it: the item's custom properties for a
+ * new actor, or the source record's own parameters past the dye for an edited
+ * one, which is how a value this editor cannot show survives being repainted.
  */
-function dyeParams(color: readonly [number, number, number], source: readonly number[], label: string): number[] {
-  const dye = color.map((channel, axis) => requireInteger(channel, 0, 255, `${label} colour channel ${axis}`) / 255);
-  return source.length > PARAM_COUNT ? [...dye, ...source.slice(PARAM_COUNT)] : dye;
+function dyeParams(color: readonly [number, number, number] | null, tail: readonly number[], label: string): number[] {
+  const dye = (color ?? UNDYED).map((channel, axis) => requireInteger(channel, 0, 255, `${label} colour channel ${axis}`) / 255);
+  for (const value of tail) {
+    if (!Number.isFinite(value)) throw new UgcMapError(`${label} custom parameter must be finite`);
+  }
+  return [...dye, ...tail];
 }
 
 function encodeActorSpec(spec: ActorSpec, label: string): Uint8Array {
   return concat([
     encodeTransformSpec(spec.transform, label),
-    encodeActorTail(spec.itemId, spec.actorId ?? 0, 0n, spec.color === null ? [] : dyeParams(spec.color, [], label), label),
+    encodeActorTail(spec.itemId, spec.actorId ?? 0, 0n, dyeParams(spec.color, spec.params ?? EMPTY_TAIL, label), label),
   ]);
+}
+
+/** The bytes of a source record's transform, whichever mode it uses. */
+function sourceTransform(map: UgcMap, index: number): Uint8Array {
+  const start = map.actorOffsets[index];
+  return map.plaintext.subarray(start, start + TRANSFORM_SIZE[map.actors[index].transform.mode]);
 }
 
 /** Re-encode one source record with an edit applied, copying what it can. */
@@ -578,18 +697,59 @@ function editedRecord(map: UgcMap, edit: ActorEditSpec): Uint8Array {
   const label = `edited actor[${edit.index}]`;
   const tail = encodeActorTail(
     edit.itemId ?? source.itemId,
-    source.actorId,
+    edit.actorId ?? source.actorId,
     source.unknownValue,
-    edit.color ? dyeParams(edit.color, source.params, label) : source.params,
+    editedParams(source.params, edit, label),
     label,
   );
   // No transform in the edit means "keep these bytes". Re-deriving one from the
   // parsed values would be exact for modes 1 and 2, but mode 3's byte scale has
   // no home in `TransformSpec` at all, and copying is shorter than special-casing.
-  const transform = edit.transform
-    ? encodeTransformSpec(edit.transform, label)
-    : map.plaintext.subarray(map.actorOffsets[edit.index], map.actorOffsets[edit.index] + TRANSFORM_SIZE[source.transform.mode]);
+  const transform = edit.transform ? encodeTransformSpec(edit.transform, label) : sourceTransform(map, edit.index);
   return concat([transform, tail]);
+}
+
+/**
+ * A parameter array with the dye the game always writes put back.
+ *
+ * The game cannot produce a record with fewer than three parameters, so one is
+ * damage -- and the only known source of it is an earlier build of this editor,
+ * which wrote an empty array for every item the build menu will not dye. Such a
+ * map crashes the game on load, so it is repaired rather than copied forward.
+ * Anything shorter than the dye is dropped rather than shifted: a partial dye
+ * has no meaning to move up.
+ */
+function repairedParams(params: readonly number[]): readonly number[] {
+  return params.length >= PARAM_COUNT ? params : [...UNDYED.map((channel) => channel / 255)];
+}
+
+/**
+ * One record's parameter array with whichever halves the edit replaced.
+ *
+ * The dye and the custom tail are independent: an edit that names neither gets
+ * the source's array back untouched (so a mode 3 record's floats are not even
+ * re-rounded), one that names the colour keeps the tail, and one that names the
+ * parameters keeps the dye exactly as the file stored it rather than putting it
+ * through a byte.
+ */
+function editedParams(source: readonly number[], edit: ActorEditSpec, label: string): readonly number[] {
+  if (!edit.color && !edit.params) return repairedParams(source);
+  const repaired = repairedParams(source);
+  const tail = edit.params ?? repaired.slice(PARAM_COUNT);
+  for (const value of tail) {
+    if (!Number.isFinite(value)) throw new UgcMapError(`${label} custom parameter must be finite`);
+  }
+  if (!edit.color) return [...repaired.slice(0, PARAM_COUNT), ...tail];
+  return dyeParams(edit.color, tail, label);
+}
+
+/** Re-encode an untouched record whose parameter array the game would reject. */
+function repairedRecord(map: UgcMap, index: number): Uint8Array {
+  const source = map.actors[index];
+  return concat([
+    sourceTransform(map, index),
+    encodeActorTail(source.itemId, source.actorId, source.unknownValue, repairedParams(source.params), `actor[${index}]`),
+  ]);
 }
 
 function patchLevelIndices(suffix: Uint8Array, header: MapHeaderPatch): Uint8Array {
@@ -600,6 +760,73 @@ function patchLevelIndices(suffix: Uint8Array, header: MapHeaderPatch): Uint8Arr
   if (header.skyLevelNameIndex !== undefined) view.setInt32(0, header.skyLevelNameIndex, true);
   if (header.groundNameIndex !== undefined) view.setInt32(4, header.groundNameIndex, true);
   return patched;
+}
+
+/**
+ * Serialize the two relationship maps.
+ *
+ * `TMap<int32, int32>` then `TMap<int32, TArray<int32>>`, both as a count
+ * followed by their entries -- and both in the order given, because the child
+ * list of a 小兵出生点 *is* the patrol route. Neither map exists in a file old
+ * enough not to have it, hence the version gates rather than "write an empty
+ * one and let the reader shrug".
+ */
+function encodeLinks(links: MapLinks, fileVersion: number): Uint8Array {
+  const parts: Uint8Array[] = [];
+  if (fileVersion >= 5) {
+    parts.push(int32(links.pairs.length));
+    for (const [main, partner] of links.pairs) parts.push(int32(main), int32(partner));
+  }
+  if (fileVersion >= 6) {
+    parts.push(int32(links.groups.length));
+    for (const group of links.groups) {
+      parts.push(int32(group.main), int32(group.children.length));
+      for (const child of group.children) parts.push(int32(child));
+    }
+  }
+  return concat(parts);
+}
+
+/**
+ * Refuse a link that points at an actor the file will not contain.
+ *
+ * A dangling `Ord` is the failure this whole path exists to prevent: the game
+ * resolves a pair by looking its partner up among the actors it spawned, and an
+ * ID nobody claims is a lookup that returns nothing at exactly the moment the
+ * map is being built. The caller computing which links survive a deletion is
+ * doing real work with real bugs in it, so the writer checks rather than trusts.
+ *
+ * Zero is rejected for the same reason it is the default: it is what every
+ * unconnected block carries, so a link to it names thousands of actors at once.
+ */
+function validateLinks(links: MapLinks, liveIds: Set<number>): void {
+  const require = (id: number, what: string): void => {
+    if (id === 0) throw new UgcMapError(`${what} names actor ID 0, which is what an unconnected actor carries`);
+    if (!liveIds.has(id)) throw new UgcMapError(`${what} names actor ID ${id}, which no actor in the written file has`);
+  };
+  const claimed = new Set<number>();
+  for (const [main, partner] of links.pairs) {
+    require(main, "connected pair");
+    require(partner, "connected pair");
+    if (main === partner) throw new UgcMapError(`actor ID ${main} is paired with itself`);
+    // One partner, one owner: the game reads the map as `TMap<int32, int32>`,
+    // so a repeated key silently loses every entry but the last.
+    if (claimed.has(main)) throw new UgcMapError(`actor ID ${main} appears as the key of two connected pairs`);
+    claimed.add(main);
+  }
+  const mains = new Set<number>();
+  for (const group of links.groups) {
+    require(group.main, "actor group");
+    if (mains.has(group.main)) throw new UgcMapError(`actor ID ${group.main} is the main of two groups`);
+    mains.add(group.main);
+    const seen = new Set<number>();
+    for (const child of group.children) {
+      require(child, `group of actor ${group.main}`);
+      if (child === group.main) throw new UgcMapError(`actor ID ${child} is its own group's child`);
+      if (seen.has(child)) throw new UgcMapError(`actor ID ${child} appears twice in the group of ${group.main}`);
+      seen.add(child);
+    }
+  }
 }
 
 /** Where the actor array's own bytes come from, per source index. */
@@ -628,6 +855,13 @@ function planIndex(plan: EditPlan, actorCount: number): { deleted: Set<number>; 
  * array is spliced too, so an empty plan reproduces the source byte for byte --
  * which is the check that the offsets are right, exactly as it is for
  * `appendBlocks`.
+ *
+ * The one exception is a record whose parameter array is shorter than the dye.
+ * No build of the game writes one, so it can only have come from an earlier
+ * build of this editor, and leaving it alone means the map goes on crashing the
+ * game however many times it is re-saved. Those are re-encoded and counted in
+ * `repairedCount` so the caller can say so; a file the game wrote has none, and
+ * the byte-for-byte invariant is untouched for every such file.
  */
 export async function applyEdits(
   sourceBytes: Uint8Array,
@@ -645,15 +879,29 @@ export async function applyEdits(
   const added = plan.added ?? [];
 
   const parts: Uint8Array[] = [];
+  // Every actor ID the written file will contain, for `validateLinks`. Built
+  // here rather than after the fact because it is exactly the set of records
+  // this loop decides to keep.
+  const liveIds = new Set<number>();
   let count = 0;
+  let repairedCount = 0;
   for (let index = 0; index < map.actors.length; index += 1) {
     if (deleted.has(index)) continue;
     const edit = edits.get(index);
-    parts.push(edit ? editedRecord(map, edit) : map.plaintext.subarray(map.actorOffsets[index], map.actorOffsets[index + 1]));
+    if (edit) parts.push(editedRecord(map, edit));
+    else if (map.actors[index].params.length < PARAM_COUNT) {
+      parts.push(repairedRecord(map, index));
+      repairedCount += 1;
+    } else parts.push(map.plaintext.subarray(map.actorOffsets[index], map.actorOffsets[index + 1]));
+    // The `Ord` the written record will carry, which an edit may have supplied
+    // for a source actor that had none.
+    const actorId = edit?.actorId ?? map.actors[index].actorId;
+    if (actorId !== 0) liveIds.add(actorId);
     count += 1;
   }
   added.forEach((spec, ordinal) => {
     parts.push(encodeActorSpec(spec, `added actor[${ordinal}]`));
+    if (spec.actorId) liveIds.add(spec.actorId);
     count += 1;
   });
   if (count > MAX_ACTOR_COUNT) throw new UgcMapError(`${count} actors overflow the int32 actor count`);
@@ -669,8 +917,9 @@ export async function applyEdits(
   // thousand records, and spreading that many arguments overflows the stack.
   const sections: Uint8Array[] = [prefix, int32(count)];
   for (const part of parts) sections.push(part);
-  sections.push(patchLevelIndices(map.plaintext.subarray(map.sections.actorsEnd, map.sections.logicalEnd), header));
+  sections.push(suffixBytes(map, plan, header));
 
+  const links = plan.links ?? map.links;
   return {
     bytes: await seal(gameMode, map.header.fileVersion, concat(sections)),
     actorCount: count,
@@ -678,25 +927,53 @@ export async function applyEdits(
     deletedCount: deleted.size,
     editedCount: edits.size,
     addedCount: added.length,
+    repairedCount,
+    pairCount: links.pairs.length,
+    groupCount: links.groups.length,
     mapSize,
     gameMode,
     fileVersion: map.header.fileVersion,
   };
+
+  /**
+   * Everything after the actor array: the two level presets, the relationship
+   * maps, and the navigation blob.
+   *
+   * The whole run is copied verbatim unless the plan replaces the links, so a
+   * plan that touches no relationship cannot perturb a single byte of the half
+   * megabyte of Detour data sitting behind them.
+   */
+  function suffixBytes(source: UgcMap, editPlan: EditPlan, patch: MapHeaderPatch): Uint8Array {
+    const { actorsEnd, linksStart, linksEnd, logicalEnd } = source.sections;
+    if (!editPlan.links) return patchLevelIndices(source.plaintext.subarray(actorsEnd, logicalEnd), patch);
+    validateLinks(editPlan.links, liveIds);
+    return concat([
+      patchLevelIndices(source.plaintext.subarray(actorsEnd, linksStart), patch),
+      encodeLinks(editPlan.links, source.header.fileVersion),
+      source.plaintext.subarray(linksEnd, logicalEnd),
+    ]);
+  }
 }
 
-/** Write a fresh map whose contents are exactly `actors`. */
+/** Write a fresh map whose contents are exactly `actors`, and their links. */
 export async function writeMapFromSpecs(
   actors: readonly ActorSpec[],
   options: BlankMapOptions = DEFAULT_BLANK_MAP,
+  links: MapLinks = EMPTY_LINKS,
 ): Promise<WrittenMap> {
   const mapSize = requireInteger(options.mapSize, 0, 0xff, "map size");
   const sections: Uint8Array[] = [serializeFString(options.mapName), Uint8Array.of(mapSize), int32(actors.length)];
-  actors.forEach((spec, index) => sections.push(encodeActorSpec(spec, `actor[${index}]`)));
+  // A spec that names no custom parameters falls back to the item table, so a
+  // caller assembling actors by hand cannot forget the tail an item needs.
+  actors.forEach((spec, index) => sections.push(encodeActorSpec(
+    spec.params ? spec : { ...spec, params: itemTail(options.itemParams, spec.itemId) },
+    `actor[${index}]`,
+  )));
+  validateLinks(links, new Set(actors.map((spec) => spec.actorId ?? 0).filter((id) => id !== 0)));
   sections.push(
     int32(options.skyLevelNameIndex),
     int32(options.groundNameIndex),
-    int32(0), // connect actor ID map
-    int32(0), // main-child actor ID map
+    encodeLinks(links, FILE_VERSION),
     int32(0), // version 7 navigation blob
   );
   return {

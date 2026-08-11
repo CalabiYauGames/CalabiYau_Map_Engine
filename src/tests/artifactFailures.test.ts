@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NoColorSpace, SRGBColorSpace } from "three";
+import { loadIconLibrary, ICON_INDEX_URL } from "../api/loadIconLibrary";
 import { loadItemCatalog } from "../api/loadItemCatalog";
 import { loadTextureLibrary, TEXTURE_INDEX_URL } from "../api/loadTextureLibrary";
 
@@ -167,8 +168,26 @@ describe("baked library failures", () => {
   it("carries the same distinction on the JSON-only libraries", async () => {
     stubFetch({});
     expect((await loadItemCatalog()).failure?.kind).toBe("absent");
+    expect((await loadIconLibrary()).failure?.kind).toBe("absent");
     vi.unstubAllGlobals();
     stubFetch({ "/artifacts/items-v1.json": { schemaVersion: 99, items: [] } });
     expect((await loadItemCatalog()).failure?.kind).toBe("invalid");
+  });
+
+  it("turns the icon index into the URLs an img tag can name", async () => {
+    // The index says where each icon is relative to the artifact root, which
+    // is not where the index itself lives -- resolving it against the index's
+    // own folder would look for icon-v1/icon-v1/1.png.
+    stubFetch({
+      [ICON_INDEX_URL]: {
+        schemaVersion: 1,
+        sizeCap: 128,
+        icons: [{ id: 1, url: "icon-v1/1.png", width: 100, height: 100, byteLength: 8 }],
+      },
+    });
+    const result = await loadIconLibrary();
+    expect(result.failure).toBeNull();
+    expect(result.value?.urlById.get(1)).toBe("/artifacts/icon-v1/1.png");
+    expect(result.value?.urlById.get(2)).toBeUndefined();
   });
 });

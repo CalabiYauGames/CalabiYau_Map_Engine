@@ -1,11 +1,65 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { ChevronDown, ChevronRight, File, Folder, FolderOpen, FolderPlus, HardDrive, RefreshCw, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  ChevronDown,
+  ChevronRight,
+  ClipboardPaste,
+  Copy,
+  File,
+  FileInput,
+  FilePlus2,
+  Folder,
+  FolderOpen,
+  FolderPlus,
+  HardDrive,
+  Pencil,
+  RefreshCw,
+  Scissors,
+  Trash2,
+  X,
+} from "lucide-react";
 import { listMapDirectory, listMaps } from "../api/listMaps";
 import { isAbortError, messageFor } from "../api/errorMessage";
 import type { MapSource, SourceRoot } from "../api/contracts";
+import { entryNameError, splitFileName, withMapExtension } from "../fs/entryNames";
+import {
+  createDirectory,
+  deleteEntries,
+  duplicateMapFile,
+  FileSystemSourceError,
+  renameEntry,
+  transferEntries,
+  type PathChange,
+} from "../fs/mapRoots";
+import { useMapSettingsStore } from "../state/mapSettingsStore";
+import { askConfirm } from "../state/confirmStore";
+import { mapNameError, settingsSummary } from "../tools/mapSettings";
 import { PanelResizer } from "./PanelResizer";
 import { requiresRootRefresh } from "./sourceBrowser";
-import { autoExpandTargets, directoryKey, mergeChildren, rootPathKey, sortRoots, type TreeChildren } from "./workspace/sourceTree";
+import { NameDialog } from "./workspace/NameDialog";
+import { createBlankProject } from "./workspace/newProject";
+import { TreeContextMenu, type TreeMenuItem } from "./workspace/TreeContextMenu";
+import {
+  autoExpandTargets,
+  directoryKey,
+  mergeChildren,
+  pathKeyForEntryId,
+  rootPathKey,
+  sortRoots,
+  type TreeChildren,
+} from "./workspace/sourceTree";
+import {
+  applySelectionClick,
+  canDropInto,
+  EMPTY_SELECTION,
+  flattenTree,
+  isUnderId,
+  newEntryTarget,
+  nodeForRoot,
+  pruneSelection,
+  toEntryRef,
+  type TreeNodeRef,
+  type TreeSelection,
+} from "./workspace/treeSelection";
 import type { WorkspaceMapEntry } from "./workspace/workspaceMaps";
 
 interface WorkspacePanelProps {
@@ -23,6 +77,12 @@ interface WorkspacePanelProps {
   onImportSource(source: MapSource): void;
   onOpenDialog(): void;
   onError(message: string): void;
+  /** Files that have just been renamed or moved, so open maps can follow them. */
+  onPathsChanged(changes: readonly PathChange[]): void;
+  /** Files that have just been deleted, folders included. */
+  onPathsRemoved(removedIds: readonly string[]): void;
+  /** A blank map was written: open it and start editing. */
+  onOpenProject(source: MapSource): void;
 }
 
 interface TreeNode extends TreeChildren {
@@ -32,10 +92,26 @@ interface TreeNode extends TreeChildren {
 interface TreeView {
   nodes: ReadonlyMap<string, TreeNode>;
   expandedPaths: readonly string[];
-  busy: boolean;
+  selected: ReadonlySet<string>;
+  /** Entries on the clipboard for a move, drawn faded until it is pasted. */
+  cut: ReadonlySet<string>;
+  dropTargetId: string | null;
   onToggle(pathKey: string, directoryId: string): void;
-  onImport(source: MapSource): void;
+  onSelect(node: TreeNodeRef, event: React.MouseEvent): void;
+  onOpen(node: TreeNodeRef): void;
+  onMenu(node: TreeNodeRef, event: React.MouseEvent): void;
+  onDragStart(node: TreeNodeRef, event: React.DragEvent): void;
+  onDragOver(node: TreeNodeRef, event: React.DragEvent): void;
+  onDragLeave(node: TreeNodeRef): void;
+  onDrop(node: TreeNodeRef, event: React.DragEvent): void;
+  onDragEnd(): void;
 }
+
+/** Which one-field dialog is up, and what it will act on. */
+type DialogState =
+  | { kind: "new-folder"; directoryId: string }
+  | { kind: "new-project"; directoryId: string }
+  | { kind: "rename"; node: TreeNodeRef };
 
 const EMPTY_NODE: TreeNode = { status: "loading", directories: [], sources: [] };
 
@@ -48,45 +124,108 @@ function originLabel(entry: WorkspaceMapEntry): string {
   return entry.origin.kind === "source" ? entry.origin.relativePath : entry.origin.fileName;
 }
 
-function DirectoryBranch({ pathKey, directoryId, name, detail, depth, isRoot, tree }: {
-  pathKey: string;
-  directoryId: string;
-  name: string;
+/**
+ * What went wrong, in words.
+ *
+ * `messageFor` prefixes an error's code, which is right for an API fault nobody
+ * can act on without it and wrong for these: "「地图.data」已存在" is the whole
+ * message, and "NAME_TAKEN: " in front of it is noise.
+ */
+function reasonFor(error: unknown): string {
+  return error instanceof FileSystemSourceError ? error.message : messageFor(error);
+}
+
+/** The row's own classes: what it is, and what is being done to it. */
+function rowClasses(node: TreeNodeRef, tree: TreeView, extra: string): string {
+  return [
+    "tree-row",
+    extra,
+    tree.selected.has(node.id) ? "is-selected" : "",
+    tree.cut.has(node.id) ? "is-cut" : "",
+    tree.dropTargetId === node.id ? "is-drop-target" : "",
+  ].filter(Boolean).join(" ");
+}
+
+/** The handlers every row shares: selection, the menu, and dragging. */
+function rowHandlers(node: TreeNodeRef, tree: TreeView) {
+  return {
+    draggable: !node.isRoot,
+    onClick: (event: React.MouseEvent) => tree.onSelect(node, event),
+    onDoubleClick: () => tree.onOpen(node),
+    onContextMenu: (event: React.MouseEvent) => tree.onMenu(node, event),
+    onDragStart: (event: React.DragEvent) => tree.onDragStart(node, event),
+    onDragOver: (event: React.DragEvent) => tree.onDragOver(node, event),
+    onDragLeave: () => tree.onDragLeave(node),
+    onDrop: (event: React.DragEvent) => tree.onDrop(node, event),
+    onDragEnd: () => tree.onDragEnd(),
+  };
+}
+
+function DirectoryBranch({ node, detail, depth, tree }: {
+  node: TreeNodeRef;
   detail?: string;
   depth: number;
-  isRoot: boolean;
   tree: TreeView;
 }) {
+  const pathKey = pathKeyForEntryId(node.id);
   const expanded = tree.expandedPaths.includes(pathKey);
-  const node = tree.nodes.get(pathKey);
-  const empty = node?.status === "loaded" && node.directories.length === 0 && node.sources.length === 0;
-  return <li className="tree-item" role="treeitem" aria-expanded={expanded}>
-    <button className="tree-row" type="button" style={indent(depth)} title={detail ?? name} onClick={() => tree.onToggle(pathKey, directoryId)}>
+  const treeNode = tree.nodes.get(pathKey);
+  const empty = treeNode?.status === "loaded" && treeNode.directories.length === 0 && treeNode.sources.length === 0;
+  return <li className="tree-item" role="treeitem" aria-expanded={expanded} aria-selected={tree.selected.has(node.id)}>
+    <button
+      className={rowClasses(node, tree, "")}
+      type="button"
+      style={indent(depth)}
+      title={detail ?? node.name}
+      {...rowHandlers(node, tree)}
+    >
       <span className="tree-twisty" aria-hidden="true">{expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}</span>
-      <span className="tree-icon" aria-hidden="true">{isRoot ? <HardDrive size={14} /> : expanded ? <FolderOpen size={14} /> : <Folder size={14} />}</span>
-      <span className="tree-label">{name}</span>
+      <span className="tree-icon" aria-hidden="true">{node.isRoot ? <HardDrive size={14} /> : expanded ? <FolderOpen size={14} /> : <Folder size={14} />}</span>
+      <span className="tree-label">{node.name}</span>
     </button>
     {expanded ? <ul className="tree-group" role="group">
-      {node?.status === "loading" ? <li className="tree-hint" style={indent(depth + 1)}>正在读取...</li> : null}
-      {node?.status === "error" ? <li className="tree-hint is-error" style={indent(depth + 1)}>目录读取失败</li> : null}
+      {treeNode?.status === "loading" ? <li className="tree-hint" style={indent(depth + 1)}>正在读取...</li> : null}
+      {treeNode?.status === "error" ? <li className="tree-hint is-error" style={indent(depth + 1)}>目录读取失败</li> : null}
       {empty ? <li className="tree-hint" style={indent(depth + 1)}>空目录</li> : null}
-      {node?.directories.map((child) => <DirectoryBranch
+      {treeNode?.directories.map((child) => <DirectoryBranch
         key={child.directoryId}
-        pathKey={directoryKey(child)}
-        directoryId={child.directoryId}
-        name={child.name}
+        node={{
+          kind: "directory",
+          id: child.directoryId,
+          name: child.name,
+          rootId: child.rootId,
+          relativePath: child.relativePath,
+          parentDirectoryId: child.parentDirectoryId,
+          isRoot: false,
+        }}
         detail={child.relativePath || child.name}
         depth={depth + 1}
-        isRoot={false}
         tree={tree}
       />)}
-      {node?.sources.map((source) => <li className="tree-item" role="treeitem" key={source.sourceId}>
-        <button className="tree-row tree-row--file" type="button" style={indent(depth + 1)} disabled={tree.busy} title={source.relativePath ?? source.name} onClick={() => tree.onImport(source)}>
-          <span className="tree-twisty" aria-hidden="true" />
-          <span className="tree-icon" aria-hidden="true"><File size={14} /></span>
-          <span className="tree-label">{source.name}</span>
-        </button>
-      </li>)}
+      {treeNode?.sources.map((source) => {
+        const leaf: TreeNodeRef = {
+          kind: "file",
+          id: source.sourceId,
+          name: source.name,
+          rootId: node.rootId,
+          relativePath: source.relativePath ?? source.name,
+          parentDirectoryId: node.id,
+          isRoot: false,
+        };
+        return <li className="tree-item" role="treeitem" aria-selected={tree.selected.has(leaf.id)} key={source.sourceId}>
+          <button
+            className={rowClasses(leaf, tree, "tree-row--file")}
+            type="button"
+            style={indent(depth + 1)}
+            title={`${source.relativePath ?? source.name}（双击打开）`}
+            {...rowHandlers(leaf, tree)}
+          >
+            <span className="tree-twisty" aria-hidden="true" />
+            <span className="tree-icon" aria-hidden="true"><File size={14} /></span>
+            <span className="tree-label">{source.name}</span>
+          </button>
+        </li>;
+      })}
     </ul> : null}
   </li>;
 }
@@ -99,15 +238,38 @@ function DirectoryBranch({ pathKey, directoryId, name, detail, depth, isRoot, tr
  * below fetches one level at a time through the same endpoints the open dialog
  * uses, and keeps its fetched nodes in component state because the server hands
  * out a new `directoryId` for every process.
+ *
+ * The tree is also where map files are managed -- created, renamed, moved,
+ * duplicated and deleted -- because it is the only place that shows where they
+ * actually live. A click selects rather than opens, the way a file manager
+ * does: opening a map compiles tens of megabytes, which is not what someone
+ * reaching for the third file in a row of five is asking for. Double-click
+ * opens; the commands act on the selection.
  */
 export function WorkspacePanel(props: WorkspacePanelProps) {
-  const { expandedPaths, onError, onToggleExpanded, onWidthChange } = props;
+  const { busy, expandedPaths, onError, onImportSource, onOpenProject, onPathsChanged, onPathsRemoved, onToggleExpanded, onWidthChange } = props;
+  const mapSettings = useMapSettingsStore((state) => state.settings);
   const [roots, setRoots] = useState<SourceRoot[] | null>(null);
   const [nodes, setNodes] = useState<ReadonlyMap<string, TreeNode>>(() => new Map());
+  const [selection, setSelection] = useState<TreeSelection>(EMPTY_SELECTION);
+  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  const [dialog, setDialog] = useState<DialogState | null>(null);
+  const [clipboard, setClipboard] = useState<{ mode: "cut" | "copy"; refs: TreeNodeRef[] } | null>(null);
+  const [dropTargetId, setDropTargetId] = useState<string | null>(null);
+  /** True while a filesystem command is running, so a second cannot start. */
+  const [working, setWorking] = useState(false);
   const panelRef = useRef<HTMLElement>(null);
   const abortRef = useRef<AbortController | null>(null);
   const expandedRef = useRef(expandedPaths);
   expandedRef.current = expandedPaths;
+  /**
+   * What is being dragged.
+   *
+   * On a ref rather than in `dataTransfer`, which is write-only until the drop:
+   * `dragover` has to know whether these rows may land here to say so, and it
+   * cannot read what it is carrying.
+   */
+  const dragRef = useRef<TreeNodeRef[]>([]);
 
   const loadDirectory = useCallback(async (pathKey: string, directoryId: string): Promise<void> => {
     const abort = abortRef.current;
@@ -166,12 +328,369 @@ export function WorkspacePanel(props: WorkspacePanelProps) {
     if (!expanded) void loadDirectory(pathKey, directoryId);
   }, [loadDirectory, onToggleExpanded]);
 
+  /* ------------------------------------------------------------------ *
+   * What is on screen, and what is selected
+   * ------------------------------------------------------------------ */
+
+  const rows = useMemo(
+    () => flattenTree(roots ?? [], (pathKey) => nodes.get(pathKey), expandedPaths),
+    [expandedPaths, nodes, roots],
+  );
+  const order = useMemo(() => rows.map((row) => row.id), [rows]);
+  const rowById = useMemo(() => new Map(rows.map((row) => [row.id, row])), [rows]);
+  /** Every map file the tree has read, so a row can be opened as the source it is. */
+  const sourceById = useMemo(() => {
+    const map = new Map<string, MapSource>();
+    for (const node of nodes.values()) for (const source of node.sources) map.set(source.sourceId, source);
+    return map;
+  }, [nodes]);
+  const selectedNodes = useMemo(
+    () => selection.ids.map((id) => rowById.get(id)).filter((node): node is TreeNodeRef => node !== undefined),
+    [rowById, selection],
+  );
+  const defaultDirectoryId = useMemo(
+    () => roots?.find((root) => root.available && root.directoryId)?.directoryId ?? null,
+    [roots],
+  );
+  const commandTarget = useMemo(
+    () => newEntryTarget(selectedNodes, defaultDirectoryId),
+    [defaultDirectoryId, selectedNodes],
+  );
+
+  // Rows that have gone -- deleted, or inside a folder that was collapsed --
+  // must not stay selected: every command reads the selection, and one aimed at
+  // something no longer on screen is aimed at nothing.
+  useEffect(() => { setSelection((current) => pruneSelection(current, order)); }, [order]);
+
+  /* ------------------------------------------------------------------ *
+   * File commands
+   * ------------------------------------------------------------------ */
+
+  /** Re-read the folders a command touched, ignoring ones never opened. */
+  const refreshDirectories = useCallback(async (directoryIds: readonly (string | null)[]): Promise<void> => {
+    const seen = new Set<string>();
+    for (const directoryId of directoryIds) {
+      if (!directoryId || seen.has(directoryId)) continue;
+      seen.add(directoryId);
+      await loadDirectory(pathKeyForEntryId(directoryId), directoryId);
+    }
+  }, [loadDirectory]);
+
+  /**
+   * Run one filesystem command; false when it failed and was reported.
+   *
+   * Serialised on `working` because these are not independent: two renames of
+   * the same folder, or a delete racing the refresh that follows a move, would
+   * each be reading a tree the other has already changed.
+   */
+  const run = useCallback(async (label: string, action: () => Promise<void>): Promise<boolean> => {
+    setWorking(true);
+    try {
+      await action();
+      return true;
+    } catch (caught) {
+      if (!isAbortError(caught)) onError(`${label}失败：${reasonFor(caught)}`);
+      return false;
+    } finally {
+      setWorking(false);
+    }
+  }, [onError]);
+
+  const openNode = useCallback((node: TreeNodeRef) => {
+    if (node.kind !== "file" || busy) return;
+    const source = sourceById.get(node.id);
+    if (source) onImportSource(source);
+  }, [busy, onImportSource, sourceById]);
+
+  const createFolder = useCallback((directoryId: string, name: string) => run("新建文件夹", async () => {
+    const created = await createDirectory(directoryId, name);
+    onToggleExpanded(pathKeyForEntryId(directoryId), true);
+    await refreshDirectories([directoryId]);
+    setSelection({ ids: [created.directoryId], anchorId: created.directoryId });
+  }), [onToggleExpanded, refreshDirectories, run]);
+
+  const createProject = useCallback((directoryId: string, mapName: string) => run("新建项目", async () => {
+    const settings = { ...useMapSettingsStore.getState().settings, mapName };
+    const created = await createBlankProject(directoryId, settings, new Date());
+    onToggleExpanded(pathKeyForEntryId(directoryId), true);
+    await refreshDirectories([directoryId]);
+    setSelection({ ids: [created.sourceId], anchorId: created.sourceId });
+    onOpenProject(created);
+  }), [onOpenProject, onToggleExpanded, refreshDirectories, run]);
+
+  const renameNode = useCallback((node: TreeNodeRef, nextName: string) => run("重命名", async () => {
+    const wasExpanded = expandedRef.current.includes(pathKeyForEntryId(node.id));
+    const change = await renameEntry(toEntryRef(node), node.kind === "file" ? withMapExtension(nextName) : nextName);
+    onPathsChanged([change]);
+    await refreshDirectories([node.parentDirectoryId]);
+    // The unfolded key holds the old path, so the folder would fold itself the
+    // moment it was renamed; App remaps the key and this refills it.
+    if (node.kind === "directory" && wasExpanded) {
+      onToggleExpanded(pathKeyForEntryId(change.to), true);
+      await loadDirectory(pathKeyForEntryId(change.to), change.to);
+    }
+    setSelection({ ids: [change.to], anchorId: change.to });
+  }), [loadDirectory, onPathsChanged, onToggleExpanded, refreshDirectories, run]);
+
+  const duplicateNode = useCallback((node: TreeNodeRef) => run("创建副本", async () => {
+    const created = await duplicateMapFile(node.id);
+    await refreshDirectories([node.parentDirectoryId]);
+    setSelection({ ids: [created.sourceId], anchorId: created.sourceId });
+  }), [refreshDirectories, run]);
+
+  const deleteNodes = useCallback(async (targets: readonly TreeNodeRef[]): Promise<void> => {
+    const removable = targets.filter((node) => !node.isRoot);
+    if (!removable.length) return;
+    const folders = removable.filter((node) => node.kind === "directory").length;
+    const confirmed = await askConfirm({
+      title: removable.length > 1 ? `删除这 ${removable.length} 项？` : "删除这一项？",
+      message: "删除后无法恢复，本应用没有回收站。",
+      // Named rather than counted: a delete aimed at the wrong row is caught by
+      // reading the names back, and by nothing else.
+      details: removable.map((node) => (node.kind === "directory" ? `${node.name}（文件夹）` : node.name)),
+      note: folders ? "文件夹里的所有内容都会一起删除。" : undefined,
+      confirmLabel: "删除",
+      danger: true,
+    });
+    if (!confirmed) return;
+    await run("删除", async () => {
+      const removed = await deleteEntries(removable.map(toEntryRef));
+      onPathsRemoved(removed);
+      await refreshDirectories(removable.map((node) => node.parentDirectoryId));
+      setSelection(EMPTY_SELECTION);
+      // A cut entry that has just been deleted -- on its own, or with the folder
+      // holding it -- is not something a later paste should go looking for.
+      setClipboard((current) => (current?.refs.some((ref) => removed.some((id) => isUnderId(ref.id, id))) ? null : current));
+    });
+  }, [onPathsRemoved, refreshDirectories, run]);
+
+  const transferInto = useCallback((refs: readonly TreeNodeRef[], targetDirectoryId: string, mode: "move" | "copy") => run(
+    mode === "move" ? "移动" : "复制",
+    async () => {
+      const changes = await transferEntries(refs.map(toEntryRef), targetDirectoryId, mode);
+      if (changes.length) onPathsChanged(changes);
+      onToggleExpanded(pathKeyForEntryId(targetDirectoryId), true);
+      await refreshDirectories([targetDirectoryId, ...refs.map((ref) => ref.parentDirectoryId)]);
+      const landed = changes.map((change) => change.to);
+      if (landed.length) setSelection({ ids: landed, anchorId: landed[landed.length - 1] });
+    },
+  ), [onPathsChanged, onToggleExpanded, refreshDirectories, run]);
+
+  /** Paste what is held; a cut is only forgotten once it has actually moved. */
+  const paste = useCallback(async (targetDirectoryId: string): Promise<void> => {
+    if (!clipboard) return;
+    const { mode, refs } = clipboard;
+    const moved = await transferInto(refs, targetDirectoryId, mode === "cut" ? "move" : "copy");
+    if (moved && mode === "cut") setClipboard(null);
+  }, [clipboard, transferInto]);
+
+  /* ------------------------------------------------------------------ *
+   * Pointer, drag and keyboard
+   * ------------------------------------------------------------------ */
+
+  const selectNode = useCallback((node: TreeNodeRef, event: React.MouseEvent) => {
+    setSelection((current) => applySelectionClick(current, order, node.id, { ctrl: event.ctrlKey || event.metaKey, shift: event.shiftKey }));
+    // A plain click on a folder is also how it is unfolded; with a modifier it
+    // is only a selection gesture, and folding rows away mid-range-select would
+    // move everything the range was measured against.
+    if (node.kind === "directory" && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+      toggleDirectory(pathKeyForEntryId(node.id), node.id);
+    }
+  }, [order, toggleDirectory]);
+
+  const openMenu = useCallback((node: TreeNodeRef, event: React.MouseEvent) => {
+    event.preventDefault();
+    // Right-clicking outside the selection acts on what was right-clicked,
+    // which is what every file manager does and what the pointer means.
+    setSelection((current) => (current.ids.includes(node.id) ? current : { ids: [node.id], anchorId: node.id }));
+    setMenu({ x: event.clientX, y: event.clientY });
+  }, []);
+
+  const startDrag = useCallback((node: TreeNodeRef, event: React.DragEvent) => {
+    const dragged = selection.ids.includes(node.id) ? selectedNodes.filter((current) => !current.isRoot) : [node];
+    dragRef.current = dragged;
+    event.dataTransfer.effectAllowed = "copyMove";
+    event.dataTransfer.setData("text/plain", dragged.map((current) => current.name).join("\n"));
+  }, [selectedNodes, selection]);
+
+  const dragOver = useCallback((node: TreeNodeRef, event: React.DragEvent) => {
+    if (!canDropInto(dragRef.current, node)) return;
+    // Only a prevented dragover marks an element as a drop target at all.
+    event.preventDefault();
+    event.dataTransfer.dropEffect = event.ctrlKey ? "copy" : "move";
+    setDropTargetId(node.id);
+  }, []);
+
+  const drop = useCallback((node: TreeNodeRef, event: React.DragEvent) => {
+    event.preventDefault();
+    const dragged = dragRef.current;
+    setDropTargetId(null);
+    dragRef.current = [];
+    if (!canDropInto(dragged, node)) return;
+    void transferInto(dragged, node.id, event.ctrlKey ? "copy" : "move");
+  }, [transferInto]);
+
+  const onTreeKeyDown = useCallback((event: React.KeyboardEvent) => {
+    if (working) return;
+    const control = event.ctrlKey || event.metaKey;
+    const movable = selectedNodes.filter((node) => !node.isRoot);
+    const single = selectedNodes.length === 1 ? selectedNodes[0] : null;
+    // Every branch that acts stops the event: the editor's own Delete, copy and
+    // paste live on `window`, and a file tree that also deletes blocks from the
+    // open map would be a surprising place to press Delete.
+    if (event.key === "F2" && single && !single.isRoot) {
+      event.preventDefault();
+      event.stopPropagation();
+      setDialog({ kind: "rename", node: single });
+      return;
+    }
+    if (event.key === "Enter" && single?.kind === "file") {
+      event.preventDefault();
+      event.stopPropagation();
+      openNode(single);
+      return;
+    }
+    if (event.key === "Delete" && movable.length) {
+      event.preventDefault();
+      event.stopPropagation();
+      void deleteNodes(movable);
+      return;
+    }
+    if (event.key === "Escape" && selection.ids.length) {
+      event.stopPropagation();
+      setSelection(EMPTY_SELECTION);
+      return;
+    }
+    if (!control) return;
+    if ((event.key === "x" || event.key === "c") && movable.length) {
+      event.preventDefault();
+      event.stopPropagation();
+      setClipboard({ mode: event.key === "x" ? "cut" : "copy", refs: movable });
+      return;
+    }
+    if (event.key === "v" && clipboard && commandTarget) {
+      event.preventDefault();
+      event.stopPropagation();
+      void paste(commandTarget);
+      return;
+    }
+    if (event.key === "a" && order.length) {
+      event.preventDefault();
+      event.stopPropagation();
+      setSelection({ ids: [...order], anchorId: order[order.length - 1] });
+    }
+  }, [clipboard, commandTarget, deleteNodes, openNode, order, paste, selectedNodes, selection, working]);
+
+  /* ------------------------------------------------------------------ *
+   * Commands, as the menu and the header offer them
+   * ------------------------------------------------------------------ */
+
+  const menuItems = useMemo((): TreeMenuItem[] => {
+    const single = selectedNodes.length === 1 ? selectedNodes[0] : null;
+    const movable = selectedNodes.filter((node) => !node.isRoot);
+    const disabled = working || busy;
+    return [
+      {
+        id: "open",
+        label: "打开地图",
+        icon: <FileInput size={14} />,
+        disabled: disabled || single?.kind !== "file",
+        run: () => single && openNode(single),
+      },
+      {
+        id: "new-project",
+        label: "新建项目",
+        icon: <FilePlus2 size={14} />,
+        separated: true,
+        disabled: disabled || !commandTarget,
+        run: () => commandTarget && setDialog({ kind: "new-project", directoryId: commandTarget }),
+      },
+      {
+        id: "new-folder",
+        label: "新建文件夹",
+        icon: <FolderPlus size={14} />,
+        disabled: disabled || !commandTarget,
+        run: () => commandTarget && setDialog({ kind: "new-folder", directoryId: commandTarget }),
+      },
+      {
+        id: "cut",
+        label: "剪切",
+        icon: <Scissors size={14} />,
+        shortcut: "Ctrl+X",
+        separated: true,
+        disabled: disabled || !movable.length,
+        run: () => setClipboard({ mode: "cut", refs: movable }),
+      },
+      {
+        id: "copy",
+        label: "复制",
+        icon: <Copy size={14} />,
+        shortcut: "Ctrl+C",
+        disabled: disabled || !movable.length,
+        run: () => setClipboard({ mode: "copy", refs: movable }),
+      },
+      {
+        id: "paste",
+        label: "粘贴",
+        icon: <ClipboardPaste size={14} />,
+        shortcut: "Ctrl+V",
+        disabled: disabled || !clipboard || !commandTarget,
+        run: () => commandTarget && void paste(commandTarget),
+      },
+      {
+        id: "duplicate",
+        label: "创建副本",
+        icon: <Copy size={14} />,
+        disabled: disabled || single?.kind !== "file",
+        run: () => single && void duplicateNode(single),
+      },
+      {
+        id: "rename",
+        label: "重命名",
+        icon: <Pencil size={14} />,
+        shortcut: "F2",
+        separated: true,
+        disabled: disabled || !single || single.isRoot,
+        run: () => single && setDialog({ kind: "rename", node: single }),
+      },
+      {
+        id: "refresh",
+        label: "刷新",
+        icon: <RefreshCw size={14} />,
+        disabled: disabled || !commandTarget,
+        run: () => commandTarget && void refreshDirectories([commandTarget]),
+      },
+      {
+        id: "delete",
+        label: "删除",
+        icon: <Trash2 size={14} />,
+        shortcut: "Delete",
+        danger: true,
+        separated: true,
+        disabled: disabled || !movable.length,
+        run: () => void deleteNodes(movable),
+      },
+    ];
+  }, [clipboard, commandTarget, deleteNodes, duplicateNode, busy, openNode, paste, refreshDirectories, selectedNodes, working]);
+
   const tree: TreeView = {
     nodes,
     expandedPaths,
-    busy: props.busy,
+    selected: new Set(selection.ids),
+    cut: new Set(clipboard?.mode === "cut" ? clipboard.refs.map((ref) => ref.id) : []),
+    dropTargetId,
     onToggle: toggleDirectory,
-    onImport: props.onImportSource,
+    onSelect: selectNode,
+    onOpen: openNode,
+    onMenu: openMenu,
+    onDragStart: startDrag,
+    onDragOver: dragOver,
+    // Only the row that is armed clears it: leaving a folder for one of its own
+    // children raises a leave after the child's enter, which would otherwise
+    // unhighlight the target the pointer is standing on.
+    onDragLeave: (node) => setDropTargetId((current) => (current === node.id ? null : current)),
+    onDrop: drop,
+    onDragEnd: () => { dragRef.current = []; setDropTargetId(null); },
   };
 
   return <aside className="workspace-panel" style={{ width: props.width }} ref={panelRef} aria-label="工作区">
@@ -186,14 +705,14 @@ export function WorkspacePanel(props: WorkspacePanelProps) {
         ? <div className="workspace-empty">
           <p>工作区还没有地图。请从下方的地图目录中选择一个 .data 文件。</p>
           <div>
-            <button className="secondary-command" type="button" disabled={props.busy} onClick={props.onOpenDialog}><FolderPlus size={15} />打开地图</button>
+            <button className="secondary-command" type="button" disabled={busy} onClick={props.onOpenDialog}><FolderPlus size={15} />打开地图</button>
           </div>
         </div>
         : <ul className="workspace-list">
           {props.entries.map((entry) => {
             const active = entry.map.sceneKey === props.activeSceneKey;
             return <li key={entry.map.sceneKey} className={`workspace-entry${active ? " is-active" : ""}${entry.unavailable ? " is-unavailable" : ""}`}>
-              <button className="workspace-entry-button" type="button" disabled={props.busy} aria-current={active ? "true" : undefined} onClick={() => props.onActivate(entry)}>
+              <button className="workspace-entry-button" type="button" disabled={busy} aria-current={active ? "true" : undefined} onClick={() => props.onActivate(entry)}>
                 <span className="workspace-entry-dot" aria-hidden="true" />
                 <span className="workspace-entry-copy">
                   <strong title={entry.map.name}>{entry.map.name}</strong>
@@ -207,13 +726,45 @@ export function WorkspacePanel(props: WorkspacePanelProps) {
     </section>
 
     <section className="workspace-section workspace-section--tree">
-      <h3>地图目录</h3>
-      <div className="workspace-tree">
+      <div className="workspace-section-head">
+        <h3>地图目录</h3>
+        <div className="tree-actions">
+          <button
+            className="icon-button"
+            type="button"
+            title="在选中的文件夹中新建项目"
+            aria-label="新建项目"
+            disabled={working || busy || !commandTarget}
+            onClick={() => commandTarget && setDialog({ kind: "new-project", directoryId: commandTarget })}
+          ><FilePlus2 size={14} /></button>
+          <button
+            className="icon-button"
+            type="button"
+            title="在选中的文件夹中新建文件夹"
+            aria-label="新建文件夹"
+            disabled={working || busy || !commandTarget}
+            onClick={() => commandTarget && setDialog({ kind: "new-folder", directoryId: commandTarget })}
+          ><FolderPlus size={14} /></button>
+          <button
+            className="icon-button"
+            type="button"
+            title="刷新选中的文件夹"
+            aria-label="刷新选中的文件夹"
+            disabled={working || busy || !commandTarget}
+            onClick={() => commandTarget && void refreshDirectories([commandTarget])}
+          ><RefreshCw size={14} /></button>
+        </div>
+      </div>
+      <div
+        className={`workspace-tree${working ? " is-working" : ""}`}
+        onKeyDown={onTreeKeyDown}
+        onClick={(event) => { if (event.target === event.currentTarget) setSelection(EMPTY_SELECTION); }}
+      >
         {roots === null ? <p className="tree-hint" style={indent(0)}>正在读取地图目录...</p> : null}
         {roots?.length === 0 ? <p className="tree-hint" style={indent(0)}>未发现可用的地图目录。</p> : null}
-        {roots?.length ? <ul className="tree-group" role="tree" aria-label="地图目录">
+        {roots?.length ? <ul className="tree-group" role="tree" aria-label="地图目录" aria-multiselectable="true">
           {roots.map((root) => root.available && root.directoryId
-            ? <DirectoryBranch key={root.rootId} pathKey={rootPathKey(root)} directoryId={root.directoryId} name={root.name} detail={root.directory} depth={0} isRoot tree={tree} />
+            ? <DirectoryBranch key={root.rootId} node={nodeForRoot(root)} detail={root.directory} depth={0} tree={tree} />
             : <li className="tree-item" role="treeitem" key={root.rootId}>
               <span className="tree-row is-disabled" style={indent(0)} title={root.directory}>
                 <span className="tree-twisty" aria-hidden="true" />
@@ -224,6 +775,45 @@ export function WorkspacePanel(props: WorkspacePanelProps) {
         </ul> : null}
       </div>
     </section>
+
+    {menu ? <TreeContextMenu x={menu.x} y={menu.y} items={menuItems} onClose={() => setMenu(null)} /> : null}
+
+    {dialog?.kind === "new-folder" ? <NameDialog
+      title="新建文件夹"
+      label="文件夹名称"
+      initialValue="新建文件夹"
+      confirmLabel="创建"
+      busy={working}
+      hint="将创建在当前选中的文件夹中。"
+      validate={(value) => entryNameError(value, "directory")}
+      onSubmit={(value) => { setDialog(null); void createFolder(dialog.directoryId, value); }}
+      onClose={() => setDialog(null)}
+    /> : null}
+
+    {dialog?.kind === "new-project" ? <NameDialog
+      title="新建项目"
+      label="地图名称"
+      initialValue={mapSettings.mapName}
+      confirmLabel="创建并打开"
+      busy={working}
+      hint={<>将按游戏的命名写入空白地图：{settingsSummary(mapSettings)}。其余设置来自「地图设置」。</>}
+      validate={mapNameError}
+      onSubmit={(value) => { setDialog(null); void createProject(dialog.directoryId, value); }}
+      onClose={() => setDialog(null)}
+    /> : null}
+
+    {dialog?.kind === "rename" ? <NameDialog
+      title="重命名"
+      label={dialog.node.kind === "file" ? "文件名" : "文件夹名称"}
+      initialValue={dialog.node.name}
+      selectionEnd={dialog.node.kind === "file" ? splitFileName(dialog.node.name).stem.length : undefined}
+      confirmLabel="重命名"
+      busy={working}
+      hint={dialog.node.kind === "file" ? "游戏按文件名显示地图，请保留 .data 扩展名。" : undefined}
+      validate={(value) => entryNameError(dialog.node.kind === "file" ? withMapExtension(value) : value, dialog.node.kind)}
+      onSubmit={(value) => { setDialog(null); void renameNode(dialog.node, value); }}
+      onClose={() => setDialog(null)}
+    /> : null}
 
     <PanelResizer panelRef={panelRef} width={props.width} onWidthChange={onWidthChange} />
   </aside>;

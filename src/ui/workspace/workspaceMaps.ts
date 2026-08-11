@@ -1,4 +1,6 @@
 import type { ImportedMap } from "../../api/contracts";
+import { splitEntryId, type PathChange } from "../../fs/mapRoots";
+import { isUnderId, remapIdThrough } from "./treeSelection";
 
 export type WorkspaceMapOrigin =
   | { kind: "source"; sourceId: string; relativePath: string }
@@ -69,5 +71,40 @@ export function reconcileWithCatalog(
     const published = catalog.get(entry.map.sceneKey);
     if (!published) return entry.unavailable ? entry : { ...entry, unavailable: true };
     return { map: { ...entry.map, ...published }, origin: entry.origin, openedAt: entry.openedAt };
+  });
+}
+
+/**
+ * Follow open maps to their file's new name or folder.
+ *
+ * An entry points at its file by id, and the id is the path, so a rename in the
+ * tree would otherwise leave every open map pointing at somewhere nothing is --
+ * and the next 保存 writing to a file that no longer exists. Entries that were
+ * already unavailable stay so: a path that has been renamed is still a path
+ * this session could not read.
+ */
+export function remapWorkspacePaths(
+  entries: readonly WorkspaceMapEntry[],
+  changes: readonly PathChange[],
+): WorkspaceMapEntry[] {
+  if (!changes.length) return [...entries];
+  return entries.map((entry) => {
+    if (entry.origin.kind !== "source") return entry;
+    const sourceId = remapIdThrough(entry.origin.sourceId, changes);
+    if (sourceId === entry.origin.sourceId) return entry;
+    return { ...entry, origin: { kind: "source", sourceId, relativePath: splitEntryId(sourceId).relativePath } };
+  });
+}
+
+/** Flag the open maps whose files have just been deleted, folders included. */
+export function markWorkspaceMissing(
+  entries: readonly WorkspaceMapEntry[],
+  removedIds: readonly string[],
+): WorkspaceMapEntry[] {
+  if (!removedIds.length) return [...entries];
+  return entries.map((entry) => {
+    if (entry.origin.kind !== "source" || entry.unavailable) return entry;
+    const gone = removedIds.some((removed) => isUnderId((entry.origin as { sourceId: string }).sourceId, removed));
+    return gone ? { ...entry, unavailable: true } : entry;
   });
 }

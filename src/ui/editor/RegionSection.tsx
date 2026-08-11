@@ -1,0 +1,123 @@
+import { Eraser, MousePointer2, PaintBucket, PackagePlus, X } from "lucide-react";
+import type { MapGrid } from "../../data/mapGrid";
+import { boxSize, boxVolume, type CellBox } from "../../editor/cells";
+import { moveBox, withFace, type RegionAction, type RegionFace } from "../../editor/region";
+import { NumberRow } from "./NumberRow";
+
+const AXIS_LABELS = ["X", "Y", "Z"] as const;
+const FACE_LABELS = ["X", "Y", "Z"] as const;
+
+interface RegionSectionProps {
+  enabled: boolean;
+  /** The box as it stands, or as a drag has it this frame. */
+  box: CellBox | null;
+  /** Which face the wheel and Page Up are driving. */
+  face: RegionFace | null;
+  grid: MapGrid;
+  onBox(box: CellBox | null, face?: RegionFace | null): void;
+  onApply(action: RegionAction): void;
+}
+
+/**
+ * The region box, as numbers and as verbs.
+ *
+ * The viewport is where a box is *drawn* -- dragged out, then pushed into shape
+ * by its handles -- and this is where it is stated exactly. Both are wanted:
+ * pointing is how a builder finds the right place, and typing is the only way
+ * to get a room that is exactly sixteen by sixteen by eight.
+ *
+ * The four verbs are all offered at once rather than deferring to whichever
+ * tool is armed, because having drawn a box "fill it" and "select what is in
+ * it" are equally likely next thoughts, and charging a trip to the tool row for
+ * one of them would be a strange toll. Enter does the same thing with the armed
+ * tool, for a hand that is already on the keyboard.
+ */
+export function RegionSection(props: RegionSectionProps) {
+  const { box, grid } = props;
+  if (!box) {
+    return <p className="editor-note">
+      按住 B（或 Shift）拖拽拉出一个区域。松手后框会留在场景里，可以拖它的面手柄、滚滚轮、按 PageUp/PageDown 继续调整，最后按 Enter 生效。
+    </p>;
+  }
+
+  const size = boxSize(box);
+  const cells = boxVolume(box);
+  // A start typed into the field slides the whole box, keeping its size: the
+  // other reading -- pinning the far side and stretching -- is what the 尺寸
+  // row is for, and one field cannot honestly mean both.
+  const setStart = (axis: number, value: number): void => {
+    const delta: [number, number, number] = [0, 0, 0];
+    delta[axis] = Math.round(value) - box.min[axis];
+    props.onBox(moveBox(box, delta, grid));
+  };
+  // A size grows from the start, which is the corner the number row above is
+  // already about.
+  const setSize = (axis: number, value: number): void => {
+    const wanted = Math.max(1, Math.round(value));
+    const next = withFace(box, { axis: axis as 0 | 1 | 2, side: 1 }, box.min[axis] + wanted - 1, grid);
+    props.onBox(next.box, next.face);
+  };
+
+  return <>
+    <div className="editor-fields">
+      <NumberRow
+        label="起点"
+        labels={AXIS_LABELS}
+        values={box.min}
+        disabled={!props.enabled}
+        onChange={setStart}
+      />
+      <NumberRow
+        label="尺寸"
+        labels={AXIS_LABELS}
+        values={size}
+        disabled={!props.enabled}
+        highlight={props.face?.axis ?? null}
+        onChange={setSize}
+      />
+    </div>
+    <p className="editor-note">
+      {size.join(" × ")} · {cells.toLocaleString()} 格
+      {props.face ? ` · 活动面 ${FACE_LABELS[props.face.axis]}${props.face.side === 1 ? "+" : "−"}` : ""}
+    </p>
+    <div className="editor-actions">
+      <button
+        type="button"
+        className="secondary-command"
+        disabled={!props.enabled}
+        title="用当前物件填满这个区域（Enter，放置工具下）"
+        onClick={() => props.onApply("fill")}
+      ><PackagePlus size={14} />填充</button>
+      <button
+        type="button"
+        className="secondary-command is-danger"
+        disabled={!props.enabled}
+        title="删除区域里的所有方块"
+        onClick={() => props.onApply("erase")}
+      ><Eraser size={14} />删除</button>
+    </div>
+    <div className="editor-actions">
+      <button
+        type="button"
+        className="secondary-command"
+        disabled={!props.enabled}
+        title="把区域里的方块涂成当前颜色"
+        onClick={() => props.onApply("paint")}
+      ><PaintBucket size={14} />涂装</button>
+      <button
+        type="button"
+        className="secondary-command"
+        disabled={!props.enabled}
+        title="选中区域里的所有方块"
+        onClick={() => props.onApply("select")}
+      ><MousePointer2 size={14} />选中</button>
+      <button
+        type="button"
+        className="secondary-command"
+        disabled={!props.enabled}
+        title="清除这个区域框（Esc）"
+        onClick={() => props.onBox(null)}
+      ><X size={14} />清除</button>
+    </div>
+  </>;
+}

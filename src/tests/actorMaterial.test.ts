@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { AdditiveBlending, DoubleSide, FrontSide, MeshBasicMaterial, MeshStandardMaterial, NormalBlending, ShaderLib, Texture } from "three";
-import type { AssetPart } from "../api/loadAssetMap";
+import type { AssetPart, SurfaceAnimation } from "../api/loadAssetMap";
 import {
   actorTime,
   advanceActorTime,
@@ -39,10 +39,132 @@ function surface(overrides: Partial<AssetPart> = {}): AssetPart {
     maskPan: [0, 0],
     maskClamp: [false, false],
     depthFade: 0,
+    flame: null,
+    water: null,
+    rangeFade: null,
     animation: null,
     ...overrides,
   };
 }
+
+function stockShader(model: "standard" | "basic") {
+  return {
+    vertexShader: ShaderLib[model].vertexShader,
+    fragmentShader: ShaderLib[model].fragmentShader,
+  };
+}
+
+/**
+ * The two kinds of emitter, which used to be treated as one.
+ *
+ * `EmitterLoops` of zero is Cascade's "forever" and really does loop. Anything
+ * else fires a fixed number of times, and because these are burst spawns whose
+ * particles never expire, what is left is the end of the curve held -- which is
+ * twenty-two of the map's twenty-five animated emitters.
+ */
+function animation(loops: number): SurfaceAnimation {
+  return {
+    lifetime: 1,
+    loops,
+    // A portal's frame: fades up over a second and then simply is.
+    alphaCurve: [0, 0.358, 0.618, 0.797, 0.909, 0.97, 0.995, 1],
+    colorCurve: [],
+    sizeCurve: [],
+    spin: [0, 0, 0],
+    velocity: [0, 0, 0],
+    drag: 0,
+  };
+}
+
+describe("emitter loops", () => {
+  it("replays an emitter Cascade respawns forever", () => {
+    const material = createActorMaterial(surface({ mode: "additive", unlit: true, animation: animation(0) }));
+    const shader = { ...stockShader("basic"), uniforms: {} as Record<string, { value: unknown }> };
+    material.onBeforeCompile?.(shader as never, null as never);
+    expect(shader.uniforms.animLoops.value).toBe(0);
+    expect(shader.vertexShader).toContain("float animLife = animLoops == 0.0 ? fract( uvTime / animPeriod ) : 1.0;");
+  });
+
+  it("holds a one-shot at the end of its curve instead of sawtoothing it", () => {
+    // The portal's frame is a one-second fade-in with `EmitterLoops` of 1.
+    // Looped, it spends its life ramping and reads at about half brightness --
+    // and its sibling spawn flash, whose alpha ends at zero, comes back forever
+    // as two bright shards over a doorway the game leaves clean.
+    const material = createActorMaterial(surface({ mode: "additive", unlit: true, animation: animation(1) }));
+    const shader = { ...stockShader("basic"), uniforms: {} as Record<string, { value: unknown }> };
+    material.onBeforeCompile?.(shader as never, null as never);
+    expect(shader.uniforms.animLoops.value).toBe(1);
+  });
+
+  it("keeps a looping and a one-shot emitter in separate batches", () => {
+    // They differ only in this one number, and it decides whether the surface
+    // moves at all -- so it has to be part of what a batch is.
+    expect(surfaceKey(surface({ animation: animation(0) })))
+      .not.toBe(surfaceKey(surface({ animation: animation(1) })));
+  });
+});
+
+describe("range readouts", () => {
+  /** 防御塔's twenty-metre sphere, as `loadAssetMap` hands it over. */
+  const sphere = (overrides: Partial<AssetPart> = {}) =>
+    surface({ mode: "translucent", unlit: true, twoSided: true, opacity: 0.22, rangeFade: [10, 28], ...overrides });
+
+  it("fades the whole ball at once, at a distance in its own radii", () => {
+    const material = createActorMaterial(sphere());
+    const shader = { ...stockShader("basic"), uniforms: {} as Record<string, { value: unknown }> };
+    material.onBeforeCompile?.(shader as never, null as never);
+    // Per instance, not per fragment: the alpha is decided once in the vertex
+    // stage and the fragment only multiplies by it. Per fragment, a ball big
+    // enough to matter showed the cap nearest the camera and nothing else.
+    expect(shader.fragmentShader).toContain("diffuseColor.a *= vRangeAlpha;");
+    expect(shader.vertexShader).toContain("vRangeAlpha = 1.0 - smoothstep(");
+    // From the instance's own origin, through the batching matrix -- without
+    // which every instance would measure from the mesh's.
+    expect(shader.vertexShader).toContain("rangeCentre = batchingMatrix * rangeCentre;");
+    // And divided by its own scale, which is what turns a constant in metres
+    // into "so many radii" and makes a sixty-metre ball visible at all.
+    expect(shader.vertexShader).toContain("length( ( modelViewMatrix * rangeCentre ).xyz ) / rangeScale");
+    expect(shader.vertexShader).toContain("rangeScale = max( length( batchingMatrix[ 0 ].xyz ), 1e-4 );");
+    // The anchor survives, so the surface varyings still find the line.
+    expect(shader.vertexShader).toContain("#include <project_vertex>");
+    expect((shader.uniforms.rangeFade as { value: { x: number; y: number } }).value.x).toBe(10);
+  });
+
+  it("is a filled volume rather than an edge-on card", () => {
+    // The silhouette is right for a flat effect card and inverts a sphere: it
+    // drops alpha to 0.18 wherever the surface faces the camera, so the ball
+    // came out as an outline with a hole in it, worse the larger it got.
+    const material = createActorMaterial(sphere());
+    const shader = { ...stockShader("basic"), uniforms: {} as Record<string, { value: unknown }> };
+    material.onBeforeCompile?.(shader as never, null as never);
+    expect(shader.fragmentShader).not.toContain("vFacing");
+    // Still applied to the card it was written for.
+    const card = { ...stockShader("basic"), uniforms: {} as Record<string, { value: unknown }> };
+    createActorMaterial(sphere({ rangeFade: null })).onBeforeCompile?.(card as never, null as never);
+    expect(card.fragmentShader).toContain("vFacing");
+  });
+
+  it("stops writing depth, unlike the air walls it otherwise looks like", () => {
+    // It passes `isShapeless` -- blended, no map, no mask -- and that rule
+    // exists for one-metre air walls, where the layers behind the first say
+    // nothing. A twenty-metre ball would instead write depth over everything
+    // translucent inside it, and keep doing so after fading to nothing.
+    expect(isShapeless(sphere())).toBe(true);
+    expect(createActorMaterial(sphere()).depthWrite).toBe(false);
+    expect(createActorMaterial(surface({ mode: "translucent", opacity: 0.2 })).depthWrite).toBe(true);
+  });
+
+  it("leaves every other surface undimmed", () => {
+    const material = createActorMaterial(surface({ mode: "translucent", opacity: 0.2, diffuse: "/Game/T.T" }));
+    const shader = { ...stockShader("basic"), uniforms: {} as Record<string, { value: unknown }> };
+    material.onBeforeCompile?.(shader as never, null as never);
+    expect(shader.fragmentShader).not.toContain("rangeFade");
+  });
+
+  it("keeps a faded readout out of the batch an unfaded surface would share", () => {
+    expect(surfaceKey(sphere())).not.toBe(surfaceKey(sphere({ rangeFade: null })));
+  });
+});
 
 describe("actor materials", () => {
   it("draws a solid surface with no blending and full depth", () => {
@@ -118,7 +240,11 @@ describe("actor materials", () => {
       const shader = { vertexShader: ShaderLib.standard.vertexShader, fragmentShader: ShaderLib.standard.fragmentShader, uniforms: {} };
       createActorMaterial(surface({ mode: "translucent", diffuse: "/Game/T.T" }), { map: new Texture() })
         .onBeforeCompile(shader as never, null as never);
-      expect(shader.fragmentShader).toBe(ShaderLib.standard.fragmentShader);
+      // Not "the shader is untouched": every surface in a world is fogged and
+      // every lit one is shadowed, so what is asserted is that the silhouette
+      // fade in particular stayed away from a surface that has its own shape.
+      expect(shader.fragmentShader).not.toContain("diffuseColor.a *= mix(");
+      expect(shader.vertexShader).not.toContain("vFacing =");
     });
   });
 
@@ -231,16 +357,16 @@ describe("actor materials", () => {
       // patched material off the unpatched program the helpers compile.
       const compile = (
         material: { onBeforeCompile: (shader: never, renderer: never) => void },
-        stock: string,
+        stock: { vertexShader: string; fragmentShader: string },
       ): string => {
-        const shader = { vertexShader: stock, uniforms: {} };
+        const shader = { vertexShader: stock.vertexShader, fragmentShader: stock.fragmentShader, uniforms: {} };
         material.onBeforeCompile(shader as never, null as never);
         return shader.vertexShader;
       };
       const lit = createActorMaterial(surface({ diffuse: "/Game/T.T" }), { map: new Texture() });
       const unlit = createActorMaterial(surface({ diffuse: "/Game/T.T", unlit: true }), { map: new Texture() });
-      expect(compile(lit, ShaderLib.standard.vertexShader)).toContain("cellScale");
-      expect(compile(unlit, ShaderLib.basic.vertexShader)).toContain("cellScale");
+      expect(compile(lit, ShaderLib.standard)).toContain("cellScale");
+      expect(compile(unlit, ShaderLib.basic)).toContain("cellScale");
       expect(lit.customProgramCacheKey()).not.toBe(unlit.customProgramCacheKey());
     });
 
@@ -249,7 +375,11 @@ describe("actor materials", () => {
         surface({ diffuse: "/Game/T.T", uvTiling: [6, 3], uvPan: [0.12, 0.67] }),
         { map: new Texture() },
       );
-      const shader = { vertexShader: ShaderLib.standard.vertexShader, uniforms: {} as Record<string, { value: unknown }> };
+      const shader = {
+        vertexShader: ShaderLib.standard.vertexShader,
+        fragmentShader: ShaderLib.standard.fragmentShader,
+        uniforms: {} as Record<string, { value: unknown }>,
+      };
       material.onBeforeCompile(shader as never, null as never);
       expect(shader.uniforms.uvTiling.value).toMatchObject({ x: 6, y: 3 });
       expect(shader.uniforms.uvPan.value).toMatchObject({ x: 0.12, y: 0.67 });
@@ -259,19 +389,28 @@ describe("actor materials", () => {
       const first = createActorMaterial(surface({ diffuse: "/Game/T.T", uvPan: [1, 0] }), { map: new Texture() });
       const second = createActorMaterial(surface({ diffuse: "/Game/U.U", uvPan: [0, 1] }), { map: new Texture() });
       const compile = (material: { onBeforeCompile: (shader: never, renderer: never) => void }) => {
-        const shader = { vertexShader: ShaderLib.standard.vertexShader, uniforms: {} as Record<string, { value: number }> };
+        const shader = {
+          vertexShader: ShaderLib.standard.vertexShader,
+          fragmentShader: ShaderLib.standard.fragmentShader,
+          uniforms: {} as Record<string, { value: number }>,
+        };
         material.onBeforeCompile(shader as never, null as never);
         return shader.uniforms.uvTime;
       };
       expect(compile(first)).toBe(compile(second));
     });
 
-    it("only patches a material that samples a texture", () => {
-      // three gives every material a no-op `onBeforeCompile`, so what is
-      // asserted is the effect rather than the hook's presence.
-      const shader = { vertexShader: ShaderLib.standard.vertexShader, uniforms: {} };
+    it("only tiles a material that samples a texture", () => {
+      const shader = {
+        vertexShader: ShaderLib.standard.vertexShader,
+        fragmentShader: ShaderLib.standard.fragmentShader,
+        uniforms: {},
+      };
       createActorMaterial(surface()).onBeforeCompile(shader as never, null as never);
-      expect(shader.vertexShader).toBe(ShaderLib.standard.vertexShader);
+      // The surface is still patched -- the fog and the sun reach everything --
+      // but nothing addresses a map it does not have.
+      expect(shader.vertexShader).not.toContain("cellScale");
+      expect(shader.vertexShader).toContain("vSurfaceWorld");
     });
   });
 

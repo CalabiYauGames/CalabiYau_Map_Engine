@@ -11,9 +11,13 @@ import {
   type ActorMaterial,
   type ActorSurface,
 } from "./ActorMaterial";
+import type { PartScaleResolver } from "./partScale";
 
 const matrix = new Matrix4();
 const color = new Color();
+/** Scratch for a part the item scales; see `partScale.ts`. */
+const scaled = new Matrix4();
+const scaleVector = new Vector3();
 /** Scratch for `worldBoundsOf`, which the editor calls once per selected actor. */
 const boundsMatrix = new Matrix4();
 const boundsBox = new Box3();
@@ -33,6 +37,17 @@ export const MARKER_CAGE_ASSET_KEY = "marker-cage";
  * which is the other thing that writes visibility.
  */
 export const DEPTH_PREPASS_LAYER = 1;
+
+/**
+ * The render layer the sun's shadow cascades draw.
+ *
+ * Almost the same set as the prepass, and separate for one reason: the ground
+ * plane belongs in the prepass -- the occlusion and the soft particles both
+ * need it -- and must not be in the shadow map, where a flat sheet spanning the
+ * whole map at a fixed height casts nothing on anything and self-shadows at
+ * every grazing angle. Translucent volumes are out of both.
+ */
+export const SHADOW_CASTER_LAYER = 2;
 
 /**
  * What an item this viewer cannot draw looks like.
@@ -108,6 +123,9 @@ function markerSurface(category: string | undefined, cage: boolean): AssetPart {
     maskPan: [0, 0],
     maskClamp: [false, false],
     depthFade: 0,
+    flame: null,
+    water: null,
+    rangeFade: null,
     tint: cage ? [tint[0] * MARKER_CAGE_GAIN, tint[1] * MARKER_CAGE_GAIN, tint[2] * MARKER_CAGE_GAIN] : tint,
     unlit: true,
     uvTiling: [1, 1],
@@ -158,11 +176,56 @@ export interface ActorChunkRange {
   bounds: Box3;
 }
 
+/**
+ * Grow a world box by one instance's own geometry.
+ *
+ * The world box of an axis-aligned local box under an affine transform is exact
+ * from its centre and half-extents -- the extent taken through the absolute
+ * value of the rotation -- and costs a fraction of transforming eight corners.
+ * Which matters, because this runs once per instance over the whole map.
+ */
+function expandByInstance(target: Box3, local: Box3, matrix: Matrix4): void {
+  const e = matrix.elements;
+  const cx = (local.min.x + local.max.x) * 0.5;
+  const cy = (local.min.y + local.max.y) * 0.5;
+  const cz = (local.min.z + local.max.z) * 0.5;
+  const hx = (local.max.x - local.min.x) * 0.5;
+  const hy = (local.max.y - local.min.y) * 0.5;
+  const hz = (local.max.z - local.min.z) * 0.5;
+  const wx = e[0] * cx + e[4] * cy + e[8] * cz + e[12];
+  const wy = e[1] * cx + e[5] * cy + e[9] * cz + e[13];
+  const wz = e[2] * cx + e[6] * cy + e[10] * cz + e[14];
+  const ex = Math.abs(e[0]) * hx + Math.abs(e[4]) * hy + Math.abs(e[8]) * hz;
+  const ey = Math.abs(e[1]) * hx + Math.abs(e[5]) * hy + Math.abs(e[9]) * hz;
+  const ez = Math.abs(e[2]) * hx + Math.abs(e[6]) * hy + Math.abs(e[10]) * hz;
+  if (wx - ex < target.min.x) target.min.x = wx - ex;
+  if (wy - ey < target.min.y) target.min.y = wy - ey;
+  if (wz - ez < target.min.z) target.min.z = wz - ez;
+  if (wx + ex > target.max.x) target.max.x = wx + ex;
+  if (wy + ey > target.max.y) target.max.y = wy + ey;
+  if (wz + ez > target.max.z) target.max.z = wz + ez;
+}
+
 interface Layer {
   mesh: BatchedMesh;
   material: ActorMaterial;
+  /**
+   * Whether a pointer can pick this layer's instances.
+   *
+   * False for 防御塔's range ball: it is a statement *about* the actor at its
+   * centre rather than a thing in the world, and a readout the size of a
+   * building will swallow every click aimed at the ground under it -- so a
+   * builder cannot place a block inside the range of their own tower.
+   */
+  pickable: boolean;
   recordIndexes: Uint32Array;
   assetKeys: string[];
+  /** The first instance id each chunk contributed to this layer. */
+  chunkStart: Int32Array;
+  /** How many instances that was; zero for a chunk this layer draws nothing of. */
+  chunkSpan: Int32Array;
+  /** Which chunk each instance came from, so hiding one can respect culling. */
+  chunkOf: Uint32Array;
 }
 
 interface LayerPlan {
@@ -190,6 +253,8 @@ export class ActorBatch {
   ]);
   private readonly localBounds = new Map<string, Box3>();
   private layers: Layer[] = [];
+  /** `layers`' meshes minus the range readouts; see `pickableMeshes`. */
+  private pickable: BatchedMesh[] = [];
   private chunks: ActorChunkRange[] = [];
   private instances = 0;
   private assets = 0;
@@ -198,6 +263,10 @@ export class ActorBatch {
   private fading = false;
   private readonly frustum = new Frustum();
   private readonly viewProjection = new Matrix4();
+  /** Whether each chunk was inside the frustum; every chunk starts drawn. */
+  private chunkVisible = new Uint8Array(0);
+  /** How many of them were, as of the last `updateCulling`. */
+  private visible = 0;
 
   constructor(private readonly scene: Scene) {}
 
@@ -207,6 +276,13 @@ export class ActorBatch {
     geometryByAssetKey: Map<string, BufferGeometry>,
     textureByPath: Map<string, Texture> = new Map(),
     categoryByItemId: Map<number, string> | null = null,
+    /**
+     * Per-actor size for the parts a Blueprint drives from a parameter.
+     *
+     * Null for every map with no 防御塔 in it, which keeps the inner loop
+     * exactly as it was for all of them. See `partScale.ts`.
+     */
+    partScale: PartScaleResolver | null = null,
   ): void {
     this.dispose();
     const geometryFor = (key: string): BufferGeometry =>
@@ -287,14 +363,38 @@ export class ActorBatch {
       } else {
         mesh.renderOrder = DRAW_ORDER[plan.surface.mode];
       }
-      if (!isBlended(plan.surface.mode)) mesh.layers.enable(DEPTH_PREPASS_LAYER);
+      if (!isBlended(plan.surface.mode)) {
+        mesh.layers.enable(DEPTH_PREPASS_LAYER);
+        mesh.layers.enable(SHADOW_CASTER_LAYER);
+      }
+      // A solid layer hands its culling to `updateCulling` and gives up three's
+      // own, which is the whole point of the chunk ranges below: three tests
+      // every instance in the map against the frustum on every frame, and then
+      // sorts the survivors, where this tests a few dozen boxes and touches
+      // nothing at all on a frame that did not cross a chunk boundary.
+      //
+      // A blended layer keeps both. Its instances have to reach the blend in
+      // depth order, and that order is exactly what three's loop is computing;
+      // it also skips whatever this has already hidden, so it still gets the
+      // chunk cull, it just pays for the walk.
+      if (!isBlended(plan.surface.mode)) {
+        mesh.perObjectFrustumCulled = false;
+        mesh.sortObjects = false;
+      }
       const ids = new Map<string, number>();
       for (const assetKey of plan.keys) ids.set(assetKey, mesh.addGeometry(geometryFor(assetKey)));
       layers.set(key, {
         mesh,
         material,
+        // A range readout is the one surface a pointer has to pass through.
+        // `rangeFade` is what marks one, and it is part of `surfaceKey`, so a
+        // readout always has a layer of its own to leave out.
+        pickable: plan.surface.rangeFade === null,
         recordIndexes: new Uint32Array(plan.count),
         assetKeys: new Array(plan.count),
+        chunkStart: new Int32Array(decoded.length),
+        chunkSpan: new Int32Array(decoded.length),
+        chunkOf: new Uint32Array(plan.count),
       });
       geometryIds.set(key, ids);
       this.assets += plan.keys.size;
@@ -302,9 +402,24 @@ export class ActorBatch {
     }
 
     const chunks: ActorChunkRange[] = [];
-    for (const chunk of decoded) {
+    for (let chunkIndex = 0; chunkIndex < decoded.length; chunkIndex += 1) {
+      const chunk = decoded[chunkIndex];
+      // Built here rather than taken from the decoder, which has to estimate:
+      // it works in the reader's worker, where the baked geometry is not, so it
+      // sizes every actor as the placeholder box. That is the right answer for
+      // the blocks and far too small for a tree or an effect card -- and a box
+      // that does not contain what it stands for is a box that culls it away
+      // while it is still on screen.
+      const chunkBounds = new Box3().makeEmpty();
       for (let index = 0; index < chunk.recordIndexes.length; index += 1) {
         matrix.fromArray(chunk.matrices, index * 16);
+        // The dye arrives from the decoder already linear, so it goes straight
+        // in. Converting it as an sRGB display value -- which `paintFormula.ts`
+        // stating its model in 0-255 bytes with "no linearisation" makes look
+        // right -- overshoots badly: every saturated block came out visibly
+        // darker and more saturated than the game. That formula describes the
+        // *authoring* solve, which works in the space the in-game colour picker
+        // uses; what the decoder writes is not that.
         color.fromArray(chunk.colors, index * 3);
         const parts = partsFor(chunk.itemIds[index]);
         // Identity, not shape: `markerFor` hands back one cached array per
@@ -318,23 +433,55 @@ export class ActorBatch {
           // Each part's relative transform is already baked into its geometry,
           // so every part of an actor shares the actor's own matrix.
           const instanceId = layer.mesh.addInstance(ids.get(part.assetKey)!);
-          layer.mesh.setMatrixAt(instanceId, matrix);
+          // A part whose component the item scales is drawn bigger or smaller
+          // than it was baked. Uniform and about the actor's own origin, which
+          // is where these components sit, so scaling the instance matrix is
+          // the whole of it.
+          const factor = partScale ? partScale(chunk.itemIds[index], chunk.recordIndexes[index], part.component) : 1;
+          const placed = factor === 1 ? matrix : scaled.copy(matrix).scale(scaleVector.setScalar(factor));
+          layer.mesh.setMatrixAt(instanceId, placed);
           layer.mesh.setColorAt(instanceId, color);
           layer.recordIndexes[instanceId] = chunk.recordIndexes[index];
           layer.assetKeys[instanceId] = part.assetKey;
+          // Chunks are the outer loop, so a chunk's instances land in one
+          // uninterrupted run of ids per layer -- which is what lets a chunk be
+          // drawn or dropped by walking a range rather than a map.
+          if (layer.chunkSpan[chunkIndex] === 0) layer.chunkStart[chunkIndex] = instanceId;
+          layer.chunkSpan[chunkIndex] += 1;
+          layer.chunkOf[instanceId] = chunkIndex;
+          const local = this.localBounds.get(part.assetKey);
+          // The scaled matrix, or a tower whose ring reaches sixty metres is
+          // culled by a box drawn for a ten-metre one.
+          if (local && !local.isEmpty()) expandByInstance(chunkBounds, local, placed);
           this.instances += 1;
         }
       }
-      const [minX, minY, minZ, maxX, maxY, maxZ] = chunk.bounds;
-      chunks.push({ key: chunk.key, bounds: new Box3().setFromArray([minX, minY, minZ, maxX, maxY, maxZ]) });
+      // A chunk that drew nothing at all keeps the decoder's estimate, which is
+      // still the right extent for the actors it holds.
+      if (chunkBounds.isEmpty()) chunkBounds.setFromArray(chunk.bounds);
+      chunks.push({ key: chunk.key, bounds: chunkBounds });
     }
 
     this.layers = [...layers.values()];
     for (const layer of this.layers) this.scene.add(layer.mesh);
     this.chunks = chunks;
+    // Every instance starts visible, which is what a batch is built as, so the
+    // culler starts from "all drawn" and only has to publish the difference.
+    this.chunkVisible = new Uint8Array(chunks.length).fill(1);
+    this.visible = chunks.length;
+    this.pickable = this.layers.filter((layer) => layer.pickable).map((layer) => layer.mesh);
   }
 
   get meshes(): BatchedMesh[] { return this.layers.map((layer) => layer.mesh); }
+
+  /**
+   * The meshes a pointer is allowed to hit.
+   *
+   * Everything except the range readouts, which a click has to reach through.
+   * The same array identity while the batch stands, so a caller can raycast
+   * against it every frame without rebuilding a list.
+   */
+  get pickableMeshes(): BatchedMesh[] { return this.pickable; }
 
   get totalChunks(): number { return this.chunks.length; }
 
@@ -396,17 +543,63 @@ export class ActorBatch {
   }
 
   /**
-   * Count chunks intersecting the frustum.
+   * Draw only the chunks the camera can see.
    *
-   * `BatchedMesh` culls per instance internally and reports nothing per chunk,
-   * so the status bar's chunk metric is recomputed here. It runs on the metrics
-   * tick rather than per frame, over a few dozen boxes.
+   * This replaces the per-instance frustum cull three does for a `BatchedMesh`,
+   * which is a walk over every instance in the map on every frame -- reading a
+   * matrix, transforming a bounding sphere and testing six planes apiece, then
+   * sorting whatever survived. On a large map that is the frame: measured
+   * against a batch shaped like the sample one it is upwards of twenty
+   * milliseconds, which is most of the budget spent deciding what to draw
+   * rather than drawing it, and it is why the GPU sits idle while the frame
+   * rate falls.
+   *
+   * The chunks the reader already grouped the map into are the answer. There
+   * are a few dozen of them, they are tested here instead, and because a
+   * chunk's instances form one run of ids per layer, a chunk that changes its
+   * mind costs one pass over that run. A frame that does not cross a chunk
+   * boundary costs the box tests and nothing else -- and three's own loop,
+   * which now has neither culling nor sorting left to do, returns immediately.
+   *
+   * Coarser than per instance, deliberately. A chunk is 32 cells across, so the
+   * batch draws some geometry just outside the frustum; that costs a vertex
+   * shader and a clip, which is the cheap half of the machine and the half that
+   * currently has nothing to do.
    */
-  visibleChunks(camera: { projectionMatrix: Matrix4; matrixWorldInverse: Matrix4 }): number {
-    if (!this.layers.some((layer) => layer.mesh.visible)) return 0;
+  updateCulling(camera: { projectionMatrix: Matrix4; matrixWorldInverse: Matrix4 }): void {
+    if (this.chunks.length === 0) return;
     this.viewProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
     this.frustum.setFromProjectionMatrix(this.viewProjection);
-    return this.chunks.reduce((count, chunk) => count + (this.frustum.intersectsBox(chunk.bounds) ? 1 : 0), 0);
+    let visible = 0;
+    for (let chunkIndex = 0; chunkIndex < this.chunks.length; chunkIndex += 1) {
+      const inside = this.frustum.intersectsBox(this.chunks[chunkIndex].bounds);
+      if (inside) visible += 1;
+      if (inside === (this.chunkVisible[chunkIndex] === 1)) continue;
+      this.chunkVisible[chunkIndex] = inside ? 1 : 0;
+      for (const layer of this.layers) this.applyChunk(layer, chunkIndex);
+    }
+    this.visible = visible;
+  }
+
+  /** Publish one chunk's decision to one layer, without losing what is hidden. */
+  private applyChunk(layer: Layer, chunkIndex: number): void {
+    const span = layer.chunkSpan[chunkIndex];
+    if (span === 0) return;
+    const start = layer.chunkStart[chunkIndex];
+    const visible = this.chunkVisible[chunkIndex] === 1;
+    for (let instanceId = start; instanceId < start + span; instanceId += 1) {
+      layer.mesh.setVisibleAt(instanceId, visible && !this.hidden.has(layer.recordIndexes[instanceId]));
+    }
+  }
+
+  /**
+   * Chunks inside the frustum as of the last `updateCulling`, for the readout.
+   *
+   * Zero while the actors are switched off, because none of them is being drawn
+   * whatever the frustum thinks.
+   */
+  get visibleChunkCount(): number {
+    return this.layers.some((layer) => layer.mesh.visible) ? this.visible : 0;
   }
 
   setVisible(value: boolean): void {
@@ -447,7 +640,12 @@ export class ActorBatch {
   private setRecordVisible(record: number, visible: boolean): void {
     for (const packed of this.lookup().get(record) ?? []) {
       const layer = this.layers[Math.floor(packed / 0x1000000)];
-      layer?.mesh.setVisibleAt(packed % 0x1000000, visible);
+      if (!layer) continue;
+      const instanceId = packed % 0x1000000;
+      // Showing a record again restores it to whatever the culler had decided
+      // about its chunk rather than to visible outright: dropping a selection
+      // behind the camera should not bring the chunk it stands in back with it.
+      layer.mesh.setVisibleAt(instanceId, visible && this.chunkVisible[layer.chunkOf[instanceId]] === 1);
     }
   }
 
@@ -503,6 +701,7 @@ export class ActorBatch {
       layer.material.depthWrite = false;
       layer.mesh.renderOrder = SHAPELESS_DRAW_ORDER + 1;
       layer.mesh.layers.disable(DEPTH_PREPASS_LAYER);
+      layer.mesh.layers.disable(SHADOW_CASTER_LAYER);
       layer.material.needsUpdate = true;
     }
   }
@@ -517,7 +716,10 @@ export class ActorBatch {
       layer.material.dispose();
     }
     this.layers = [];
+    this.pickable = [];
     this.chunks = [];
+    this.chunkVisible = new Uint8Array(0);
+    this.visible = 0;
     this.localBounds.clear();
     this.instances = 0;
     this.assets = 0;

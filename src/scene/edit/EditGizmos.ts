@@ -9,17 +9,26 @@
  */
 
 import {
-  BufferAttribute,
   BufferGeometry,
   Box3,
+  Float32BufferAttribute,
   GridHelper,
   Group,
   LineBasicMaterial,
   LineSegments,
+  type Quaternion,
   Scene,
   Vector3,
+  type Object3D,
+  type PerspectiveCamera,
 } from "three";
 import type { MapGrid } from "../../data/mapGrid";
+import type { CellBox } from "../../editor/cells";
+import type { GizmoHandle, TransformMode } from "../../editor/gizmo";
+import type { RegionFace } from "../../editor/region";
+import { edgeGeometry } from "./boxEdges";
+import { RegionGizmo } from "./RegionGizmo";
+import { TransformGizmo } from "./TransformGizmo";
 
 /** What the hovered outline is telling the user is about to happen. */
 export type HoverTone = "add" | "remove" | "paint" | "select";
@@ -33,6 +42,17 @@ const HOVER_COLORS: Record<HoverTone, number> = {
 
 const SELECTION_COLOR = 0xffd166;
 const VOLUME_COLOR = 0x3c7f8a;
+/**
+ * The line drawn between connected actors.
+ *
+ * A 传送门's two halves can be at opposite ends of the map and look identical
+ * to every other prefab, so which exit belongs to which entrance is invisible
+ * without this. Pairs and groups are told apart by colour rather than by style:
+ * a dashed line needs its own material and a `computeLineDistances` pass, for a
+ * distinction the panel already spells out in words.
+ */
+const PAIR_LINK_COLOR = 0xc792ea;
+const GROUP_LINK_COLOR = 0x7fd1ff;
 /** A hair outside the geometry, so an outline is not z-fighting its own faces. */
 const OUTLINE_INFLATE = 0.012;
 
@@ -45,37 +65,6 @@ const OUTLINE_INFLATE = 0.012;
  * drawn as its own bounding box instead, which is the honest summary.
  */
 const OUTLINE_LIMIT = 400;
-
-/** The twelve edges of a unit box, as index pairs into its eight corners. */
-const BOX_EDGES: readonly (readonly [number, number])[] = [
-  [0, 1], [1, 3], [3, 2], [2, 0],
-  [4, 5], [5, 7], [7, 6], [6, 4],
-  [0, 4], [1, 5], [2, 6], [3, 7],
-];
-
-function writeBoxEdges(target: Float32Array, at: number, box: Box3, inflate: number): void {
-  const min = [box.min.x - inflate, box.min.y - inflate, box.min.z - inflate];
-  const max = [box.max.x + inflate, box.max.y + inflate, box.max.z + inflate];
-  const corner = (index: number): [number, number, number] => [
-    (index & 1) ? max[0] : min[0],
-    (index & 2) ? max[1] : min[1],
-    (index & 4) ? max[2] : min[2],
-  ];
-  let offset = at;
-  for (const [a, b] of BOX_EDGES) {
-    target.set(corner(a), offset);
-    target.set(corner(b), offset + 3);
-    offset += 6;
-  }
-}
-
-function edgeGeometry(boxes: readonly Box3[], inflate: number): BufferGeometry {
-  const positions = new Float32Array(boxes.length * BOX_EDGES.length * 6);
-  boxes.forEach((box, index) => writeBoxEdges(positions, index * BOX_EDGES.length * 6, box, inflate));
-  const geometry = new BufferGeometry();
-  geometry.setAttribute("position", new BufferAttribute(positions, 3));
-  return geometry;
-}
 
 function outline(color: number, opacity = 1): LineSegments {
   const line = new LineSegments(
@@ -94,19 +83,74 @@ export class EditGizmos {
   private readonly region = outline(HOVER_COLORS.add);
   private readonly selection = outline(SELECTION_COLOR);
   private readonly volume = outline(VOLUME_COLOR, 0.45);
+  private readonly pairLinks = outline(PAIR_LINK_COLOR, 0.9);
+  private readonly groupLinks = outline(GROUP_LINK_COLOR, 0.9);
+  /** The standing region box, which outlives the drag that drew it. */
+  private readonly regionBox: RegionGizmo;
+  /** The transformer's handles, up whenever a selection is being transformed. */
+  private readonly transform: TransformGizmo;
   private plane: GridHelper | null = null;
   private planeCells = 0;
   private planeHeight = Number.NaN;
   private readonly scratch = new Box3();
+  private readonly scratchPivot = new Vector3();
 
   constructor(scene: Scene) {
     this.root.visible = false;
-    this.root.add(this.hover, this.region, this.selection, this.volume);
+    this.root.add(this.hover, this.region, this.selection, this.volume, this.pairLinks, this.groupLinks);
     scene.add(this.root);
+    // Its own child of the scene rather than of `root`: the box is the one
+    // gizmo that has to keep its depth relationship with the map, and `root`
+    // exists to be switched off wholesale with edit mode -- which `setVisible`
+    // below does to this too.
+    this.regionBox = new RegionGizmo(scene);
+    // And the transformer for the same reason: it is scaled per frame against
+    // the camera, so it cannot ride a group whose own scale is one.
+    this.transform = new TransformGizmo(scene);
   }
 
   setVisible(value: boolean): void {
     this.root.visible = value;
+    this.transform.setVisible(value);
+    if (!value) {
+      this.regionBox.set(null, null, null);
+      this.transform.set(null, "translate");
+    }
+  }
+
+  /* ---- the standing region box ------------------------------------------ */
+
+  /** Draw the box, saying which face is armed and which one is under the pointer. */
+  setRegionBox(box: CellBox | null, active: RegionFace | null, hovered: RegionFace | null, handles = true): void {
+    this.regionBox.set(box, active, hovered, handles);
+  }
+
+  /** The handles, for a press to pick against. */
+  get regionHandles(): Object3D[] { return this.regionBox.handleTargets; }
+  /** The box's volume, for asking whether the pointer is over it at all. */
+  get regionVolume(): Object3D | null { return this.regionBox.volumeTarget; }
+  regionFaceOf(object: Object3D | null | undefined): RegionFace | null { return this.regionBox.faceOf(object); }
+  /** Per frame: keep the handles and the numbers the same size on screen. */
+  faceCamera(camera: PerspectiveCamera, viewportHeight: number): void {
+    this.regionBox.faceCamera(camera, viewportHeight);
+    this.transform.faceCamera(camera, viewportHeight);
+  }
+
+  /**
+   * Draw a line between every connected actor and what it is connected to.
+   *
+   * Scene-space endpoints, given whole rather than derived here: the model
+   * knows an actor's position and this does not, and recomputing it would mean
+   * teaching the gizmo layer about cells and transform modes for no gain.
+   */
+  setLinks(pairs: readonly number[], groups: readonly number[]): void {
+    for (const [line, points] of [[this.pairLinks, pairs], [this.groupLinks, groups]] as const) {
+      line.geometry.dispose();
+      const geometry = new BufferGeometry();
+      if (points.length >= 6) geometry.setAttribute("position", new Float32BufferAttribute(Array.from(points), 3));
+      line.geometry = geometry;
+      line.visible = points.length >= 6;
+    }
   }
 
   /** Outline one box, in the colour of whatever the armed tool would do. */
@@ -168,7 +212,55 @@ export class EditGizmos {
    */
   setSelectionOffset(x: number, y: number, z: number): void {
     this.selection.position.set(x, y, z);
+    this.selection.quaternion.identity();
+    this.selection.scale.setScalar(1);
   }
+
+  /**
+   * Preview a turn or a scale of the selection, about a pivot.
+   *
+   * The same trick as the offset above, one step further: an outline built in
+   * world space can be turned and stretched about any point by giving the whole
+   * line object a transform, so a ring dragged through half a revolution costs
+   * three numbers a frame rather than a rebuild of every box in the selection.
+   *
+   * three composes an object as `T(position) · R · S`, and what is wanted here
+   * is `T(p) · R · S · T(-p)`. Since a linear `A` commutes past a translation
+   * as `A · T(v) = T(A v) · A`, that is `T(p - A p) · R · S` -- so the pivot
+   * work all lands in the position and the rest is passed straight through.
+   */
+  setSelectionPreview(
+    pivot: readonly [number, number, number],
+    quaternion: Quaternion,
+    scale: readonly [number, number, number],
+  ): void {
+    this.scratchPivot.set(pivot[0] * scale[0], pivot[1] * scale[1], pivot[2] * scale[2]).applyQuaternion(quaternion);
+    this.selection.position.set(
+      pivot[0] - this.scratchPivot.x,
+      pivot[1] - this.scratchPivot.y,
+      pivot[2] - this.scratchPivot.z,
+    );
+    this.selection.quaternion.copy(quaternion);
+    this.selection.scale.set(scale[0], scale[1], scale[2]);
+  }
+
+  /* ---- the transformer --------------------------------------------------- */
+
+  /** Stand the transformer at a point in the scene, or take it away. */
+  setTransform(origin: readonly [number, number, number] | null, mode: TransformMode): void {
+    this.transform.set(origin, mode);
+  }
+
+  setTransformHighlight(hovered: GizmoHandle | null, held: GizmoHandle | null): void {
+    this.transform.setHighlight(hovered, held);
+  }
+
+  /** The transformer's handles, for a press to pick against. */
+  get transformHandles(): Object3D[] { return this.transform.handleTargets; }
+  transformHandleOf(object: Object3D | null | undefined): GizmoHandle | null {
+    return this.transform.handleOf(object);
+  }
+  get transformOrigin(): Vector3 { return this.transform.origin; }
 
   /**
    * Show where the map ends, and which layer a click into thin air lands on.
@@ -223,6 +315,8 @@ export class EditGizmos {
 
   dispose(): void {
     this.disposePlane();
+    this.regionBox.dispose();
+    this.transform.dispose();
     for (const line of [this.hover, this.region, this.selection, this.volume]) {
       line.geometry.dispose();
       (line.material as LineBasicMaterial).dispose();

@@ -6,11 +6,19 @@ import {
   MeshBasicMaterial,
   MeshStandardMaterial,
   RED_GREEN_RGTC2_Format,
+  ShaderChunk,
   Vector2,
   Vector3,
   type Texture,
 } from "three";
 import { isBlended, type AssetPart, type SurfaceAnimation } from "../../api/loadAssetMap";
+import { applySurfaceFog, sceneFogUniforms } from "../heightFog";
+import { applySunShadow, sunShadowUniforms } from "../shadows/SunShadow";
+import { applyReflectionRange, reflectionRangeUniforms } from "../reflectionRange";
+import { applyAmbientOcclusion, ambientOcclusionUniforms } from "../ssao/AmbientOcclusion";
+import { applyActorUv, applySurfaceVaryings, expandChunk, SURFACE_VERTEX_ANCHOR } from "../surfaceCommon";
+import { applyFlameShell, flameUniforms, isFlameShell } from "./FlameVolume";
+import { applyWaterVolume, isWaterVolume, waterUniforms } from "./WaterVolume";
 
 /**
  * Everything about a part except its geometry.
@@ -41,6 +49,9 @@ export type ActorSurface = Pick<
   | "maskPan"
   | "maskClamp"
   | "depthFade"
+  | "flame"
+  | "water"
+  | "rangeFade"
   | "animation"
 >;
 
@@ -284,13 +295,19 @@ export function applyCellTiling(vertexShader: string): string {
  * from itself. The square root is the reconstruction the format is designed
  * around, clamped because interpolation and block compression can push the
  * length of the XY pair a hair past one.
+ *
+ * The line being replaced is inside `normal_fragment_maps`, which is why this
+ * goes through `expandChunk`: at `onBeforeCompile` the shader still says
+ * `#include`, and for one release this patch matched nothing and shipped every
+ * normal-mapped surface -- the whole map and the ground under it -- shaded at
+ * about a sixth of the light it should have had.
  */
 export const NORMAL_MAP_ANCHOR = "vec3 mapN = texture2D( normalMap, vNormalMapUv ).xyz * 2.0 - 1.0;";
 const NORMAL_MAP_RECONSTRUCTED = /* glsl */ `vec3 mapN = vec3( texture2D( normalMap, vNormalMapUv ).xy * 2.0 - 1.0, 0.0 );
 	mapN.z = sqrt( max( 1.0 - dot( mapN.xy, mapN.xy ), 0.0 ) );`;
 
 export function applyTwoChannelNormals(fragmentShader: string): string {
-  return fragmentShader.replace(NORMAL_MAP_ANCHOR, NORMAL_MAP_RECONSTRUCTED);
+  return expandChunk(fragmentShader, "normal_fragment_maps").replace(NORMAL_MAP_ANCHOR, NORMAL_MAP_RECONSTRUCTED);
 }
 
 /**
@@ -303,15 +320,22 @@ export function applyTwoChannelNormals(fragmentShader: string): string {
  * three channels rotated once -- and reading one as the other trades a
  * surface's roughness for its ambient occlusion, which is the difference
  * between a matte crystal and a mirrored one.
+ *
+ * Each of the three lives in a chunk of its own, so each is expanded before it
+ * is rewritten; see `expandChunk`, and `NORMAL_MAP_ANCHOR` for what silently
+ * not doing it looks like.
  */
-const RMO_SWIZZLES: readonly (readonly [string, string])[] = [
-  ["roughnessFactor *= texelRoughness.g;", "roughnessFactor *= texelRoughness.r;"],
-  ["metalnessFactor *= texelMetalness.b;", "metalnessFactor *= texelMetalness.g;"],
-  ["texture2D( aoMap, vAoMapUv ).r", "texture2D( aoMap, vAoMapUv ).b"],
+const RMO_SWIZZLES: readonly (readonly [keyof typeof ShaderChunk, string, string])[] = [
+  ["roughnessmap_fragment", "roughnessFactor *= texelRoughness.g;", "roughnessFactor *= texelRoughness.r;"],
+  ["metalnessmap_fragment", "metalnessFactor *= texelMetalness.b;", "metalnessFactor *= texelMetalness.g;"],
+  ["aomap_fragment", "texture2D( aoMap, vAoMapUv ).r", "texture2D( aoMap, vAoMapUv ).b"],
 ];
 
 export function applyRotatedOrmChannels(fragmentShader: string): string {
-  return RMO_SWIZZLES.reduce((shader, [from, to]) => shader.replace(from, to), fragmentShader);
+  return RMO_SWIZZLES.reduce(
+    (shader, [chunk, from, to]) => expandChunk(shader, chunk).replace(from, to),
+    fragmentShader,
+  );
 }
 
 /** Whether a surface has to take its shape from its silhouette. */
@@ -350,25 +374,7 @@ const OPACITY_MASK_UNIFORMS = /* glsl */ `
 	uniform vec2 maskClamp;
 	uniform float maskIntensity;
 	uniform float uvTime;
-	varying vec2 vActorUv;
 	void main() {`;
-
-/**
- * The mesh's own UV, carried down untouched.
- *
- * three only publishes a UV varying for the maps it knows about, and the one
- * this needs is the raw attribute rather than any of the transformed ones. The
- * attribute itself is always declared -- `WebGLProgram` puts `position`,
- * `normal` and `uv` in every vertex prefix -- so a varying of its own is the
- * whole cost, and it keeps the scroll arithmetic in the fragment stage where
- * `uvTime` is not already declared by one of the other patches.
- */
-const OPACITY_MASK_VERTEX = /* glsl */ `
-	#include <uv_vertex>
-	vActorUv = uv;
-`;
-
-export const OPACITY_MASK_VERTEX_ANCHOR = "#include <uv_vertex>";
 
 const opacityMaskFragment = (channel: "r" | "a"): string => /* glsl */ `
 	vec2 actorMaskUv = vActorUv * maskTiling + maskOffset + maskPan * uvTime;
@@ -389,15 +395,81 @@ const opacityMaskFragment = (channel: "r" | "a"): string => /* glsl */ `
 export const SURFACE_OPACITY_ANCHOR = "#include <alphamap_fragment>";
 
 /**
+ * Fade a range readout out as the camera pulls away from it.
+ *
+ * 防御塔's attack-range spheres are the only surfaces this runs on, and the
+ * reason is in `RANGE_SPHERE_MESH`: they are not a thing in the world but a
+ * statement about the actor inside them, and left at full strength a couple of
+ * towers put two cream balls across the whole frame.
+ *
+ * **Per instance, and measured in the ball's own radii.** Both halves of that
+ * were once the other way and both were wrong once the ball started following
+ * `TurretAttackRange`. Per *fragment* against the eye meant a big ball showed
+ * only the cap nearest the camera -- the far side is beyond the fade before the
+ * near side has reached it -- so the one readout a builder wants whole was the
+ * one that never was. And a constant distance is a constant only for the ten
+ * metres it was tuned at: a sixty-metre ball is past `rangeFade.y` everywhere,
+ * including from inside it, so a tower set to maximum range showed nothing at
+ * all.
+ *
+ * Dividing the distance by the instance's own scale fixes both at once and
+ * leaves the default tower looking exactly as it did: the thresholds become
+ * "so many radii away" rather than "so many metres", so the whole ball fades
+ * together and does it at a distance proportional to what it is describing.
+ *
+ * Anchored with the mask and the depth fade -- all three only scale alpha, so
+ * they compose in any order.
+ */
+const RANGE_FADE_VARYINGS = [
+  "varying float vRangeAlpha;",
+  "uniform vec2 rangeFade;",
+  "void main() {",
+].join("\n");
+
+/**
+ * The anchor is kept, exactly as `applySurfaceVaryings` keeps it, so the two
+ * patches that own this line still find it whichever order they run in.
+ */
+const RANGE_FADE_VERTEX = /* glsl */ `
+	#include <project_vertex>
+	vec4 rangeCentre = vec4( 0.0, 0.0, 0.0, 1.0 );
+	float rangeScale = 1.0;
+	#ifdef USE_BATCHING
+		// The instance's own origin and its own size. The twenty-times scale the
+		// sphere was baked with is inside the geometry, so what is left here is
+		// the factor the actor's parameter added -- one for a default tower.
+		rangeCentre = batchingMatrix * rangeCentre;
+		rangeScale = max( length( batchingMatrix[ 0 ].xyz ), 1e-4 );
+	#endif
+	vRangeAlpha = 1.0 - smoothstep(
+		rangeFade.x, rangeFade.y,
+		length( ( modelViewMatrix * rangeCentre ).xyz ) / rangeScale
+	);
+`;
+
+const RANGE_FADE_FRAGMENT = /* glsl */ `
+	diffuseColor.a *= vRangeAlpha;
+`;
+
+/** Rewrite one material's stages to fade the whole readout out with distance. */
+export function applyRangeFade(shader: { vertexShader: string; fragmentShader: string }): void {
+  shader.vertexShader = shader.vertexShader
+    .replace("void main() {", RANGE_FADE_VARYINGS)
+    .replace(SURFACE_VERTEX_ANCHOR, RANGE_FADE_VERTEX);
+  shader.fragmentShader = shader.fragmentShader
+    .replace("void main() {", RANGE_FADE_VARYINGS)
+    .replace(SURFACE_OPACITY_ANCHOR, SURFACE_OPACITY_ANCHOR + RANGE_FADE_FRAGMENT);
+}
+
+/**
  * Rewrite one material's fragment stage to multiply in its opacity mask.
  *
  * The anchor is kept in the replacement so that a second patch aimed at it
- * still finds it.
+ * still finds it. The mesh's own UV comes from `applyActorUv`, which the flame
+ * volumes also ask for and which adds it at most once.
  */
 export function applyOpacityMask(shader: { vertexShader: string; fragmentShader: string }, channel: "r" | "a"): void {
-  shader.vertexShader = shader.vertexShader
-    .replace("void main() {", "varying vec2 vActorUv;\nvoid main() {")
-    .replace(OPACITY_MASK_VERTEX_ANCHOR, OPACITY_MASK_VERTEX);
+  applyActorUv(shader);
   shader.fragmentShader = shader.fragmentShader
     .replace("void main() {", OPACITY_MASK_UNIFORMS)
     .replace(SURFACE_OPACITY_ANCHOR, SURFACE_OPACITY_ANCHOR + opacityMaskFragment(channel));
@@ -454,13 +526,25 @@ export function applyDepthFade(shader: { fragmentShader: string }): void {
 /**
  * Replay one emitter's second of life, in the vertex stage.
  *
- * Cascade respawns these markers on a loop, so the curves the reader sampled
- * are a period rather than a one-shot: a checkpoint fades up over a second and
- * starts again, the springboard's ring rises and fades, the pickup's sphere
- * swells and dims. Every term is per emitter, so the whole animation rides on
- * the batch's own material as a handful of uniforms and costs no per-instance
- * work at all -- which is what makes it affordable across ninety thousand
- * instances of which a few hundred animate.
+ * Two kinds of emitter arrive here and they are not the same thing.
+ *
+ * An emitter whose `EmitterLoops` is zero is Cascade's "forever": it respawns
+ * on a loop, so the curves the reader sampled are a period. The pickup's sphere
+ * swells and dims, over and over, and `fract` is exactly right for it.
+ *
+ * Every other emitter fires a fixed number of times and stops -- and because
+ * these are all burst spawns whose particles never expire (see
+ * `ue_particle_system`), what is left afterwards is the *end* of the curve,
+ * held. That is twenty-two of the map's twenty-five animated emitters, and
+ * looping them was visible everywhere: a portal's frame fades up over a second
+ * and then simply is, so replaying it sawtoothed the frame between nothing and
+ * full and left it reading at about half brightness; its spawn flash fades to
+ * zero and is gone, so replaying it hung two bright shards permanently over the
+ * doorway that the game shows only at the moment it is placed.
+ *
+ * So a one-shot is not animated at all here: `animLife` is pinned to 1 and the
+ * whole thing collapses to the constant its curves end on. That is also why
+ * `needsAnimation` can go on ignoring these -- there is nothing to redraw.
  *
  * Size and spin act about the emitter's pivot rather than the world origin.
  * The particle's offset is baked into its geometry, so rotating the raw vertex
@@ -475,6 +559,7 @@ const ANIMATION_SAMPLES = 8;
 
 const ANIMATION_UNIFORMS = /* glsl */ `
 	uniform float animPeriod;
+	uniform float animLoops;
 	uniform vec3 animPivot;
 	uniform vec3 animSpin;
 	uniform vec3 animVelocity;
@@ -496,7 +581,7 @@ const ANIMATION_UNIFORMS = /* glsl */ `
 
 const ANIMATION_VERTEX = /* glsl */ `
 	#include <begin_vertex>
-	float animLife = fract( uvTime / animPeriod );
+	float animLife = animLoops == 0.0 ? fract( uvTime / animPeriod ) : 1.0;
 	float animSlot = animLife * float( ${ANIMATION_SAMPLES - 1} );
 	int animLow = int( animSlot );
 	int animHigh = min( animLow + 1, ${ANIMATION_SAMPLES - 1} );
@@ -546,6 +631,8 @@ function animationUniforms(animation: SurfaceAnimation, pivot: Vector3) {
     curve.length === ANIMATION_SAMPLES ? [...curve] : new Array(ANIMATION_SAMPLES).fill(fill);
   return {
     animPeriod: { value: animation.lifetime },
+    // Zero is Cascade's "forever"; anything else settles on the curve's end.
+    animLoops: { value: animation.loops },
     animPivot: { value: pivot.clone() },
     animSpin: { value: new Vector3(...animation.spin) },
     animVelocity: { value: new Vector3(...animation.velocity) },
@@ -585,6 +672,15 @@ export function surfaceKey(surface: ActorSurface): string {
     surface.maskPan.map((axis) => axis.toFixed(3)).join(","),
     surface.maskClamp.map((axis) => (axis ? "c" : "w")).join(","),
     surface.depthFade.toFixed(3),
+    // Six hazard volumes share one mesh, one blend mode and one noise map, and
+    // differ only in the ramp they run it through; without this they would land
+    // in one batch and every one of them would come out the first one's colour.
+    surface.flame === null ? "" : JSON.stringify(surface.flame),
+    // Same reason, and the same cost of getting it wrong: the caustics map is
+    // shared with the ground's water sheet, so the surface alone would not tell
+    // one of these apart from anything else that samples it.
+    surface.water === null ? "" : JSON.stringify(surface.water),
+    surface.rangeFade === null ? "" : surface.rangeFade.join(","),
     // Two emitters can share a material and pulse to different curves, so the
     // curve is part of what a batch is; without this they would average.
     surface.animation === null ? "" : JSON.stringify(surface.animation),
@@ -668,7 +764,7 @@ export function createActorMaterial(
     material.depthWrite = false;
     if (surface.mode === "additive") material.blending = AdditiveBlending;
   }
-  if (isShapeless(surface)) {
+  if (isShapeless(surface) && !surface.rangeFade) {
     // A solid block of identical volumes should tint a pixel once, not once per
     // block. Writing depth and drawing front to back is what makes that true:
     // the nearest face lands, every face behind it fails the depth test. These
@@ -676,6 +772,12 @@ export function createActorMaterial(
     // else -- and they are the only surfaces it is safe for, because a flat
     // untextured tint is the one case where the layers behind the first carry
     // no information of their own.
+    //
+    // A range readout is excluded even though it is shapeless by the same test.
+    // The rule is for the map's one-metre air walls, where the layers behind the
+    // first say nothing; a twenty-metre ball fading out with distance would
+    // instead write depth over everything translucent inside it, and go on doing
+    // so after it had faded to nothing.
     material.depthWrite = true;
   }
   // BC5 keeps only two channels; the third has to be rebuilt in the shader.
@@ -687,9 +789,29 @@ export function createActorMaterial(
   // opaque or one of the shapeless volumes, and neither has anything to fade
   // against that it has not already occluded.
   const depthFade = isBlended(surface.mode) && surface.depthFade > 0;
+  // A hazard volume is shapeless too, and must not be weighted by how edge-on
+  // it is: the game draws its inner cube as one flat colour at a constant
+  // alpha, and the skirt around it is shaped by its ramp instead.
+  //
+  // A range readout is the same case and was missing from it. The silhouette
+  // is right for a flat effect card -- a pane is a wisp seen face-on and a
+  // bright streak seen edge-on -- and inverts a volume: 防御塔's ball came out
+  // at 0.18 of its opacity everywhere the surface faced the camera and full
+  // strength only along the rim, so what should read as a filled sphere read as
+  // a thin outline with a hole in it. The bigger the ball the worse it got,
+  // because more of it faces you.
+  const silhouette = !map && isShapeless(surface) && surface.flame === null && surface.rangeFade === null;
+  const flameShell = isFlameShell(surface.flame);
+  const waterVolume = isWaterVolume(surface.water);
+  const rangeFade = surface.rangeFade;
   const patches: string[] = [];
   const uniforms: Record<string, { value: unknown }> = {};
-  if (map) {
+  // A flame skirt builds its own coordinate, because its tiling is the size of
+  // a tile rather than a count of them and because a stretched hazard block
+  // stretches its flame rather than repeating it -- neither of which is what
+  // `applyCellTiling` is for. It reads none of the varyings that patch writes.
+  const cellTiled = map !== null && !flameShell;
+  if (cellTiled) {
     patches.push("tiling");
     Object.assign(uniforms, {
       uvTiling: { value: new Vector2(surface.uvTiling[0], surface.uvTiling[1]) },
@@ -700,8 +822,20 @@ export function createActorMaterial(
   if (animation) {
     patches.push("anim");
     Object.assign(uniforms, animationUniforms(animation, pivot), { uvTime });
-  } else if (!map && isShapeless(surface)) {
+  } else if (silhouette) {
     patches.push("silhouette");
+  }
+  if (flameShell) {
+    patches.push("flame");
+    Object.assign(uniforms, flameUniforms(surface.flame!, uvTime));
+  }
+  if (waterVolume) {
+    patches.push("water");
+    Object.assign(uniforms, waterUniforms(surface.water!));
+  }
+  if (rangeFade) {
+    patches.push("rangefade");
+    Object.assign(uniforms, { rangeFade: { value: new Vector2(rangeFade[0], rangeFade[1]) } });
   }
   if (mask) {
     patches.push(`mask-${surface.maskChannel}`);
@@ -727,16 +861,48 @@ export function createActorMaterial(
   }
   if (twoChannelNormals) patches.push("bc5");
   if (rotatedOrm) patches.push("rmo");
+  // Every surface in a world is hazed by that world's fog and every lit one is
+  // shadowed by its sun, so neither is conditional on anything the surface
+  // itself declares. Both are driven entirely by shared uniforms that read as
+  // "off" until a sky preset is chosen -- `fogActive` and `sunShadowStrength`
+  // are zero until then -- which is what lets a material compiled at load time
+  // pick up a preset chosen ten minutes later without being rebuilt.
+  patches.push("fog");
+  Object.assign(uniforms, sceneFogUniforms.all);
+  const shadowed = !surface.unlit;
+  if (shadowed) {
+    patches.push("sun");
+    Object.assign(uniforms, sunShadowUniforms, ambientOcclusionUniforms, reflectionRangeUniforms);
+  }
   if (patches.length) {
     material.onBeforeCompile = (shader) => {
       Object.assign(shader.uniforms, uniforms);
-      if (map) shader.vertexShader = applyCellTiling(shader.vertexShader);
+      if (cellTiled) shader.vertexShader = applyCellTiling(shader.vertexShader);
       if (animation) applyParticleAnimation(shader);
-      else if (!map && isShapeless(surface)) applySilhouetteAlpha(shader);
+      else if (silhouette) applySilhouetteAlpha(shader);
+      // Order against the next two does not matter: the ramp is the only one of
+      // the three that writes `diffuseColor.rgb`, and the mask and the fade
+      // only scale its alpha, which commutes with the falloff this applies.
+      if (flameShell) applyFlameShell(shader);
+      if (waterVolume) applyWaterVolume(shader);
+      if (rangeFade) applyRangeFade(shader);
       if (mask) applyOpacityMask(shader, surface.maskChannel);
       if (depthFade) applyDepthFade(shader);
       if (twoChannelNormals) shader.fragmentShader = applyTwoChannelNormals(shader.fragmentShader);
       if (rotatedOrm) shader.fragmentShader = applyRotatedOrmChannels(shader.fragmentShader);
+      // Last, and in this order: the varyings both of these read are added
+      // once whichever asks first, the occlusion belongs to the indirect
+      // lighting the shadow does not touch, and the fog is applied to the lit
+      // result, which the other two have to have finished with.
+      applySurfaceVaryings(shader);
+      if (shadowed) {
+        applySunShadow(shader);
+        applyAmbientOcclusion(shader);
+        // After the occlusion, which is the other thing that scales the
+        // indirect specular, and before the fog, which is applied to the sum.
+        applyReflectionRange(shader);
+      }
+      applySurfaceFog(shader, surface.mode === "additive");
     };
     // Programs are reused across materials by cache key, and the stock key
     // knows nothing about `onBeforeCompile`; actor materials differ only in

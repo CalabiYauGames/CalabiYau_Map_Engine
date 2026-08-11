@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import type { ActorRecord, ImportedMap, MapSource, ServerConfig, SourceBrowserListing, ViewerMetrics, ViewerPhase } from "../api/contracts";
 import type { AssetLookup } from "../api/loadAssetMap";
+import type { IconLibrary } from "../api/loadIconLibrary";
 import type { ItemLookup } from "../api/loadItemCatalog";
 
 interface ViewerState {
@@ -13,6 +14,8 @@ interface ViewerState {
   currentMap: ImportedMap | null;
   itemCatalog: ItemLookup | null;
   assetMap: AssetLookup | null;
+  /** The item icons, which only the palette wants; `null` when unbaked. */
+  iconLibrary: IconLibrary | null;
   selectedActor: ActorRecord | null;
   metrics: ViewerMetrics;
   /** Baked libraries that failed to load at boot; `null` until boot checks. */
@@ -28,6 +31,7 @@ interface ViewerState {
   setCurrentMap(map: ImportedMap | null): void;
   setItemCatalog(catalog: ItemLookup | null): void;
   setAssetMap(map: AssetLookup | null): void;
+  setIconLibrary(library: IconLibrary | null): void;
   setSelectedActor(actor: ActorRecord | null): void;
   setMetrics(metrics: ViewerMetrics): void;
   setLibrariesMissing(names: string[]): void;
@@ -50,6 +54,7 @@ export const useViewerStore = create<ViewerState>((set) => ({
   currentMap: null,
   itemCatalog: null,
   assetMap: null,
+  iconLibrary: null,
   selectedActor: null,
   metrics: emptyMetrics,
   librariesMissing: null,
@@ -69,6 +74,7 @@ export const useViewerStore = create<ViewerState>((set) => ({
   setCurrentMap: (currentMap) => set({ currentMap }),
   setItemCatalog: (itemCatalog) => set({ itemCatalog }),
   setAssetMap: (assetMap) => set({ assetMap }),
+  setIconLibrary: (iconLibrary) => set({ iconLibrary }),
   setSelectedActor: (selectedActor) => set({ selectedActor }),
   setMetrics: (metrics) => set({ metrics }),
   setLibrariesMissing: (librariesMissing) => set({ librariesMissing }),

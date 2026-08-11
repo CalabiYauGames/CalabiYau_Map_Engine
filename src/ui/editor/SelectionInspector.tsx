@@ -1,16 +1,21 @@
-import { ClipboardCopy, Copy, Crosshair, RotateCcw, RotateCw, Trash2 } from "lucide-react";
-import type { ItemCatalogEntry } from "../../api/contracts";
+import { ClipboardCopy, Copy, Crosshair, Link2, Link2Off, RotateCcw, RotateCw, Trash2 } from "lucide-react";
+import type { ItemAttribute, ItemCatalogEntry } from "../../api/contracts";
 import {
+  actorLocation,
   actorRotation,
   actorScale,
+  offsetTransform,
   withRotation,
   withScale,
   type EditorActor,
   type EditorTransform,
 } from "../../editor/actors";
 import type { Cell } from "../../editor/cells";
-import { bytesOf, hexOf } from "../EditorPanel";
+import type { EditorLink } from "../../editor/links";
+import { bytesOf, hexOf } from "./hex";
+import { NumberRow } from "./NumberRow";
 import { PaintPreview } from "./PaintPreview";
+import { ParameterSection } from "./ParameterSection";
 
 interface SelectionInspectorProps {
   /** The resolved selection, in id order. Empty when nothing is picked. */
@@ -25,37 +30,18 @@ interface SelectionInspectorProps {
   onCopy(): void;
   onDelete(): void;
   onFocus(id: number): void;
+  /** What this actor is attached to, in the model's own ids. */
+  linkFor(id: number): EditorLink | null;
+  /** Detach it, leaving both actors where they are. */
+  onDisconnect(id: number): void;
+  /** The gameplay attribute behind an ID from an item's `customProperty`. */
+  attributeFor(id: number): ItemAttribute | null;
+  /** Write the whole parameter array onto every selected actor. */
+  onParams(values: number[]): void;
 }
 
 const AXIS_LABELS = ["X", "Y", "Z"] as const;
 const ROTATION_LABELS = ["俯仰", "偏航", "翻滚"] as const;
-
-function NumberRow(props: {
-  label: string;
-  values: readonly number[];
-  labels: readonly string[];
-  step?: number;
-  onChange(index: number, value: number): void;
-}) {
-  return <div className="editor-vector">
-    <span className="editor-vector-label">{props.label}</span>
-    <div>
-      {props.values.map((value, index) => <label key={props.labels[index]} className="editor-vector-axis">
-        <span>{props.labels[index]}</span>
-        <input
-          className="setting-number"
-          type="number"
-          step={props.step ?? 1}
-          value={Number.isInteger(value) ? value : Number(value.toFixed(4))}
-          onChange={(event) => {
-            const next = Number(event.target.value);
-            if (Number.isFinite(next)) props.onChange(index, next);
-          }}
-        />
-      </label>)}
-    </div>
-  </div>;
-}
 
 /**
  * What is selected, and the handful of things you can do to it from a form.
@@ -109,14 +95,27 @@ export function SelectionInspector(props: SelectionInspectorProps) {
       </div>
       {bulk}
       <p className="inspector-note">方向键移动整组，Page Up / Page Down 升降一层；也可以直接拖拽选中的方块整体移动。</p>
+      {/* Only when the whole selection is one item: two items' parameter
+          arrays mean different things slot for slot, and writing one over the
+          other would be nonsense rather than a bulk edit. The values shown are
+          the first actor's, and applying writes them to all. */}
+      {items.size === 1 ? <ParameterSection
+        customProperty={props.itemFor([...items][0])?.customProperty ?? []}
+        attributeFor={props.attributeFor}
+        values={actors[0].params}
+        actorCount={actors.length}
+        onChange={props.onParams}
+      /> : null}
     </section>;
   }
 
   const actor = actors[0];
   const item = props.itemFor(actor.itemId);
   const cell = actor.transform.mode === 1 ? actor.transform.cell : null;
+  const location = actorLocation(actor.transform);
   const rotation = actorRotation(actor.transform);
   const scale = actorScale(actor.transform);
+  const flattened = scale.some((axis) => axis === 0);
 
   return <section className="inspector-section">
     <h3>{actor.id < 0 ? "新增的方块" : `记录 ${actor.id}`}</h3>
@@ -126,29 +125,42 @@ export function SelectionInspector(props: SelectionInspectorProps) {
       <div><dt>transform</dt><dd>{actor.transform.mode === 1 ? "1（格对齐）" : "2（自由）"}</dd></div>
     </dl>
 
-    {cell
-      ? <NumberRow
-        label="格坐标"
-        labels={AXIS_LABELS}
-        values={cell}
-        onChange={(index, value) => {
-          const next: Cell = [...cell];
-          next[index] = Math.round(value);
-          props.onMoveTo(actor.id, next);
-        }}
-      />
-      : <NumberRow
-        label="位置 cm"
-        labels={AXIS_LABELS}
-        step={10}
-        values={(actor.transform as Extract<EditorTransform, { mode: 2 }>).location}
-        onChange={(index, value) => {
-          const free = { ...(actor.transform as Extract<EditorTransform, { mode: 2 }>) };
-          const location: [number, number, number] = [...free.location];
-          location[index] = value;
-          props.onTransform(actor.id, { ...free, location });
-        }}
-      />}
+    <LinkRow actor={actor} {...props} />
+
+    <ParameterSection
+      customProperty={item?.customProperty ?? []}
+      attributeFor={props.attributeFor}
+      values={actor.params}
+      actorCount={1}
+      onChange={props.onParams}
+    />
+
+    {cell ? <NumberRow
+      label="格坐标"
+      labels={AXIS_LABELS}
+      values={cell}
+      onChange={(index, value) => {
+        const next: Cell = [...cell];
+        next[index] = Math.round(value);
+        props.onMoveTo(actor.id, next);
+      }}
+    /> : null}
+    {/* Always offered, grid-aligned or not: this is the microscope the cell row
+        cannot be. A block that is exactly at cell 64/64/12 is also exactly at
+        6450/6450/1200 cm, and typing 6455 into that is the whole of "微调" --
+        the transform is promoted to the free one to hold it, and drops back to
+        the compact record by itself if the number lands back on the grid. */}
+    <NumberRow
+      label="位置 cm"
+      labels={AXIS_LABELS}
+      step={10}
+      values={location}
+      onChange={(index, value) => {
+        const delta: [number, number, number] = [0, 0, 0];
+        delta[index] = value - location[index];
+        props.onTransform(actor.id, offsetTransform(actor.transform, delta));
+      }}
+    />
 
     <NumberRow
       label="旋转 °"
@@ -161,18 +173,24 @@ export function SelectionInspector(props: SelectionInspectorProps) {
         props.onTransform(actor.id, withRotation(actor.transform, next));
       }}
     />
+    {/* Zero is a legal scale and is passed straight through. The game draws
+        such a block as nothing at all, which is a thing a builder can genuinely
+        want -- a marker that has to exist in the file without being seen -- and
+        refusing it here would be second-guessing a request the format supports.
+        The note is because an invisible block is otherwise indistinguishable
+        from one that failed to appear. */}
     <NumberRow
       label="缩放"
       labels={AXIS_LABELS}
       step={0.25}
       values={scale}
       onChange={(index, value) => {
-        if (value === 0) return;
         const next: [number, number, number] = [...scale];
         next[index] = value;
         props.onTransform(actor.id, withScale(actor.transform, next));
       }}
     />
+    {flattened ? <p className="inspector-note">有一个轴的缩放为 0，这个方块在游戏里不会被画出来。</p> : null}
 
     <div className="editor-field">
       <label htmlFor="actor-color">涂装</label>
@@ -203,4 +221,48 @@ export function SelectionInspector(props: SelectionInspectorProps) {
     </div>
     {item?.description ? <p className="inspector-note">{item.description}</p> : null}
   </section>;
+}
+
+
+/**
+ * What this actor is connected to, and the one verb that applies.
+ *
+ * Worth its own row because a connection is invisible in the viewport except
+ * as a line: a 传送门's exit is a prefab like any other, and which entrance it
+ * belongs to is a fact only the file knows. Deleting is deliberately not
+ * offered here -- a pair member takes its partner with it, which belongs on the
+ * delete button where the count can say so.
+ */
+function LinkRow({ actor, linkFor, itemFor, onFocus, onDisconnect }: SelectionInspectorProps & { actor: EditorActor }) {
+  const link = linkFor(actor.id);
+  if (!link) return null;
+  const isMain = link.main === actor.id;
+  const others = isMain ? link.children : [link.main];
+  const label = link.kind === "pair" ? "套件配对" : isMain ? "已连接" : "所属主件";
+  return <div className="editor-field">
+    <label>{label}</label>
+    <div className="editor-field-control">
+      <span className="editor-note"><Link2 size={12} aria-hidden="true" /> {others.length === 1 ? "1 个" : `${others.length} 个`}</span>
+      {others.slice(0, 6).map((id) => <button
+        key={id}
+        type="button"
+        className="secondary-command"
+        title="定位到它"
+        onClick={() => onFocus(id)}
+      ><Crosshair size={12} /></button>)}
+      {/* A pair cannot be taken apart: neither half is placeable on its own, so
+          "detach" would leave two records the game can spawn and never use. */}
+      {link.kind === "group" ? <button
+        type="button"
+        className="secondary-command"
+        title="解除连接（两个方块都保留）"
+        onClick={() => onDisconnect(actor.id)}
+      ><Link2Off size={12} /></button> : null}
+    </div>
+    {link.kind === "pair"
+      ? <p className="inspector-note">套件的两半必须同时存在，删除其一会一并删除另一半。</p>
+      : itemFor(link.main)?.childItemId
+        ? <p className="inspector-note">子件顺序即路径顺序，用「连接」工具按顺序重新点击可以重排。</p>
+        : null}
+  </div>;
 }

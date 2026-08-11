@@ -1,6 +1,6 @@
 import { requestJson } from "./client";
 import { failureFrom, invalid, isAbort, loaded, REVALIDATE, versionMismatch, type ArtifactResult } from "./artifact";
-import type { AssetMap, MeshPlacement, PartAnimation } from "./contracts";
+import type { AssetMap, MeshPlacement, PartAnimation, PartFlame, PartWater } from "./contracts";
 
 export const ASSET_MAP_URL = "/artifacts/assets-v1.json";
 
@@ -18,6 +18,17 @@ export function isBlended(mode: SurfaceMode): boolean {
 /** One drawable piece of an item: its geometry, how it blends, what it samples. */
 export interface AssetPart {
   assetKey: string;
+  /**
+   * The prefab component this part was built from, e.g. `PrefabSMComponent` or
+   * `ParticleSystem_GEN_VARIABLE/ball_ground`.
+   *
+   * Carried because a Blueprint can scale one component of a prefab from one of
+   * the actor's own parameters -- 防御塔's attack-range ring -- and the only way
+   * to tell that part from the tower body is which component it came from.
+   * Optional because the marker surfaces the renderer synthesises came from no
+   * component at all.
+   */
+  component?: string;
   mode: SurfaceMode;
   /** Constant alpha the material scales by; 1 unless it sets one. */
   opacity: number;
@@ -50,13 +61,70 @@ export interface AssetPart {
   maskClamp: [boolean, boolean];
   /** Scene units of depth the surface fades in over; zero for no fade. */
   depthFade: number;
+  /** `M_UGC_Flame`'s own terms, or null for every other surface. */
+  flame: SurfaceFlame | null;
+  /** `M_UGC_Water`'s own terms, or null for every other surface. */
+  water: SurfaceWater | null;
+  /**
+   * Scene metres over which this surface fades out as the camera pulls away,
+   * as `[full, gone]`; null for everything that is simply drawn.
+   *
+   * A viewer affordance rather than anything the game does -- see
+   * `RANGE_SPHERE_MESH`.
+   */
+  rangeFade: [number, number] | null;
   /** The emitter's loop, in scene axes, or null for a still surface. */
   animation: SurfaceAnimation | null;
+}
+
+/**
+ * A hazard volume's ramp and falloff, validated and in the renderer's units.
+ *
+ * `ramp` is empty on the flat inner cube, which is the whole difference between
+ * the two halves of the prefab: a skirt draws the ramp, a cube draws one colour
+ * at one alpha. Everything else about the family -- the scrolling noise, the
+ * additive blend, the two-sided skirt -- is an ordinary surface and is already
+ * carried by the fields above.
+ */
+export interface SurfaceFlame {
+  ramp: [number, number, number][];
+  /** Scale then offset, applied to the mesh's own V. */
+  gradient: [number, number];
+  /** UV units one tile of the noise spans; the UV is divided by it. */
+  tiling: [number, number];
+  /** UV units a second the noise drifts, before the tile divides. */
+  pan: [number, number];
+  /** Exponent the noise is raised to before it drives the ramp; one is flat. */
+  contrast: number;
+}
+
+/**
+ * 禁弦块's colour, its caustics as light, and how far they tile.
+ *
+ * The surface's `diffuse` is the caustics map, which is the one place in this
+ * artifact where that field does not mean "what this looks like". It is left
+ * there rather than moved because it is what makes the texture library bake it
+ * and the batch bind it; the shader reads `water` and knows better.
+ */
+export interface SurfaceWater {
+  color: [number, number, number];
+  wave: [number, number, number];
+  /** Scene units of world per repeat, projected onto the horizontal plane. */
+  tileMetres: number;
 }
 
 /** `PartAnimation` with its spin and velocity moved into the scene's axes. */
 export interface SurfaceAnimation {
   lifetime: number;
+  /**
+   * Cascade's `EmitterLoops`: zero is "forever", anything else fires that many
+   * times and stops.
+   *
+   * Twenty-two of the map's twenty-five animated emitters are one-shots, and
+   * treating them as loops is what made every marker and portal flicker: see
+   * `applyParticleAnimation`.
+   */
+  loops: number;
   colorCurve: [number, number, number][];
   alphaCurve: number[];
   sizeCurve: number[];
@@ -99,6 +167,7 @@ function animationOf(animation: PartAnimation | null | undefined): SurfaceAnimat
   const curve = <T,>(value: unknown): T[] => (Array.isArray(value) ? (value as T[]) : []);
   return {
     lifetime: animation.lifetime,
+    loops: Number.isInteger(animation.loops) ? Number(animation.loops) : 0,
     colorCurve: curve<[number, number, number]>(animation.colorCurve),
     alphaCurve: curve<number>(animation.alphaCurve),
     sizeCurve: curve<number>(animation.sizeCurve),
@@ -186,10 +255,61 @@ export function compressHighlight(rgb: [number, number, number]): [number, numbe
  */
 const UNTEXTURED_BLEND_CEILING = 0.4;
 
+/** What `M_UGC_Water` tiles its caustics over when a part states nothing. */
+const DEFAULT_WATER_TILE = 4;
+
+/**
+ * The twenty-metre ball 防御塔 wears to show how far it shoots.
+ *
+ * Two of them, concentric, on a sphere mesh scaled twenty times -- and unlike
+ * every other translucent surface in the map they are not a thing in the world,
+ * they are a readout about the actor at their centre. Left as they were, a
+ * couple of towers wall the map off: the screenshot that prompted this had two
+ * cream balls covering most of the frame with the building somewhere inside.
+ *
+ * Recognised by the mesh rather than by size, because size does not separate
+ * them from anything: the wind tunnel's card is twenty metres too and the round's
+ * partition wall is thirty-one, and both are surfaces a builder needs to see
+ * from across the map. What makes these different is that they are a closed
+ * sphere drawn around their own actor, and this mesh is the map's only one.
+ */
+const RANGE_SPHERE_MESH = "SM_Sphere_1M_60x32";
+/**
+ * Full strength within the first distance, gone by the second -- in radii.
+ *
+ * Quoted in scene metres because the sphere is baked at a radius of ten and the
+ * shader divides the camera's distance by the instance's own scale, so these
+ * read as "at its own edge" and "a shade under three radii out". That is what
+ * keeps the readout proportional to what it is describing: a tower set to sixty
+ * metres is legible from sixty, and one set to ten is not still walling off the
+ * map from a hundred.
+ *
+ * Measured to the ball's centre, so the whole thing fades together. Per
+ * fragment -- what this was -- meant a large ball showed only the cap nearest
+ * the camera, because its far side is past the threshold before its near side
+ * has reached it.
+ */
+const RANGE_FADE: [number, number] = [10, 28];
+/**
+ * How solid one is allowed to be at its brightest.
+ *
+ * Below `UNTEXTURED_BLEND_CEILING`, which is already a cap rather than a read
+ * value: a readout should be legible through, and two of these overlap wherever
+ * a builder puts two towers near each other.
+ */
+const RANGE_VOLUME_OPACITY = 0.22;
+
 function pair(value: unknown, fallback: [number, number]): [number, number] {
   return Array.isArray(value) && value.length >= 2 && value.slice(0, 2).every((part) => Number.isFinite(part))
     ? [Number(value[0]), Number(value[1])]
     : fallback;
+}
+
+/** One linear RGB triple, or null for anything that is not three numbers. */
+function triple(value: unknown): [number, number, number] | null {
+  return Array.isArray(value) && value.length >= 3 && value.slice(0, 3).every((part) => Number.isFinite(part))
+    ? [Number(value[0]), Number(value[1]), Number(value[2])]
+    : null;
 }
 
 /**
@@ -210,6 +330,52 @@ function tintOf(part: MeshPlacement, unlit: boolean): [number, number, number] {
   return compressHighlight([Number(tint[0]), Number(tint[1]), Number(tint[2])]);
 }
 
+/**
+ * Read one hazard volume's terms, or null for every other surface.
+ *
+ * A ramp is all three stops or none: two stops is not a shorter gradient, it is
+ * an artifact the baker did not write, and drawing the skirt with whatever came
+ * back would put a hole in the middle of the block. The gradient is allowed
+ * through unvalidated beyond being finite, because `[0, 0]` is exactly what the
+ * flat inner cube publishes and means "no falloff".
+ */
+function flameOf(flame: PartFlame | null | undefined): SurfaceFlame | null {
+  if (!flame) return null;
+  const stops = (Array.isArray(flame.ramp) ? flame.ramp : []).map(triple);
+  const usable = stops.length === 3 && stops.every((stop) => stop !== null);
+  return {
+    // Compressed like every other authored colour on an unlit surface: these
+    // are added rather than blended, and this viewer's exposure is fixed.
+    ramp: usable ? stops.map((stop) => compressHighlight(stop!)) : [],
+    gradient: pair(flame.gradient, [0, 0]),
+    // A tile of zero would divide the UV by nothing and put a NaN through the
+    // whole batch; one leaves the noise at its own size.
+    tiling: pair(flame.tiling, [1, 1]).map((axis) => axis || 1) as [number, number],
+    pan: pair(flame.pan, [0, 0]),
+    contrast: Number.isFinite(flame.contrast) && flame.contrast > 0 ? Number(flame.contrast) : 1,
+  };
+}
+
+/**
+ * Read 禁弦块's terms, or null for every other surface.
+ *
+ * A colour is required and the caustics are not: a viewer whose texture library
+ * did not load still draws the block as the flat mint volume it mostly is,
+ * which is far closer than the alternative. A tiling of zero would collapse the
+ * map to one texel, so it falls back to the master's own four metres.
+ */
+function waterOf(water: PartWater | null | undefined): SurfaceWater | null {
+  const colour = triple(water?.color);
+  if (!water || !colour) return null;
+  return {
+    color: colour,
+    // Compressed like every other authored colour on an unlit surface. The
+    // ripples are `(1.63, 2.0, 1.84)`, which is the game saying they are light.
+    wave: compressHighlight(triple(water.wave) ?? WHITE),
+    tileMetres: Number.isFinite(water.tileMetres) && water.tileMetres > 0 ? Number(water.tileMetres) : DEFAULT_WATER_TILE,
+  };
+}
+
 function surfaceOf(part: MeshPlacement): AssetPart {
   const mode = SURFACE_MODES[part.blendMode] ?? "opaque";
   const unlit = part.unlit === true;
@@ -219,10 +385,21 @@ function surfaceOf(part: MeshPlacement): AssetPart {
   // material's `AlphaScale` exactly as Cascade multiplies the two.
   const alpha = Array.isArray(part.tint) && Number.isFinite(part.tint[3]) ? Number(part.tint[3]) : 1;
   const opacity = (Number.isFinite(part.opacity) ? part.opacity : 1) * (unlit ? alpha : 1);
+  const flame = flameOf(part.flame);
+  const water = waterOf(part.water);
+  // The asset key leads with the mesh it was built from, which is the only
+  // thing that tells a range readout from a surface in the world.
+  const rangeVolume = isBlended(mode) && part.assetKey.includes(RANGE_SPHERE_MESH);
   return {
     assetKey: part.assetKey,
+    component: typeof part.component === "string" ? part.component : undefined,
     mode,
-    opacity: !diffuse && !mask && isBlended(mode) ? Math.min(opacity, UNTEXTURED_BLEND_CEILING) : opacity,
+    // The ceiling is for a surface whose maps this reader could not resolve. A
+    // hazard volume has none to resolve: its inner cube is a flat colour and
+    // the 0.5 -- 0.1 for 隐身区域 -- is read off the material, not guessed at.
+    opacity: rangeVolume
+      ? Math.min(opacity, RANGE_VOLUME_OPACITY)
+      : !diffuse && !mask && !flame && isBlended(mode) ? Math.min(opacity, UNTEXTURED_BLEND_CEILING) : opacity,
     alphaTest: mode === "masked" ? (Number.isFinite(part.opacityMaskClipValue) ? part.opacityMaskClipValue : DEFAULT_ALPHA_TEST) : 0,
     twoSided: part.twoSided === true,
     diffuse,
@@ -246,6 +423,9 @@ function surfaceOf(part: MeshPlacement): AssetPart {
     // Published in Unreal centimetres, like every other distance in the
     // artifact; the fade is compared against view depths in scene units.
     depthFade: Number.isFinite(part.depthFade) ? Math.max(0, Number(part.depthFade)) * CENTIMETRES_TO_SCENE : 0,
+    flame,
+    water,
+    rangeFade: rangeVolume ? [...RANGE_FADE] : null,
     animation: animationOf(part.animation),
   };
 }
@@ -279,7 +459,7 @@ export function buildAssetLookup(map: AssetMap): AssetLookup {
 export async function loadAssetMap(signal?: AbortSignal): Promise<ArtifactResult<AssetLookup>> {
   try {
     const map = await requestJson<AssetMap>(ASSET_MAP_URL, REVALIDATE, signal);
-    if (map?.schemaVersion !== 5) return invalid(versionMismatch("资源映射", map, 5, "assets"));
+    if (map?.schemaVersion !== 9) return invalid(versionMismatch("资源映射", map, 9, "assets"));
     if (!Array.isArray(map.items)) {
       return invalid("资源映射缺少 items 字段，请重新运行 python -m tools.map_baker assets");
     }

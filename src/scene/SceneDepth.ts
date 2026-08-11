@@ -43,6 +43,7 @@ export class SceneDepth {
   private target: WebGLRenderTarget | null = null;
   private enabled = false;
   private readonly pixels = new Vector2(1, 1);
+  private readonly size = new Vector2(1, 1);
   /**
    * Depth only, and no colour.
    *
@@ -60,6 +61,18 @@ export class SceneDepth {
   /** Drawing-buffer pixels, which is the space `gl_FragCoord.xy` is measured in. */
   get viewport(): Vector2 {
     return this.pixels;
+  }
+
+  /**
+   * The buffer's own size, which is smaller.
+   *
+   * Anything reading this depth as an image rather than as a comparison -- the
+   * ambient occlusion is the only one -- has to be built at the size that was
+   * actually drawn, not at the size it will be sampled back in.
+   */
+  get resolution(): Vector2 {
+    this.size.set(this.target?.width ?? 1, this.target?.height ?? 1);
+    return this.size;
   }
 
   get active(): boolean {

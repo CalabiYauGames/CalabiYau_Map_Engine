@@ -21,6 +21,7 @@ import {
   type Bounds,
   type Placement,
 } from "./encode";
+import type { UgcMap } from "./types";
 
 export interface CompiledScene {
   importedMap: {
@@ -43,6 +44,8 @@ export interface CompiledScene {
 }
 
 const ZERO: Bounds = { min: [0, 0, 0], max: [0, 0, 0] };
+/** The dye, which every record carries and `UGCA/2` already reports. */
+const DYE_PARAM_COUNT = 3;
 
 function boundsJson(b: Bounds): { min: number[]; max: number[] } {
   return { min: [...b.min], max: [...b.max] };
@@ -69,6 +72,25 @@ function actorBounds(placements: Placement[]): Bounds {
   let bounds = placeholderBounds(placements[0]);
   for (let i = 1; i < placements.length; i += 1) bounds = unionBounds(bounds, placeholderBounds(placements[i]));
   return bounds;
+}
+
+/**
+ * The gameplay values each actor carries after its dye, for the ones that have
+ * any.
+ *
+ * Sparse on purpose. `UGCA/2` is a fixed 60-byte record with room for the three
+ * dye floats and nothing else, and widening it would change an artifact the
+ * Python exporter has goldens for -- so the tail rides on the manifest instead.
+ * That is cheap because only 16 of 150 items expose a custom property at all,
+ * and the game caps every one of them at 99 or 100 per map: the reference map
+ * has 166 such actors out of 89,557.
+ */
+function customParamsOf(actors: UgcMap["actors"]): { index: number; values: number[] }[] {
+  const out: { index: number; values: number[] }[] = [];
+  actors.forEach((actor, index) => {
+    if (actor.params.length > DYE_PARAM_COUNT) out.push({ index, values: actor.params.slice(DYE_PARAM_COUNT) });
+  });
+  return out;
 }
 
 export async function compileUgcData(
@@ -106,6 +128,12 @@ export async function compileUgcData(
     groundNameIndex: map.groundNameIndex,
     actorCount: placements.length,
     distinctItemIdCount: new Set(placements.map((p) => p.itemId)).size,
+    // The relationship maps, verbatim. Not part of `canonicalContract` and so
+    // not part of the scene key: it is map data the editor needs, not a term in
+    // the identity of the compiled artifacts, and the `UGCA/2` record has no
+    // room for a partner anyway.
+    links: { pairs: map.links.pairs.map((pair) => [...pair]), groups: map.links.groups.map((group) => ({ ...group, children: [...group.children] })) },
+    customParams: customParamsOf(map.actors),
     coordinateSystem: {
       world: "right-handed-y-up-meter",
       actors: "actor-to-three-v1",

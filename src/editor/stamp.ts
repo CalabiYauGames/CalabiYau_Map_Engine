@@ -22,17 +22,36 @@ import {
   type EditorTransform,
   type NewActor,
 } from "./actors";
+import type { EditorLink, LinkKind } from "./links";
 import type { Cell, CellBox } from "./cells";
 
 export interface StampActor {
   itemId: number;
   color: [number, number, number] | null;
+  /** The item's custom-property values, carried so a copy keeps its 血量. */
+  params: number[];
   /** Placed as though the stamp's own lowest corner were cell (0, 0, 0). */
   transform: EditorTransform;
 }
 
+/**
+ * A relationship inside the stamp, in *stamp indices*.
+ *
+ * Actor IDs are dropped on copy (see `stampPlacements`), so a link cannot name
+ * its members the way the file does; the index into `actors` is the only handle
+ * that survives leaving the map. A paste allocates fresh IDs and rebuilds the
+ * link from these.
+ */
+export interface StampLink {
+  kind: LinkKind;
+  main: number;
+  children: number[];
+}
+
 export interface Stamp {
   actors: StampActor[];
+  /** What is attached to what, by index into `actors`. */
+  links: StampLink[];
   /** Footprint in cells: what the paste outline draws and the panel reports. */
   size: [number, number, number];
   /** Which map it was copied from, so the panel can say where it came from. */
@@ -77,15 +96,39 @@ function reanchor(actors: readonly StampActor[]): { actors: StampActor[]; size: 
   };
 }
 
-/** Copy a resolved selection. Null when there was nothing to copy. */
-export function stampFrom(actors: readonly EditorActor[], label: string, copiedAt: number): Stamp | null {
+/**
+ * Copy a resolved selection, keeping the relationships inside it.
+ *
+ * A link survives only when every actor it names was copied: a 传送门 entry
+ * without its exit is not half a portal to carry along, and the caller is
+ * expected to have pulled the partner into the selection already
+ * (`EditorModel.pairPartners`). A 计分板 copied without some of its 得分区 keeps
+ * the ones that came, because a shorter group is a legal group.
+ */
+export function stampFrom(
+  actors: readonly EditorActor[],
+  links: readonly EditorLink[],
+  label: string,
+  copiedAt: number,
+): Stamp | null {
   if (actors.length === 0) return null;
+  const indexById = new Map(actors.map((actor, index) => [actor.id, index]));
+  const stampLinks: StampLink[] = [];
+  for (const link of links) {
+    const main = indexById.get(link.main);
+    if (main === undefined) continue;
+    const children = link.children.map((child) => indexById.get(child)).filter((index): index is number => index !== undefined);
+    if (children.length === 0) continue;
+    if (link.kind === "pair" && children.length !== link.children.length) continue;
+    stampLinks.push({ kind: link.kind, main, children });
+  }
   const { actors: anchored, size } = reanchor(actors.map((actor) => ({
     itemId: actor.itemId,
     color: actor.color === null ? null : ([...actor.color] as [number, number, number]),
+    params: [...actor.params],
     transform: actor.transform,
   })));
-  return { actors: anchored, size, label, copiedAt };
+  return { actors: anchored, links: stampLinks, size, label, copiedAt };
 }
 
 /**
@@ -104,6 +147,7 @@ export function rotateStamp(stamp: Stamp, quarterTurns: number): Stamp {
     transform: rotateTransform(actor.transform, steps, [0, 0, 0]),
   }));
   const { actors, size } = reanchor(turned);
+  // Links ride along untouched: they are indices, and turning reorders nothing.
   return { ...stamp, actors, size };
 }
 
@@ -120,6 +164,7 @@ export function stampPlacements(stamp: Stamp, anchor: Cell): NewActor[] {
     itemId: actor.itemId,
     actorId: 0,
     color: actor.color === null ? null : ([...actor.color] as [number, number, number]),
+    params: [...actor.params],
     transform: translateTransform(actor.transform, anchor),
   }));
 }
@@ -188,24 +233,60 @@ export function sanitizeStamp(value: unknown): Stamp | null {
   const raw = (typeof value === "object" && value !== null ? value : {}) as Record<string, unknown>;
   if (!Array.isArray(raw.actors) || raw.actors.length === 0 || raw.actors.length > STAMP_ACTOR_LIMIT) return null;
   const actors: StampActor[] = [];
-  for (const entry of raw.actors) {
+  // Indices shift when an actor fails to parse, so the links are remapped
+  // through this rather than kept as they were written.
+  const moved = new Map<number, number>();
+  raw.actors.forEach((entry, original) => {
     const actor = (typeof entry === "object" && entry !== null ? entry : {}) as Record<string, unknown>;
     const transform = transformOf(actor.transform);
     const itemId = Number(actor.itemId);
-    if (!transform || !Number.isInteger(itemId) || itemId < 0 || itemId > 0xffff) continue;
+    if (!transform || !Number.isInteger(itemId) || itemId < 0 || itemId > 0xffff) return;
     const color = actor.color === null ? null : triple(actor.color);
+    moved.set(original, actors.length);
     actors.push({
       itemId,
       color: color === null ? null : (color.map((channel) => Math.max(0, Math.min(255, Math.round(channel)))) as [number, number, number]),
+      params: Array.isArray(actor.params) ? actor.params.map(Number).filter((value) => Number.isFinite(value)) : [],
       transform,
     });
-  }
+  });
   if (actors.length === 0) return null;
   const { actors: anchored, size } = reanchor(actors);
   return {
     actors: anchored,
+    links: sanitizeStampLinks(raw.links, moved),
     size,
     label: typeof raw.label === "string" ? raw.label.slice(0, 80) : "",
     copiedAt: Number.isFinite(Number(raw.copiedAt)) ? Number(raw.copiedAt) : 0,
   };
+}
+
+/**
+ * Rebuild the stamp's links, dropping any that no longer name real actors.
+ *
+ * Stricter than it looks because this is the one path where the data came from
+ * somewhere the app does not control: a link whose main is also its child, or
+ * a pair with two partners, would be written straight into a `.data` file.
+ */
+function sanitizeStampLinks(value: unknown, moved: ReadonlyMap<number, number>): StampLink[] {
+  if (!Array.isArray(value)) return [];
+  const claimed = new Set<number>();
+  const links: StampLink[] = [];
+  for (const entry of value) {
+    const raw = (typeof entry === "object" && entry !== null ? entry : {}) as Record<string, unknown>;
+    const kind = raw.kind === "pair" || raw.kind === "group" ? raw.kind : null;
+    const main = moved.get(Number(raw.main));
+    if (!kind || main === undefined || claimed.has(main) || !Array.isArray(raw.children)) continue;
+    const children: number[] = [];
+    for (const child of raw.children) {
+      const index = moved.get(Number(child));
+      if (index === undefined || index === main || claimed.has(index) || children.includes(index)) continue;
+      children.push(index);
+    }
+    if (children.length === 0 || (kind === "pair" && children.length !== 1)) continue;
+    claimed.add(main);
+    for (const child of children) claimed.add(child);
+    links.push({ kind, main, children });
+  }
+  return links;
 }

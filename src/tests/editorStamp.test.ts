@@ -9,7 +9,7 @@ import { rotateStamp, sanitizeStamp, stampAnchor, stampBox, stampFrom, stampPlac
 const GRID = { x: 128, y: 128, z: 128 };
 
 function actor(id: number, cell: Cell, itemId = 1, rotationIndex = 0): EditorActor {
-  return { id, itemId, actorId: 0, color: [10, 20, 30], transform: { mode: 1, cell, rotationIndex } };
+  return { id, itemId, actorId: 0, color: [10, 20, 30], params: [], transform: { mode: 1, cell, rotationIndex } };
 }
 
 /** The stamp an L of three blocks makes, wherever that L happens to sit. */
@@ -18,7 +18,7 @@ function ell(origin: Cell) {
     actor(0, origin),
     actor(1, [origin[0] + 1, origin[1], origin[2]]),
     actor(2, [origin[0], origin[1] + 1, origin[2]], 121, 2),
-  ], "样例地图", 1000);
+  ], [], "样例地图", 1000);
 }
 
 describe("copying a group", () => {
@@ -35,7 +35,7 @@ describe("copying a group", () => {
   });
 
   it("has nothing to say about an empty selection", () => {
-    expect(stampFrom([], "样例地图", 0)).toBeNull();
+    expect(stampFrom([], [], "样例地图", 0)).toBeNull();
   });
 
   it("turns the shape and the blocks together, and comes back after four", () => {
@@ -52,7 +52,7 @@ describe("copying a group", () => {
   });
 
   it("swaps its footprint when a long shape turns", () => {
-    const wide = stampFrom([actor(0, [0, 0, 0]), actor(1, [3, 0, 0])], "", 0);
+    const wide = stampFrom([actor(0, [0, 0, 0]), actor(1, [3, 0, 0])], [], "", 0);
     if (!wide) throw new Error("the fixture did not produce a stamp");
     expect(wide.size).toEqual([4, 1, 1]);
     expect(rotateStamp(wide, 1).size).toEqual([1, 4, 1]);
@@ -66,7 +66,7 @@ describe("pasting it somewhere", () => {
     // A 2x2x1 stamp under a cursor at (10, 10, 4): centred horizontally, and
     // sitting on the layer the cursor is on rather than starting there.
     expect(stampAnchor(stamp, [10, 10, 4])).toEqual([10, 10, 4]);
-    const wide = stampFrom([actor(0, [0, 0, 0]), actor(1, [4, 0, 0])], "", 0);
+    const wide = stampFrom([actor(0, [0, 0, 0]), actor(1, [4, 0, 0])], [], "", 0);
     expect(stampAnchor(wide!, [10, 10, 4])).toEqual([8, 10, 4]);
     expect(stampBox(stamp, [10, 10, 4])).toEqual({ min: [10, 10, 4], max: [11, 11, 4] });
   });
@@ -91,13 +91,13 @@ describe("pasting it somewhere", () => {
    * pasted copy gets none -- the same choice duplicating a selection makes.
    */
   it("never carries a relationship id across", () => {
-    const stamp = stampFrom([{ ...actor(0, [0, 0, 0]), actorId: 4242 }], "", 0);
+    const stamp = stampFrom([{ ...actor(0, [0, 0, 0]), actorId: 4242 }], [], "", 0);
     expect(stampPlacements(stamp!, [1, 1, 1])[0].actorId).toBe(0);
   });
 
   it("replaces whatever it lands on rather than stacking with it", () => {
     const { buffer } = encodeOverlay([
-      { id: 0, itemId: 63, actorId: 0, color: null, transform: { mode: 1, cell: [5, 5, 0], rotationIndex: 0 } },
+      { id: 0, itemId: 63, actorId: 0, color: null, params: [], transform: { mode: 1, cell: [5, 5, 0], rotationIndex: 0 } },
     ]);
     const model = new EditorModel(buffer, GRID);
     const stamp = ell([0, 0, 0]);

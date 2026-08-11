@@ -48,13 +48,42 @@ export interface UgcNavMesh {
 }
 
 /**
+ * How one placed actor is related to another, by actor ID (`Ord`).
+ *
+ * Two kinds, and which one applies is a property of the item's Blueprint rather
+ * than of the map:
+ *
+ * - **`pairs`** is `ConnectActorIDMap`, one-to-one and ordered: the first ID is
+ *   the actor the player placed and the second is the partner that came with
+ *   it. Only 机关门套件 (89 -> 92) and 传送门 (112 -> 113) use it, and neither
+ *   partner has a menu entry of its own, so a pair is either whole or wrong.
+ * - **`groups`** is `MainChildActorIDMap`, one-to-many: a 计分板 and its 得分区,
+ *   a 小兵出生点 and its path. **The child order is the path order** for
+ *   140 -> 141, so this is a list rather than a set. Children are ordinary
+ *   placeable items, so one with no group is still a legal actor.
+ *
+ * Both name actors by the `actorId` in the record, never by index -- the game
+ * itself writes the pair as 89 -> 92 whichever order the two records happen to
+ * appear in the actor array.
+ */
+export interface ActorGroup {
+  main: number;
+  children: number[];
+}
+
+export interface MapLinks {
+  pairs: [number, number][];
+  groups: ActorGroup[];
+}
+
+/**
  * Where each region of the plaintext payload begins, so a writer can splice
  * actors into a file without re-encoding the parts it did not touch.
  *
- * Everything outside the actor array -- the map name, the relationship maps,
- * the multi-hundred-kilobyte Detour blob -- is copied verbatim from the source
- * bytes, which is both faster than rebuilding it and the only way to guarantee
- * an edited map keeps fields this parser deliberately walks past.
+ * Everything outside the actor array -- the map name, the multi-hundred-kilobyte
+ * Detour blob -- is copied verbatim from the source bytes, which is both faster
+ * than rebuilding it and the only way to guarantee an edited map keeps fields
+ * this parser deliberately walks past.
  */
 export interface PayloadSections {
   /** End of `FString mapName` + `uint8 mapSize`, i.e. the `actorCount` field. */
@@ -63,6 +92,15 @@ export interface PayloadSections {
   actorsStart: number;
   /** One past the last actor record: `skyLevelNameIndex`. */
   actorsEnd: number;
+  /**
+   * First byte of the relationship maps, i.e. one past `groundNameIndex`.
+   *
+   * Equal to `linksEnd` for a file too old to carry either map, which is why
+   * the writer keys off the file version rather than off this being non-empty.
+   */
+  linksStart: number;
+  /** One past the relationship maps: the version 7 navigation blob. */
+  linksEnd: number;
   /** One past the logical payload, before the zero padding to the AES block. */
   logicalEnd: number;
 }
@@ -89,6 +127,14 @@ export interface UgcMap {
    * `actors.length + 1`, so `[i]..[i + 1]` is always actor `i`'s own bytes.
    */
   actorOffsets: Uint32Array;
+  /**
+   * The two relationship maps, decoded.
+   *
+   * Retained rather than skipped because the editor can now create them: a
+   * 传送门 is two actors plus one pair, and an entry pointing at an actor the
+   * user has since deleted is a dangling handle the game follows.
+   */
+  links: MapLinks;
   navmesh: UgcNavMesh | null;
   /** The authenticated payload itself, retained for byte-exact re-serialization. */
   plaintext: Uint8Array;

@@ -16,15 +16,19 @@ export const DEFAULT_EXPOSURE = 1;
  * The viewport's renderer, built for the adapter it is allowed to use.
  *
  * `powerPreference` and `antialias` are context creation attributes: neither can
- * be changed on a live context, which is why switching the GPU preference costs
- * a whole renderer rather than a setter. Accelerated asks for the discrete
- * adapter and multisamples the default framebuffer; the compatibility path asks
- * for the low-power one and drops both -- on a CPU rasteriser, which is the case
- * this path mostly exists for, MSAA is paid for per sample by the CPU.
+ * be changed on a live context, which is why switching the GPU preference or
+ * turning antialiasing off costs a whole renderer rather than a setter.
+ * Accelerated asks for the discrete adapter; the compatibility path asks for the
+ * low-power one and drops multisampling with it -- on a CPU rasteriser, which is
+ * the case that path mostly exists for, MSAA is paid for per sample by the CPU.
+ *
+ * `antialias` only decides the default framebuffer, which is what the viewport
+ * draws into while bloom is off. With bloom on the scene goes through a composer
+ * target instead and the sample count is that target's -- see `ScenePost`.
  */
-export function createRenderer(accelerated: boolean): WebGLRenderer {
+export function createRenderer(accelerated: boolean, antialias = accelerated): WebGLRenderer {
   const renderer = new WebGLRenderer({
-    antialias: accelerated,
+    antialias: accelerated && antialias,
     alpha: false,
     powerPreference: accelerated ? "high-performance" : "low-power",
   });
