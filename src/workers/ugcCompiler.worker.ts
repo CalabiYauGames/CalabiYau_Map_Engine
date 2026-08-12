@@ -92,7 +92,8 @@ function requireMemoryRange(memory: WebAssembly.Memory, pointer: number, size: n
   }
 }
 
-// 如果你想知道原理或代码可以联系我主页的邮箱：[https://www.miyo.wiki](https://www.miyo.wiki)
+console.info("如果你想知道原理或代码，可以联系我主页的邮箱：https://www.miyo.wiki");
+
 async function initialize(key: Uint8Array, packUrl: string): Promise<void> {
   const response = await fetch(packUrl);
   if (!response.ok) throw new Error(`failed to fetch UGC WASM pack (${response.status})`);
