@@ -2,8 +2,6 @@
   <img src="public/map-engine-logo.png" alt="CalabiYau Map Engine" width="560">
 </p>
 
-# Map_Engine
-
 面向《卡拉彼丘》UGC `.data` 地图的轻量化第三方地图编辑器。Map_Engine 以浏览器为运行环境，提供本地地图工作区、三维预览、基础编辑和资产转换能力，无需常驻后端服务。
 
 > [!IMPORTANT]
@@ -67,6 +65,8 @@ python -m tools.map_baker environment --paks <paks-directory>
 ```powershell
 $env:CALABIYAU_ROOT = "这里需要已解包好的游戏资源"
 ```
+
+卡丘UGC地图快捷路径：%USERPROFILE%\AppData\Local\CalabiYau\Saved\UGCMap
 
 请勿将游戏资源、烘焙产物或他人地图未经许可地提交、发布或再分发。
 
