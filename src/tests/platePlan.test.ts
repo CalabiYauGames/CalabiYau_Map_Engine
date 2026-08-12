@@ -59,7 +59,7 @@ function plan(overrides: Partial<Parameters<typeof planImagePlates>[0]> = {}) {
 }
 
 /**
- * Unreal's rotation matrix, matching `data/ugc/coords.unrealRotationMatrix`.
+ * Unreal's rotation matrix, matching the protected WASM scene conversion.
  *
  * Duplicated rather than imported: the point of these tests is that the aim
  * table agrees with the engine's own convention, and sharing the helper the

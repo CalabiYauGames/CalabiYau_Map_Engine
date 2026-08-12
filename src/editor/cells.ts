@@ -9,9 +9,9 @@
  *
  *     x in [-(cx + 1), -cx]   y in [cz, cz + 1]   z in [-(cy + 1), -cy]
  *
- * which falls straight out of `X = cx*100 + 50` and the scene basis in
- * `data/ugc/coords.ts` (`three = [-X/100, Z/100, -Y/100]`). Both halves are
- * pinned against that module by `editorTransform.test.ts`.
+ * which falls straight out of `X = cx*100 + 50` and the protected compiler's
+ * scene basis (`scene = [-X/100, Z/100, -Y/100]`). The editor transform tests
+ * pin the app-side mapping and the WASM artifact tests pin the compiler side.
  *
  * The consequence worth remembering: the grid runs *negative* along the scene's
  * X and Z, so cell indices increase as the scene coordinate decreases.

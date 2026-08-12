@@ -1,107 +1,391 @@
 // @vitest-environment node
+import { createHash } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
-import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
-import { describe, expect, it } from "vitest";
-import { assembleKey } from "../generated/packKey";
+import { fileURLToPath } from "node:url";
+import { beforeAll, describe, expect, it } from "vitest";
+import { readActorHeader, readActorRecord } from "../data/ActorRecordReader";
+import type {
+  ActorSpec,
+  BlockBatch,
+  BoxBatch,
+  EditPlan,
+  PlateBatch,
+} from "../data/compileInWorker";
+import type { WasmBuildRequest } from "../data/ugc/wasmProtocol";
+import { loadWasmPack, type WasmPack } from "./wasmPackHarness";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const TEST_MAPS = resolve(here, "../../../Test_Maps");
 const PACK = resolve(here, "../generated/ugc.pack");
+const OPTIONS = {
+  gameMode: 13,
+  mapSize: 2,
+  mapName: "地图-编译测试",
+  skyLevelNameIndex: 2,
+  groundNameIndex: 3,
+} as const;
 
-async function loadPack(): Promise<{
-  compile: (b: Uint8Array, n: string) => Promise<any>;
-  build: (request: any) => Promise<any>;
-}> {
-  const pack = new Uint8Array(readFileSync(PACK));
-  const iv = pack.subarray(0, 12);
-  const ciphertext = pack.subarray(12);
-  const key = await crypto.subtle.importKey("raw", assembleKey(), "AES-GCM", false, ["decrypt"]);
-  const plain = new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, ciphertext));
-  const text = new TextDecoder().decode(plain);
-  const url = `data:text/javascript;base64,${Buffer.from(text).toString("base64")}`;
-  const module = await import(/* @vite-ignore */ url);
-  return module.default;
+function blocks(): BlockBatch {
+  return {
+    kind: "blocks",
+    cells: Uint16Array.of(3, 4, 5, 300, 7, 8),
+    colors: Uint8Array.of(255, 128, 0, 10, 20, 30),
+    itemIds: Uint16Array.of(1, 121),
+    rotation: 2,
+  };
 }
 
-describe("protected parser pack", () => {
-  it("decrypts, executes, and compiles identically to the source", async () => {
-    const entry = readdirSync(TEST_MAPS).find((file) => file.toLowerCase().endsWith(".data"));
-    if (!entry) throw new Error(`no .data sample found under ${TEST_MAPS}`);
-    const bytes = new Uint8Array(readFileSync(resolve(TEST_MAPS, entry)));
+function emptyBlocks(): BlockBatch {
+  return {
+    kind: "blocks",
+    cells: new Uint16Array(0),
+    colors: new Uint8Array(0),
+    itemIds: new Uint16Array(0),
+    rotation: 0,
+  };
+}
 
-    const pack = await loadPack();
-    const compiled = await pack.compile(bytes, entry.replace(/\.data$/i, ""));
+function plates(): PlateBatch {
+  return {
+    kind: "plates",
+    positions: Float32Array.of(25, 12.5, 25, 75, 12.5, 25),
+    colors: Uint8Array.of(255, 255, 255, 0, 0, 0),
+    itemIds: Uint16Array.of(7, 10),
+    scale: [1, 0.5, 0.25],
+    rotation: [0, 90, 0],
+  };
+}
 
+function boxes(): BoxBatch {
+  return {
+    kind: "boxes",
+    positions: Float32Array.of(100, 200, 300, -50, 25, 75),
+    scales: Float32Array.of(1, 2, 3, 0.25, 0.5, 0.75),
+    colors: Uint8Array.of(1, 2, 3, 250, 128, 64),
+    itemIds: Uint16Array.of(1, 134),
+    rotation: [0, 0, 0],
+  };
+}
+
+function compact(
+  cell: [number, number, number],
+  itemId = 1,
+  actorId?: number,
+  color: [number, number, number] | null = [255, 255, 255],
+): ActorSpec {
+  return {
+    transform: { mode: 1, cell, rotationIndex: 0 },
+    itemId,
+    ...(actorId === undefined ? {} : { actorId }),
+    color,
+  };
+}
+
+function sampleData(): { name: string; bytes: Uint8Array } {
+  const entry = readdirSync(TEST_MAPS).find((file) => file.toLowerCase().endsWith(".data"));
+  if (!entry) throw new Error(`no .data sample found under ${TEST_MAPS}`);
+  return { name: entry.replace(/\.data$/i, ""), bytes: new Uint8Array(readFileSync(resolve(TEST_MAPS, entry))) };
+}
+
+function sha256(bytes: ArrayBuffer | Uint8Array): string {
+  const value = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  return createHash("sha256").update(value).digest("hex");
+}
+
+function expectVector(actual: readonly number[], expected: readonly number[], digits = 6): void {
+  expect(actual).toHaveLength(expected.length);
+  for (let index = 0; index < expected.length; index += 1) {
+    expect(actual[index]).toBeCloseTo(expected[index], digits);
+  }
+}
+
+describe("protected UGC WASM pack", () => {
+  let pack: WasmPack;
+
+  beforeAll(async () => {
+    pack = await loadWasmPack(PACK);
+  });
+
+  it("decrypts to an import-free module with only the hardened ABI", () => {
+    expect(WebAssembly.Module.imports(pack.module)).toEqual([]);
+    expect(WebAssembly.Module.exports(pack.module).sort((a, b) => a.name.localeCompare(b.name))).toEqual([
+      { name: "a", kind: "function" },
+      { name: "f", kind: "function" },
+      { name: "m", kind: "memory" },
+      { name: "r", kind: "function" },
+    ]);
+    for (const section of ["name", "producers", "sourceMappingURL", "target_features"]) {
+      expect(WebAssembly.Module.customSections(pack.module, section), section).toHaveLength(0);
+    }
+  });
+
+  it("returns numeric error frames for malformed and unknown requests", () => {
+    const malformed = pack.run(Uint8Array.of(0x55, 0x47, 0x43));
+    expect([...malformed.subarray(0, 8)]).toEqual([0x55, 0x47, 0x43, 0x57, 1, 0, 0xff, 0]);
+    expect(new DataView(malformed.buffer, malformed.byteOffset).getUint16(12, true)).toBe(1);
+
+    const unknown = Uint8Array.of(0x55, 0x47, 0x43, 0x57, 1, 0, 0x77, 0, 0, 0, 0, 0);
+    const response = pack.run(unknown);
+    expect(response[6]).toBe(0xff);
+    expect(new DataView(response.buffer, response.byteOffset).getUint16(12, true)).toBe(3);
+  });
+
+  it("compiles the real sample to its fixed scene summary and valid artifacts", () => {
+    const { name, bytes } = sampleData();
+    const compiled = pack.compile(bytes, name);
+    const manifest = compiled.loadedScene.manifest;
+    const actors = compiled.loadedScene.actors;
+    const navmesh = compiled.loadedScene.navmesh!;
+
+    expect(compiled.importedMap.sourceSha256).toBe("1695b4357a98f0526f3e4e870efb44583347460f1016ed53729862e3e064feb0");
     expect(compiled.importedMap.sceneKey).toBe("93b93b985c2e08b7aea1be5c10adb56254087e037a1e665b534160ce9bdea139");
-    expect((compiled.loadedScene.manifest as Record<string, unknown>).actorCount).toBe(89557);
-    expect(new Uint8Array(compiled.loadedScene.actors).length).toBe(5373436);
-  });
-
-  /**
-   * The writer has to survive obfuscation too.
-   *
-   * String-array encoding and object-key transforms rewrite exactly the kind of
-   * code the serializer is, so "it works from source" is not evidence that the
-   * shipped pack writes a valid file. Round-tripping through the pack's own
-   * reader is.
-   */
-  it("writes a map the same pack reads back", async () => {
-    const pack = await loadPack();
-    const written = await pack.build({
-      target: "blank",
-      batch: {
-        kind: "blocks",
-        cells: Uint16Array.of(3, 4, 5, 6, 7, 8),
-        colors: Uint8Array.of(255, 128, 0, 10, 20, 30),
-        itemIds: Uint16Array.of(1, 121),
-        rotation: 0,
-      },
-      options: { mapSize: 2 },
-    });
-    expect(written.actorCount).toBe(2);
-
-    const compiled = await pack.compile(written.bytes, "generated");
-    const manifest = compiled.loadedScene.manifest as Record<string, any>;
-    expect(manifest.actorCount).toBe(2);
-    expect(manifest.mapSize).toBe(2);
+    expect(compiled.sourceBytes).toBe(bytes);
+    expect(manifest.mapName).toBe("UGCMap");
     expect(manifest.fileVersion).toBe(7);
-    // Cell (3, 4, 5) -> UE (350, 450, 500) cm -> three.js (-3.5, 5, -4.5) m.
-    expect(manifest.bounds.actorOrigins.min).toEqual([-6.5, 5, -7.5]);
-    expect(manifest.bounds.actorOrigins.max).toEqual([-3.5, 8, -4.5]);
+    expect(manifest.actorCount).toBe(89_557);
+    expect(manifest.links.pairs).toHaveLength(39);
+    expect(manifest.links.groups).toEqual([]);
+    expect(readActorHeader(actors)).toEqual({ count: 89_557, stride: 60 });
+    expect(actors.byteLength).toBe(5_373_436);
+    expect(sha256(actors)).toBe(manifest.actors.sha256);
+
+    const nav = new DataView(navmesh);
+    expect(String.fromCharCode(...new Uint8Array(navmesh, 0, 4))).toBe("UGCN");
+    expect(nav.getUint16(4, true)).toBe(1);
+    expect(nav.getUint16(6, true)).toBe(16);
+    expect(nav.getUint32(8, true)).toBe(manifest.navmesh!.triangleCount);
+    expect(nav.getUint32(12, true)).toBe(44);
+    expect(navmesh.byteLength).toBe(16 + manifest.navmesh!.triangleCount * 44);
+    expect(manifest.navmesh!.tileCount).toBeGreaterThan(0);
+    expect(sha256(navmesh)).toBe(manifest.navmesh!.sha256);
+  }, 60_000);
+
+  it("writes compact blocks with the requested cells, rotation, items, and dye", () => {
+    const written = pack.build({ target: "blank", batch: blocks(), options: OPTIONS });
+    const compiled = pack.compile(written.bytes, "blocks");
+    const first = readActorRecord(compiled.loadedScene.actors, 0);
+    const second = readActorRecord(compiled.loadedScene.actors, 1);
+
+    expect(written).toMatchObject({ actorCount: 2, mapSize: 2, gameMode: 13, fileVersion: 7 });
+    expectVector(first.position, [-3.5, 5, -4.5]);
+    expectVector(first.color, [1, 128 / 255, 0]);
+    expect(first).toMatchObject({ itemId: 1, actorId: 0, transformMode: 1, hasColor: true });
+    expectVector(second.position, [-300.5, 8, -7.5]);
+    expectVector(second.color, [10 / 255, 20 / 255, 30 / 255]);
+    expect(second.itemId).toBe(121);
   });
 
-  /**
-   * The scaled-plate path through the obfuscator as well.
-   *
-   * Mode 2 records are written by a different branch than mode 1, and the
-   * float-heavy `DataView` calls are exactly what `transformObjectKeys` and the
-   * string-array pass rewrite, so passing from source proves nothing about the
-   * pack that ships.
-   */
-  it("writes freely scaled plates the same pack reads back", async () => {
-    const pack = await loadPack();
-    const written = await pack.build({
-      target: "blank",
-      batch: {
-        kind: "plates",
-        // Two tiles half a metre apart, which no compact transform can express.
-        positions: Float32Array.of(25, 12.5, 25, 75, 12.5, 25),
-        colors: Uint8Array.of(255, 255, 255, 0, 0, 0),
-        itemIds: Uint16Array.of(7, 7),
-        scale: [1, 0.5, 0.5],
-        rotation: [0, 90, 0],
-      },
-      options: { mapSize: 2 },
-    });
-    expect(written.actorCount).toBe(2);
+  it("writes plates and boxes with free transforms and per-actor scales", () => {
+    const written = pack.build({ target: "blank", batch: [plates(), boxes()], options: OPTIONS });
+    const compiled = pack.compile(written.bytes, "free transforms");
+    const plate = readActorRecord(compiled.loadedScene.actors, 0);
+    const boxA = readActorRecord(compiled.loadedScene.actors, 2);
+    const boxB = readActorRecord(compiled.loadedScene.actors, 3);
 
-    const compiled = await pack.compile(written.bytes, "generated");
-    const manifest = compiled.loadedScene.manifest as Record<string, any>;
-    expect(manifest.actorCount).toBe(2);
-    // UE (25, 12.5, 25) cm -> three.js (-0.25, 0.25, -0.125) m, and the second
-    // tile 50 cm further along X.
-    expect(manifest.bounds.actorOrigins.min).toEqual([-0.75, 0.25, -0.125]);
-    expect(manifest.bounds.actorOrigins.max).toEqual([-0.25, 0.25, -0.125]);
+    expect(written.actorCount).toBe(4);
+    expectVector(plate.position, [-0.25, 0.25, -0.125]);
+    expectVector(plate.scale, [1, 0.25, 0.5]);
+    expect(plate.transformMode).toBe(2);
+    expectVector(boxA.position, [-1, 3, -2]);
+    expectVector(boxA.scale, [1, 3, 2]);
+    expectVector(boxB.position, [0.5, 0.75, -0.25]);
+    expectVector(boxB.scale, [0.25, 0.75, 0.5]);
+    expect(boxB.itemId).toBe(134);
+  });
+
+  it("writes mixed batches in order and preserves item parameter tails", () => {
+    const batch: [BlockBatch, PlateBatch, BoxBatch] = [blocks(), plates(), boxes()];
+    const itemParams = { 10: [5], 121: [], 134: [4_000_000, 1] };
+    const written = pack.build({ target: "blank", batch, options: OPTIONS, itemParams });
+    const compiled = pack.compile(written.bytes, "mixed");
+
+    expect(written.actorCount).toBe(6);
+    expect(Array.from({ length: 6 }, (_, index) => readActorRecord(compiled.loadedScene.actors, index).itemId))
+      .toEqual([1, 121, 7, 10, 1, 134]);
+    expect(compiled.loadedScene.manifest.customParams).toEqual([
+      { index: 3, values: [5] },
+      { index: 5, values: [4_000_000, 1] },
+    ]);
+  });
+
+  it("uses white dye and item defaults when an actor supplies neither", () => {
+    const written = pack.build({
+      target: "blank",
+      actors: [compact([0, 0, 0], 10, undefined, null)],
+      options: OPTIONS,
+      itemParams: { 10: [9] },
+    });
+    const compiled = pack.compile(written.bytes, "defaults");
+    const actor = readActorRecord(compiled.loadedScene.actors, 0);
+    expectVector(actor.color, [1, 1, 1]);
+    expect(actor.hasColor).toBe(true);
+    expect(compiled.loadedScene.manifest.customParams).toEqual([{ index: 0, values: [9] }]);
+  });
+
+  it("round-trips Unicode options, actor parameters, and both link kinds", () => {
+    const actors = [
+      compact([0, 0, 0], 112, 10, [255, 0, 128]),
+      compact([1, 0, 0], 113, 11, null),
+      compact([2, 0, 0], 137, 20, null),
+      compact([3, 0, 0], 136, 21, null),
+      compact([4, 0, 0], 136, 22, null),
+    ];
+    actors[4].params = [7.5];
+    const links = { pairs: [[10, 11] as [number, number]], groups: [{ main: 20, children: [21, 22] }] };
+    const options = { ...OPTIONS, mapName: "编辑后的地图-测试", gameMode: 19, mapSize: 3 };
+    const written = pack.build({ target: "blank", actors, options, links });
+    const manifest = pack.compile(written.bytes, "Unicode 名称").loadedScene.manifest;
+
+    expect(manifest).toMatchObject({
+      displayName: "Unicode 名称",
+      mapName: options.mapName,
+      gameMode: 19,
+      mapSize: 3,
+      skyLevelNameIndex: 2,
+      groundNameIndex: 3,
+      links,
+    });
+    expect(manifest.customParams).toEqual([{ index: 4, values: [7.5] }]);
+  });
+
+  it("keeps no-op append and edit byte-exact", () => {
+    const original = pack.build({ target: "blank", batch: blocks(), options: OPTIONS });
+    const appended = pack.build({ target: "append", sourceBytes: original.bytes, batch: emptyBlocks() });
+    const edited = pack.build({ target: "edit", sourceBytes: original.bytes, plan: {} });
+
+    expect(appended.bytes).toEqual(original.bytes);
+    expect(appended).toMatchObject({ actorCount: 2, sourceActorCount: 2 });
+    expect(edited.bytes).toEqual(original.bytes);
+    expect(edited).toMatchObject({
+      actorCount: 2,
+      sourceActorCount: 2,
+      deletedCount: 0,
+      editedCount: 0,
+      addedCount: 0,
+      repairedCount: 0,
+    });
+  });
+
+  it("appends actors while retaining the source scene", () => {
+    const original = pack.build({ target: "blank", batch: blocks(), options: OPTIONS });
+    const source = pack.compile(original.bytes, "before append");
+    const written = pack.build({ target: "append", sourceBytes: original.bytes, batch: plates(), itemParams: { 10: [1] } });
+    const after = pack.compile(written.bytes, "after append");
+
+    expect(written).toMatchObject({ actorCount: 4, sourceActorCount: 2 });
+    expect(readActorRecord(after.loadedScene.actors, 0)).toEqual(readActorRecord(source.loadedScene.actors, 0));
+    expect(readActorRecord(after.loadedScene.actors, 1)).toEqual(readActorRecord(source.loadedScene.actors, 1));
+    expect(readActorRecord(after.loadedScene.actors, 2).transformMode).toBe(2);
+    expect(after.loadedScene.manifest.customParams).toEqual([{ index: 3, values: [1] }]);
+  });
+
+  it("applies deletion, repaint, transform, addition, header, and link edits", () => {
+    const actors: ActorSpec[] = [
+      compact([0, 0, 0], 112, 10),
+      { ...compact([1, 0, 0], 10, 11, [10, 20, 30]), params: [9] },
+      {
+        transform: { mode: 2, location: [10, 20, 30], scale: [1, 2, 3], rotation: [0, 0, 0] },
+        itemId: 137,
+        actorId: 20,
+        color: null,
+      },
+      compact([3, 0, 0], 136, 21),
+    ];
+    const original = pack.build({
+      target: "blank",
+      actors,
+      options: OPTIONS,
+      links: { pairs: [[10, 11]], groups: [{ main: 20, children: [21] }] },
+    });
+    const plan: EditPlan = {
+      deleted: [0],
+      edited: [
+        { index: 1, transform: { mode: 1, cell: [40, 41, 42], rotationIndex: 3 }, color: [0, 128, 255], params: [42] },
+        { index: 2, transform: { mode: 2, location: [100, 200, 300], scale: [2, 4, 6], rotation: [0, 45, 0] }, itemId: 121 },
+      ],
+      added: [compact([9, 9, 9], 63, 30, [1, 2, 3])],
+      header: { gameMode: 19, mapName: "已编辑地图", mapSize: 1, skyLevelNameIndex: 4, groundNameIndex: 5 },
+      links: { pairs: [], groups: [{ main: 20, children: [21] }] },
+    };
+    const written = pack.build({ target: "edit", sourceBytes: original.bytes, plan });
+    const compiled = pack.compile(written.bytes, "edited");
+    const manifest = compiled.loadedScene.manifest;
+    const repainted = readActorRecord(compiled.loadedScene.actors, 0);
+    const transformed = readActorRecord(compiled.loadedScene.actors, 1);
+    const added = readActorRecord(compiled.loadedScene.actors, 3);
+
+    expect(written).toMatchObject({
+      actorCount: 4,
+      sourceActorCount: 4,
+      deletedCount: 1,
+      editedCount: 2,
+      addedCount: 1,
+      pairCount: 0,
+      groupCount: 1,
+    });
+    expect(manifest).toMatchObject({
+      actorCount: 4,
+      gameMode: 19,
+      mapName: "已编辑地图",
+      mapSize: 1,
+      skyLevelNameIndex: 4,
+      groundNameIndex: 5,
+      links: { pairs: [], groups: [{ main: 20, children: [21] }] },
+    });
+    expectVector(repainted.position, [-40.5, 42, -41.5]);
+    expectVector(repainted.color, [0, 128 / 255, 1]);
+    expect(repainted).toMatchObject({ actorId: 11, itemId: 10, transformMode: 1 });
+    expectVector(transformed.position, [-1, 3, -2]);
+    expectVector(transformed.scale, [2, 6, 4]);
+    expect(transformed.itemId).toBe(121);
+    expect(added).toMatchObject({ actorId: 30, itemId: 63 });
+    expectVector(added.position, [-9.5, 9, -9.5]);
+    expect(manifest.customParams).toEqual([{ index: 0, values: [42] }]);
+  });
+
+  it("rejects malformed batches, contradictory edits, and invalid links", () => {
+    expect(() => pack.build({
+      target: "blank",
+      batch: { ...emptyBlocks(), cells: new Uint16Array(3) },
+      options: OPTIONS,
+    })).toThrow(/code 9/);
+
+    const actors = [compact([0, 0, 0], 112, 10), compact([1, 0, 0], 113, 11)];
+    expect(() => pack.build({
+      target: "blank",
+      actors,
+      options: OPTIONS,
+      links: { pairs: [[10, 99]], groups: [] },
+    })).toThrow(/code 9/);
+    expect(() => pack.build({
+      target: "blank",
+      actors,
+      options: OPTIONS,
+      links: { pairs: [[10, 0]], groups: [] },
+    })).toThrow(/code 9/);
+    expect(() => pack.build({
+      target: "blank",
+      actors,
+      options: OPTIONS,
+      links: { pairs: [[10, 10]], groups: [] },
+    })).toThrow(/code 9/);
+
+    const source = pack.build({ target: "blank", actors, options: OPTIONS }).bytes;
+    expect(() => pack.build({
+      target: "edit",
+      sourceBytes: source,
+      plan: { deleted: [0], edited: [{ index: 0, color: [1, 2, 3] }] },
+    })).toThrow(/code 9/);
+    expect(() => pack.build({
+      target: "edit",
+      sourceBytes: source,
+      plan: { edited: [{ index: 0 }, { index: 0 }] },
+    })).toThrow(/code 9/);
+  });
+
+  it("keeps servicing requests after every request and response allocation is freed", () => {
+    const request: WasmBuildRequest = { target: "blank", batch: blocks(), options: OPTIONS };
+    for (let index = 0; index < 32; index += 1) expect(pack.build(request).actorCount).toBe(2);
   });
 });

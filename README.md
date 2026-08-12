@@ -31,6 +31,7 @@
 ### 环境要求
 
 - Node.js `20 LTS` 或 `22+`
+- Rustup（项目固定使用 Rust `1.93.0`，并自动安装 `wasm32-unknown-unknown` 目标）
 - 桌面版 Chrome 或 Edge。地图目录读写依赖 File System Access API，Firefox 和 Safari 不支持该工作流。
 - WebGL2；建议开启浏览器硬件加速以获得可用的三维预览性能。
 
@@ -102,7 +103,8 @@ npm run preview
 
 | 路径 | 说明 |
 | --- | --- |
-| `src/data/ugc/` | `.data` 地图格式的解析、编译与写入 |
+| `wasm/ugc-core/` | 受保护的 `.data` 解析、编译、校验与写入核心 |
+| `src/data/ugc/wasmProtocol.ts` | 应用与 WASM 核心之间的扁平二进制协议 |
 | `src/editor/` | 编辑模型、选区、变换、连接与撤销逻辑 |
 | `src/scene/` | Three.js 场景、相机、环境、光照与渲染 |
 | `src/tools/` | 图片转地图、模型体素化等前端转换工具 |

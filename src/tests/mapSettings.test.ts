@@ -3,9 +3,8 @@
 import { readFileSync, readdirSync, existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
-import { beforeEach, describe, expect, it } from "vitest";
-import { decryptUgcFile, parsePayload } from "../data/ugc/parseData";
-import { applyEdits, buildBlankMap, type BlockBatch } from "../data/ugc/writer";
+import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import type { BlockBatch } from "../data/compileInWorker";
 import { useMapSettingsStore } from "../state/mapSettingsStore";
 import { MAP_SIZE_CELLS } from "../tools/imageMap/paintBlocks";
 import {
@@ -27,10 +26,17 @@ import {
   SKY_OPTIONS,
   type MapSettings,
 } from "../tools/mapSettings";
+import { loadWasmPack, type WasmPack } from "./wasmPackHarness";
 
 const EMPTY: BlockBatch = { kind: "blocks", cells: new Uint16Array(0), colors: new Uint8Array(0), itemIds: new Uint16Array(0), rotation: 0 };
 
+const PACK = resolve(dirname(fileURLToPath(import.meta.url)), "../generated/ugc.pack");
 const TEST_MAPS = resolve(dirname(fileURLToPath(import.meta.url)), "../../../Test_Maps");
+let pack: WasmPack;
+
+beforeAll(async () => {
+  pack = await loadWasmPack(PACK);
+});
 
 /** The real sample map, when this checkout has one. */
 function sampleMap(): Uint8Array | null {
@@ -209,48 +215,58 @@ describe("staging settings against an open map", () => {
 });
 
 describe("applying settings to an existing map", () => {
-  async function reparse(bytes: Uint8Array) {
-    return parsePayload(await decryptUgcFile(bytes));
+  function navBytes(value: ArrayBuffer | null): Uint8Array {
+    return value ? new Uint8Array(value) : new Uint8Array();
   }
 
-  it("rewrites all four stored fields and leaves the actors alone", async () => {
-    const source = await buildBlankMap(block([3, 4, 5]), {
-      gameMode: 13,
-      mapSize: 2,
-      mapName: "UGCMap",
-      skyLevelNameIndex: 1,
-      groundNameIndex: 0,
+  it("rewrites all four stored fields and leaves the actors alone", () => {
+    const source = pack.build({
+      target: "blank",
+      batch: block([3, 4, 5]),
+      options: {
+        gameMode: 13,
+        mapSize: 2,
+        mapName: "UGCMap",
+        skyLevelNameIndex: 1,
+        groundNameIndex: 0,
+      },
     });
-    const before = await reparse(source.bytes);
+    const before = pack.compile(source.bytes, "fixture");
 
-    const written = await applyEdits(source.bytes, {
-      header: { gameMode: 2, mapSize: 0, skyLevelNameIndex: 2, groundNameIndex: 3 },
+    const written = pack.build({
+      target: "edit",
+      sourceBytes: source.bytes,
+      plan: { header: { gameMode: 2, mapSize: 0, skyLevelNameIndex: 2, groundNameIndex: 3 } },
     });
-    const after = await reparse(written.bytes);
+    const after = pack.compile(written.bytes, "fixture");
 
-    expect(after.header.gameMode).toBe(2);
-    expect(after.mapSize).toBe(0);
-    expect(after.skyLevelNameIndex).toBe(2);
-    expect(after.groundNameIndex).toBe(3);
+    expect(after.loadedScene.manifest.gameMode).toBe(2);
+    expect(after.loadedScene.manifest.mapSize).toBe(0);
+    expect(after.loadedScene.manifest.skyLevelNameIndex).toBe(2);
+    expect(after.loadedScene.manifest.groundNameIndex).toBe(3);
     // The whole point of the header patch: nothing about the map's contents moves.
-    expect(after.actors).toEqual(before.actors);
-    expect(after.mapName).toBe(before.mapName);
-    expect(after.navmesh).toEqual(before.navmesh);
+    expect(new Uint8Array(after.loadedScene.actors)).toEqual(new Uint8Array(before.loadedScene.actors));
+    expect(after.loadedScene.manifest.mapName).toBe(before.loadedScene.manifest.mapName);
+    expect(navBytes(after.loadedScene.navmesh)).toEqual(navBytes(before.loadedScene.navmesh));
   });
 
-  it("reads back the indices a fresh map was written with", async () => {
-    const written = await buildBlankMap(EMPTY, {
-      gameMode: 39,
-      mapSize: 3,
-      mapName: "UGCMap",
-      skyLevelNameIndex: 2,
-      groundNameIndex: 1,
+  it("reads back the indices a fresh map was written with", () => {
+    const written = pack.build({
+      target: "blank",
+      batch: EMPTY,
+      options: {
+        gameMode: 39,
+        mapSize: 3,
+        mapName: "UGCMap",
+        skyLevelNameIndex: 2,
+        groundNameIndex: 1,
+      },
     });
-    const map = await reparse(written.bytes);
-    expect(map.header.gameMode).toBe(39);
-    expect(map.mapSize).toBe(3);
-    expect(map.skyLevelNameIndex).toBe(2);
-    expect(map.groundNameIndex).toBe(1);
+    const map = pack.compile(written.bytes, "fixture");
+    expect(map.loadedScene.manifest.gameMode).toBe(39);
+    expect(map.loadedScene.manifest.mapSize).toBe(3);
+    expect(map.loadedScene.manifest.skyLevelNameIndex).toBe(2);
+    expect(map.loadedScene.manifest.groundNameIndex).toBe(1);
   });
 
   /**
@@ -260,30 +276,23 @@ describe("applying settings to an existing map", () => {
    * what matters is the negative: 89,557 actor records and half a megabyte of
    * navigation data come out the far side untouched, byte for byte.
    */
-  it("leaves a real map's actors and navmesh byte-identical", async () => {
+  it("leaves a real map's actors and navmesh byte-identical", () => {
     const source = sampleMap();
     if (!source) return;
-    const before = await reparse(source);
+    const before = pack.compile(source, "sample");
 
-    const written = await applyEdits(source, {
-      header: { gameMode: 2, mapSize: 1, skyLevelNameIndex: 0, groundNameIndex: 2 },
+    const written = pack.build({
+      target: "edit",
+      sourceBytes: source,
+      plan: { header: { gameMode: 2, mapSize: 1, skyLevelNameIndex: 0, groundNameIndex: 2 } },
     });
-    const after = await reparse(written.bytes);
+    const after = pack.compile(written.bytes, "sample");
 
-    expect(after.header.gameMode).toBe(2);
-    expect(after.mapSize).toBe(1);
-    expect(after.skyLevelNameIndex).toBe(0);
-    expect(after.groundNameIndex).toBe(2);
-    expect(after.actors.length).toBe(before.actors.length);
-    expect(after.navmesh?.tiles.length).toBe(before.navmesh?.tiles.length);
-
-    const actorsBefore = before.plaintext.subarray(before.sections.actorsStart, before.sections.actorsEnd);
-    const actorsAfter = after.plaintext.subarray(after.sections.actorsStart, after.sections.actorsEnd);
-    expect(actorsAfter.length).toBe(actorsBefore.length);
-    expect(Buffer.compare(Buffer.from(actorsAfter), Buffer.from(actorsBefore))).toBe(0);
-    // Everything past the two indices -- relationship maps, the Detour blob.
-    const tailBefore = before.plaintext.subarray(before.sections.actorsEnd + 8, before.sections.logicalEnd);
-    const tailAfter = after.plaintext.subarray(after.sections.actorsEnd + 8, after.sections.logicalEnd);
-    expect(Buffer.compare(Buffer.from(tailAfter), Buffer.from(tailBefore))).toBe(0);
+    expect(after.loadedScene.manifest.gameMode).toBe(2);
+    expect(after.loadedScene.manifest.mapSize).toBe(1);
+    expect(after.loadedScene.manifest.skyLevelNameIndex).toBe(0);
+    expect(after.loadedScene.manifest.groundNameIndex).toBe(2);
+    expect(new Uint8Array(after.loadedScene.actors)).toEqual(new Uint8Array(before.loadedScene.actors));
+    expect(navBytes(after.loadedScene.navmesh)).toEqual(navBytes(before.loadedScene.navmesh));
   });
 });

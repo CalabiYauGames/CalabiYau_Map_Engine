@@ -1,4 +1,4 @@
-import { createReadStream, existsSync, cpSync, mkdirSync } from "node:fs";
+import { createReadStream, existsSync, cpSync, mkdirSync, readdirSync } from "node:fs";
 import { extname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig, type Plugin } from "vite";
@@ -68,6 +68,28 @@ function serveArtifacts(): Plugin {
   };
 }
 
+/** Refuse a release that exposes the decrypted core or source maps. */
+function auditDistribution(): Plugin {
+  return {
+    name: "map-engine-protected-build-audit",
+    enforce: "post",
+    closeBundle() {
+      const outDir = resolve(here, "dist");
+      if (!existsSync(outDir)) return;
+      const forbidden: string[] = [];
+      const visit = (directory: string) => {
+        for (const entry of readdirSync(directory, { withFileTypes: true })) {
+          const path = join(directory, entry.name);
+          if (entry.isDirectory()) visit(path);
+          else if (entry.name.endsWith(".wasm") || entry.name.endsWith(".map")) forbidden.push(path);
+        }
+      };
+      visit(outDir);
+      if (forbidden.length) this.error(`protected build contains forbidden artifacts: ${forbidden.join(", ")}`);
+    },
+  };
+}
+
 /**
  * Vite watches its root, and chokidar follows junctions by default -- two of
  * which escape this repo. `.claude/worktrees/` holds git worktrees that link
@@ -79,9 +101,10 @@ function serveArtifacts(): Plugin {
 const WATCH = { ignored: ["**/.claude/**"], followSymlinks: false };
 
 export default defineConfig({
-  plugins: [react(), serveArtifacts()],
-  // ugc.pack is the encrypted parser bundle, imported with `?url`.
+  plugins: [react(), serveArtifacts(), auditDistribution()],
+  // ugc.pack is the encrypted WASM core, imported with `?url`.
   assetsInclude: ["**/*.pack"],
   server: { host: "127.0.0.1", port: 5173, strictPort: true, watch: WATCH },
   preview: { host: "127.0.0.1", port: 5173, strictPort: true },
+  build: { sourcemap: false },
 });

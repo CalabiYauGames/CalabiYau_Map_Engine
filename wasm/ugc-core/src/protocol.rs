@@ -1,0 +1,745 @@
+use crate::binary::{Error, ErrorCode, Reader, Result, Writer};
+use crate::map::{Group as MapGroup, Limits, Links as MapLinks};
+use crate::scene::{Bounds, CompileOutput};
+use crate::writer::{
+    self, ActorEdit, ActorSpec, Batch, BlankOptions, BlockBatch, BoxBatch, BuildOutput, EditPlan,
+    HeaderPatch, ItemParam, LinkGroup, Links, PlateBatch, TransformSpec,
+};
+
+const MAGIC: &[u8; 4] = b"UGCW";
+const VERSION: u16 = 1;
+const HEADER_SIZE: usize = 12;
+const COMPILE_REQUEST: u8 = 0x01;
+const BLANK_BATCH_REQUEST: u8 = 0x02;
+const BLANK_ACTORS_REQUEST: u8 = 0x03;
+const APPEND_REQUEST: u8 = 0x04;
+const EDIT_REQUEST: u8 = 0x05;
+const COMPILE_RESPONSE: u8 = 0x81;
+const BUILD_RESPONSE: u8 = 0x82;
+const ERROR_RESPONSE: u8 = 0xff;
+const MAX_PROTOCOL_ENTRIES: usize = 1_000_000;
+const MAX_PROTOCOL_VALUES: usize = MAX_PROTOCOL_ENTRIES * 3;
+const MAX_BATCHES: usize = 1_024;
+const MAX_STRING_UNITS: usize = 1_000_000;
+
+#[repr(u16)]
+#[derive(Clone, Copy)]
+enum BoundaryCode {
+    InvalidFrame = 1,
+    UnsupportedProtocol = 2,
+    UnsupportedOperation = 3,
+    InvalidSource = 4,
+    UnsupportedFile = 5,
+    Integrity = 6,
+    Limit = 7,
+    InvalidPayload = 8,
+    InvalidBuild = 9,
+    Internal = 10,
+}
+
+#[derive(Clone, Copy)]
+struct BoundaryError {
+    code: BoundaryCode,
+    a: i64,
+    b: i64,
+}
+
+impl BoundaryError {
+    const fn new(code: BoundaryCode, a: i64, b: i64) -> Self {
+        Self { code, a, b }
+    }
+
+    const fn simple(code: BoundaryCode) -> Self {
+        Self::new(code, 0, 0)
+    }
+}
+
+#[inline]
+fn as_i64(value: usize) -> i64 {
+    i64::try_from(value).unwrap_or(i64::MAX)
+}
+
+fn map_binary_error(error: Error, build: bool) -> BoundaryError {
+    let code = match error.code {
+        x if x == ErrorCode::UnsupportedVersion as u16 => BoundaryCode::UnsupportedFile,
+        x if x == ErrorCode::AuthenticationFailed as u16 => BoundaryCode::Integrity,
+        x if x == ErrorCode::CountLimit as u16 || x == ErrorCode::FStringLimit as u16 => {
+            BoundaryCode::Limit
+        }
+        x if x == ErrorCode::AllocationFailed as u16 || x == ErrorCode::SizeOverflow as u16 => {
+            BoundaryCode::Internal
+        }
+        x if build && x == ErrorCode::InvalidArgument as u16 => BoundaryCode::InvalidBuild,
+        _ if build => BoundaryCode::InvalidSource,
+        _ => BoundaryCode::InvalidSource,
+    };
+    BoundaryError::new(code, error.a, error.b)
+}
+
+fn decode_error(error: Error, build: bool) -> BoundaryError {
+    let code = if build {
+        BoundaryCode::InvalidBuild
+    } else {
+        BoundaryCode::InvalidPayload
+    };
+    BoundaryError::new(code, i64::from(error.code), error.a)
+}
+
+fn frame(kind: u8, payload: Writer) -> core::result::Result<Vec<u8>, BoundaryError> {
+    let payload = payload.into_inner();
+    let payload_length = u32::try_from(payload.len())
+        .map_err(|_| BoundaryError::new(BoundaryCode::Internal, as_i64(payload.len()), 0))?;
+    let mut output = Writer::with_capacity(HEADER_SIZE.saturating_add(payload.len()));
+    output
+        .write_bytes(MAGIC)
+        .and_then(|_| output.write_u16(VERSION))
+        .and_then(|_| output.write_u8(kind))
+        .and_then(|_| output.write_u8(0))
+        .and_then(|_| output.write_u32(payload_length))
+        .and_then(|_| output.write_bytes(&payload))
+        .map_err(|error| map_binary_error(error, false))?;
+    Ok(output.into_inner())
+}
+
+fn error_frame(error: BoundaryError) -> Vec<u8> {
+    let mut payload = Writer::with_capacity(18);
+    if payload
+        .write_u16(error.code as u16)
+        .and_then(|_| payload.write_i64(error.a))
+        .and_then(|_| payload.write_i64(error.b))
+        .is_err()
+    {
+        return Vec::new();
+    }
+    frame(ERROR_RESPONSE, payload).unwrap_or_default()
+}
+
+fn limited_count(reader: &mut Reader<'_>, maximum: usize, item_size: usize) -> Result<usize> {
+    let raw = reader.read_u32()?;
+    let count =
+        usize::try_from(raw).map_err(|_| Error::new(ErrorCode::SizeOverflow, i64::from(raw), 0))?;
+    if count > maximum {
+        return Err(Error::new(
+            ErrorCode::CountLimit,
+            as_i64(count),
+            as_i64(maximum),
+        ));
+    }
+    if item_size != 0 && count > reader.remaining() / item_size {
+        return Err(Error::new(
+            ErrorCode::ImpossibleCount,
+            as_i64(count),
+            as_i64(reader.remaining()),
+        ));
+    }
+    Ok(count)
+}
+
+fn reserved_vec<T>(count: usize) -> Result<Vec<T>> {
+    let mut values = Vec::new();
+    values.try_reserve_exact(count).map_err(|_| {
+        Error::new(
+            ErrorCode::AllocationFailed,
+            as_i64(count),
+            as_i64(core::mem::size_of::<T>()),
+        )
+    })?;
+    Ok(values)
+}
+
+fn read_blob<'a>(reader: &mut Reader<'a>) -> Result<&'a [u8]> {
+    let raw = reader.read_u32()?;
+    let length =
+        usize::try_from(raw).map_err(|_| Error::new(ErrorCode::SizeOverflow, i64::from(raw), 0))?;
+    reader.read_bytes(length)
+}
+
+fn read_u8_array(reader: &mut Reader<'_>) -> Result<Vec<u8>> {
+    let count = limited_count(reader, MAX_PROTOCOL_VALUES, 1)?;
+    let source = reader.read_bytes(count)?;
+    let mut values = reserved_vec(count)?;
+    values.extend_from_slice(source);
+    Ok(values)
+}
+
+fn read_u16_array(reader: &mut Reader<'_>) -> Result<Vec<u16>> {
+    let count = limited_count(reader, MAX_PROTOCOL_VALUES, 2)?;
+    let mut values = reserved_vec(count)?;
+    for _ in 0..count {
+        values.push(reader.read_u16()?);
+    }
+    Ok(values)
+}
+
+fn read_f32_array(reader: &mut Reader<'_>) -> Result<Vec<f32>> {
+    let count = limited_count(reader, MAX_PROTOCOL_VALUES, 4)?;
+    let mut values = reserved_vec(count)?;
+    for _ in 0..count {
+        values.push(reader.read_f32()?);
+    }
+    Ok(values)
+}
+
+fn read_f64_list(reader: &mut Reader<'_>) -> Result<Vec<f64>> {
+    let count = limited_count(reader, MAX_PROTOCOL_ENTRIES, 8)?;
+    let mut values = reserved_vec(count)?;
+    for _ in 0..count {
+        values.push(reader.read_f64()?);
+    }
+    Ok(values)
+}
+
+fn read_f64_3(reader: &mut Reader<'_>) -> Result<[f64; 3]> {
+    Ok([reader.read_f64()?, reader.read_f64()?, reader.read_f64()?])
+}
+
+fn read_options(reader: &mut Reader<'_>) -> Result<BlankOptions> {
+    Ok(BlankOptions {
+        game_mode: reader.read_f64()?,
+        map_size: reader.read_f64()?,
+        map_name: reader.read_utf16_units(MAX_STRING_UNITS)?,
+        sky_level_name_index: reader.read_f64()?,
+        ground_name_index: reader.read_f64()?,
+    })
+}
+
+fn read_batches(reader: &mut Reader<'_>) -> Result<Vec<Batch>> {
+    // Even an empty block batch needs its kind, three array lengths and a
+    // rotation. This check prevents a tiny malformed frame from preallocating
+    // a million large enum values before its first field is decoded.
+    let count = limited_count(reader, MAX_BATCHES, 21)?;
+    let mut batches = reserved_vec(count)?;
+    for _ in 0..count {
+        batches.push(match reader.read_u8()? {
+            1 => Batch::Blocks(BlockBatch {
+                cells: read_u16_array(reader)?,
+                colors: read_u8_array(reader)?,
+                item_ids: read_u16_array(reader)?,
+                rotation: reader.read_f64()?,
+            }),
+            2 => Batch::Plates(PlateBatch {
+                positions: read_f32_array(reader)?,
+                colors: read_u8_array(reader)?,
+                item_ids: read_u16_array(reader)?,
+                scale: read_f64_3(reader)?,
+                rotation: read_f64_3(reader)?,
+            }),
+            3 => Batch::Boxes(BoxBatch {
+                positions: read_f32_array(reader)?,
+                scales: read_f32_array(reader)?,
+                colors: read_u8_array(reader)?,
+                item_ids: read_u16_array(reader)?,
+                rotation: read_f64_3(reader)?,
+            }),
+            kind => {
+                return Err(Error::new(
+                    ErrorCode::UnsupportedOperation,
+                    i64::from(kind),
+                    0,
+                ));
+            }
+        });
+    }
+    Ok(batches)
+}
+
+fn read_item_params(reader: &mut Reader<'_>) -> Result<Vec<ItemParam>> {
+    let count = limited_count(reader, MAX_PROTOCOL_ENTRIES, 12)?;
+    let mut entries = reserved_vec(count)?;
+    for _ in 0..count {
+        entries.push(ItemParam {
+            item_id: reader.read_f64()?,
+            values: read_f64_list(reader)?,
+        });
+    }
+    Ok(entries)
+}
+
+fn read_transform(reader: &mut Reader<'_>) -> Result<TransformSpec> {
+    match reader.read_u8()? {
+        1 => Ok(TransformSpec::Compact {
+            cell: read_f64_3(reader)?,
+            rotation_index: reader.read_f64()?,
+        }),
+        2 => Ok(TransformSpec::Free {
+            location: read_f64_3(reader)?,
+            scale: read_f64_3(reader)?,
+            rotation: read_f64_3(reader)?,
+        }),
+        mode => Err(Error::new(
+            ErrorCode::UnsupportedOperation,
+            i64::from(mode),
+            0,
+        )),
+    }
+}
+
+fn read_actor(reader: &mut Reader<'_>) -> Result<ActorSpec> {
+    let transform = read_transform(reader)?;
+    let item_id = reader.read_f64()?;
+    let mask = reader.read_u8()?;
+    if mask & !0x07 != 0 {
+        return Err(Error::new(
+            ErrorCode::InvalidArgument,
+            i64::from(mask),
+            0x07,
+        ));
+    }
+    Ok(ActorSpec {
+        transform,
+        item_id,
+        actor_id: if mask & 1 != 0 {
+            Some(reader.read_f64()?)
+        } else {
+            None
+        },
+        color: if mask & 2 != 0 {
+            Some(read_f64_3(reader)?)
+        } else {
+            None
+        },
+        params: if mask & 4 != 0 {
+            Some(read_f64_list(reader)?)
+        } else {
+            None
+        },
+    })
+}
+
+fn read_actors(reader: &mut Reader<'_>) -> Result<Vec<ActorSpec>> {
+    // Compact transform (33), item ID (8), and option mask (1).
+    let count = limited_count(reader, MAX_PROTOCOL_ENTRIES, 42)?;
+    let mut actors = reserved_vec(count)?;
+    for _ in 0..count {
+        actors.push(read_actor(reader)?);
+    }
+    Ok(actors)
+}
+
+fn read_links(reader: &mut Reader<'_>) -> Result<Links> {
+    let pair_count = limited_count(reader, MAX_PROTOCOL_ENTRIES, 16)?;
+    let mut pairs = reserved_vec(pair_count)?;
+    for _ in 0..pair_count {
+        pairs.push([reader.read_f64()?, reader.read_f64()?]);
+    }
+    let group_count = limited_count(reader, MAX_PROTOCOL_ENTRIES, 12)?;
+    let mut groups = reserved_vec(group_count)?;
+    for _ in 0..group_count {
+        groups.push(LinkGroup {
+            main: reader.read_f64()?,
+            children: read_f64_list(reader)?,
+        });
+    }
+    Ok(Links { pairs, groups })
+}
+
+fn read_actor_edits(reader: &mut Reader<'_>) -> Result<Vec<ActorEdit>> {
+    let count = limited_count(reader, MAX_PROTOCOL_ENTRIES, 9)?;
+    let mut edits = reserved_vec(count)?;
+    for _ in 0..count {
+        let index = reader.read_f64()?;
+        let mask = reader.read_u8()?;
+        if mask & !0x1f != 0 {
+            return Err(Error::new(
+                ErrorCode::InvalidArgument,
+                i64::from(mask),
+                0x1f,
+            ));
+        }
+        edits.push(ActorEdit {
+            index,
+            transform: if mask & 1 != 0 {
+                Some(read_transform(reader)?)
+            } else {
+                None
+            },
+            item_id: if mask & 2 != 0 {
+                Some(reader.read_f64()?)
+            } else {
+                None
+            },
+            actor_id: if mask & 4 != 0 {
+                Some(reader.read_f64()?)
+            } else {
+                None
+            },
+            color: if mask & 8 != 0 {
+                Some(read_f64_3(reader)?)
+            } else {
+                None
+            },
+            params: if mask & 16 != 0 {
+                Some(read_f64_list(reader)?)
+            } else {
+                None
+            },
+        });
+    }
+    Ok(edits)
+}
+
+fn read_header_patch(reader: &mut Reader<'_>) -> Result<HeaderPatch> {
+    let mask = reader.read_u8()?;
+    if mask & !0x1f != 0 {
+        return Err(Error::new(
+            ErrorCode::InvalidArgument,
+            i64::from(mask),
+            0x1f,
+        ));
+    }
+    Ok(HeaderPatch {
+        game_mode: if mask & 1 != 0 {
+            Some(reader.read_f64()?)
+        } else {
+            None
+        },
+        map_name: if mask & 2 != 0 {
+            Some(reader.read_utf16_units(MAX_STRING_UNITS)?)
+        } else {
+            None
+        },
+        map_size: if mask & 4 != 0 {
+            Some(reader.read_f64()?)
+        } else {
+            None
+        },
+        sky_level_name_index: if mask & 8 != 0 {
+            Some(reader.read_f64()?)
+        } else {
+            None
+        },
+        ground_name_index: if mask & 16 != 0 {
+            Some(reader.read_f64()?)
+        } else {
+            None
+        },
+    })
+}
+
+fn read_edit_plan(reader: &mut Reader<'_>) -> Result<EditPlan> {
+    let mask = reader.read_u8()?;
+    if mask & !0x1f != 0 {
+        return Err(Error::new(
+            ErrorCode::InvalidArgument,
+            i64::from(mask),
+            0x1f,
+        ));
+    }
+    Ok(EditPlan {
+        deleted: if mask & 1 != 0 {
+            Some(read_f64_list(reader)?)
+        } else {
+            None
+        },
+        edited: if mask & 2 != 0 {
+            Some(read_actor_edits(reader)?)
+        } else {
+            None
+        },
+        added: if mask & 4 != 0 {
+            Some(read_actors(reader)?)
+        } else {
+            None
+        },
+        header: if mask & 8 != 0 {
+            Some(read_header_patch(reader)?)
+        } else {
+            None
+        },
+        links: if mask & 16 != 0 {
+            Some(read_links(reader)?)
+        } else {
+            None
+        },
+    })
+}
+
+fn finish(reader: &Reader<'_>) -> Result<()> {
+    if reader.remaining() == 0 {
+        Ok(())
+    } else {
+        Err(Error::new(
+            ErrorCode::TrailingData,
+            as_i64(reader.remaining()),
+            0,
+        ))
+    }
+}
+
+fn write_blob(writer: &mut Writer, value: &[u8]) -> Result<()> {
+    let length = u32::try_from(value.len()).map_err(|_| {
+        Error::new(
+            ErrorCode::SizeOverflow,
+            as_i64(value.len()),
+            i64::from(u32::MAX),
+        )
+    })?;
+    writer.write_u32(length)?;
+    writer.write_bytes(value)
+}
+
+fn write_utf16(writer: &mut Writer, value: &[u16]) -> Result<()> {
+    writer.write_utf16_units(value)
+}
+
+fn write_bounds(writer: &mut Writer, bounds: Bounds) -> Result<()> {
+    for value in bounds.min.into_iter().chain(bounds.max) {
+        writer.write_f64(value)?;
+    }
+    Ok(())
+}
+
+fn write_map_links(writer: &mut Writer, links: &MapLinks) -> Result<()> {
+    writer.write_u32(
+        u32::try_from(links.pairs.len())
+            .map_err(|_| Error::new(ErrorCode::SizeOverflow, as_i64(links.pairs.len()), 0))?,
+    )?;
+    for (first, second) in &links.pairs {
+        writer.write_i32(*first)?;
+        writer.write_i32(*second)?;
+    }
+    writer.write_u32(
+        u32::try_from(links.groups.len())
+            .map_err(|_| Error::new(ErrorCode::SizeOverflow, as_i64(links.groups.len()), 0))?,
+    )?;
+    for MapGroup { main, children } in &links.groups {
+        writer.write_i32(*main)?;
+        writer.write_u32(
+            u32::try_from(children.len())
+                .map_err(|_| Error::new(ErrorCode::SizeOverflow, as_i64(children.len()), 0))?,
+        )?;
+        for child in children {
+            writer.write_i32(*child)?;
+        }
+    }
+    Ok(())
+}
+
+fn compile_response(output: CompileOutput) -> core::result::Result<Vec<u8>, BoundaryError> {
+    let mut payload = Writer::new();
+    let result: Result<()> = (|| {
+        payload.write_u8(output.game_mode)?;
+        payload.write_i32(output.file_version)?;
+        payload.write_u8(output.map_size)?;
+        payload.write_u32(output.actor_count)?;
+        payload.write_u32(output.distinct_item_id_count)?;
+        payload.write_u32(output.tile_count)?;
+        payload.write_u32(output.triangle_count)?;
+        payload.write_i32(output.sky_level_name_index)?;
+        payload.write_i32(output.ground_name_index)?;
+        payload.write_bytes(&output.source_sha256)?;
+        payload.write_bytes(&output.scene_key)?;
+        payload.write_bytes(&output.actor_sha)?;
+        payload.write_bytes(&output.nav_sha)?;
+        write_utf16(&mut payload, &output.map_name)?;
+        write_bounds(&mut payload, output.origin_bounds)?;
+        write_bounds(&mut payload, output.actor_bounds)?;
+        write_bounds(&mut payload, output.scene_bounds)?;
+        match output.nav_bounds {
+            Some(bounds) => {
+                payload.write_u8(1)?;
+                write_bounds(&mut payload, bounds)?;
+            }
+            None => payload.write_u8(0)?,
+        }
+        write_map_links(&mut payload, &output.links)?;
+        payload.write_u32(u32::try_from(output.custom_params.len()).map_err(|_| {
+            Error::new(
+                ErrorCode::SizeOverflow,
+                as_i64(output.custom_params.len()),
+                0,
+            )
+        })?)?;
+        for (index, values) in &output.custom_params {
+            payload.write_u32(*index)?;
+            payload.write_u32(
+                u32::try_from(values.len())
+                    .map_err(|_| Error::new(ErrorCode::SizeOverflow, as_i64(values.len()), 0))?,
+            )?;
+            for value in values {
+                payload.write_f32(*value)?;
+            }
+        }
+        write_blob(&mut payload, &output.actors)?;
+        write_blob(&mut payload, &output.nav)?;
+        Ok(())
+    })();
+    result.map_err(|error| map_binary_error(error, false))?;
+    frame(COMPILE_RESPONSE, payload)
+}
+
+fn optional_count(value: Option<u32>) -> Result<i32> {
+    match value {
+        Some(value) => i32::try_from(value).map_err(|_| {
+            Error::new(
+                ErrorCode::SizeOverflow,
+                i64::from(value),
+                i64::from(i32::MAX),
+            )
+        }),
+        None => Ok(-1),
+    }
+}
+
+fn build_response(output: BuildOutput) -> core::result::Result<Vec<u8>, BoundaryError> {
+    let mut payload = Writer::new();
+    let result: Result<()> = (|| {
+        payload.write_u32(output.actor_count)?;
+        payload.write_i32(output.map_size)?;
+        payload.write_u8(output.game_mode)?;
+        payload.write_i32(output.file_version)?;
+        payload.write_i32(optional_count(output.source_actor_count)?)?;
+        payload.write_i32(optional_count(output.deleted_count)?)?;
+        payload.write_i32(optional_count(output.edited_count)?)?;
+        payload.write_i32(optional_count(output.added_count)?)?;
+        payload.write_i32(optional_count(output.repaired_count)?)?;
+        payload.write_i32(optional_count(output.pair_count)?)?;
+        payload.write_i32(optional_count(output.group_count)?)?;
+        write_blob(&mut payload, &output.bytes)?;
+        Ok(())
+    })();
+    result.map_err(|error| map_binary_error(error, true))?;
+    frame(BUILD_RESPONSE, payload)
+}
+
+fn dispatch(kind: u8, payload: &[u8]) -> core::result::Result<Vec<u8>, BoundaryError> {
+    let mut reader = Reader::new(payload);
+    let limits = Limits::default();
+    match kind {
+        COMPILE_REQUEST => {
+            reader
+                .read_utf16_units(MAX_STRING_UNITS)
+                .map_err(|error| decode_error(error, false))?;
+            let source = read_blob(&mut reader).map_err(|error| decode_error(error, false))?;
+            finish(&reader).map_err(|error| decode_error(error, false))?;
+            let output = crate::scene::compile(source, &limits)
+                .map_err(|error| map_binary_error(error, false))?;
+            compile_response(output)
+        }
+        BLANK_BATCH_REQUEST => {
+            let options = read_options(&mut reader).map_err(|error| decode_error(error, true))?;
+            let batches = read_batches(&mut reader).map_err(|error| decode_error(error, true))?;
+            let params =
+                read_item_params(&mut reader).map_err(|error| decode_error(error, true))?;
+            finish(&reader).map_err(|error| decode_error(error, true))?;
+            let output = writer::build_blank_batches(&batches, &options, &params)
+                .map_err(|error| map_binary_error(error, true))?;
+            build_response(output)
+        }
+        BLANK_ACTORS_REQUEST => {
+            let options = read_options(&mut reader).map_err(|error| decode_error(error, true))?;
+            let actors = read_actors(&mut reader).map_err(|error| decode_error(error, true))?;
+            let params =
+                read_item_params(&mut reader).map_err(|error| decode_error(error, true))?;
+            let links = read_links(&mut reader).map_err(|error| decode_error(error, true))?;
+            finish(&reader).map_err(|error| decode_error(error, true))?;
+            let output = writer::build_blank_actors(&actors, &options, &params, &links)
+                .map_err(|error| map_binary_error(error, true))?;
+            build_response(output)
+        }
+        APPEND_REQUEST => {
+            let source = read_blob(&mut reader).map_err(|error| decode_error(error, true))?;
+            let batches = read_batches(&mut reader).map_err(|error| decode_error(error, true))?;
+            let params =
+                read_item_params(&mut reader).map_err(|error| decode_error(error, true))?;
+            finish(&reader).map_err(|error| decode_error(error, true))?;
+            let output = writer::append(source, &batches, &params, &limits)
+                .map_err(|error| map_binary_error(error, true))?;
+            build_response(output)
+        }
+        EDIT_REQUEST => {
+            let source = read_blob(&mut reader).map_err(|error| decode_error(error, true))?;
+            let plan = read_edit_plan(&mut reader).map_err(|error| decode_error(error, true))?;
+            finish(&reader).map_err(|error| decode_error(error, true))?;
+            let output = writer::apply_edits(source, &plan, &limits)
+                .map_err(|error| map_binary_error(error, true))?;
+            build_response(output)
+        }
+        _ => Err(BoundaryError::new(
+            BoundaryCode::UnsupportedOperation,
+            i64::from(kind),
+            0,
+        )),
+    }
+}
+
+fn process(input: &[u8]) -> core::result::Result<Vec<u8>, BoundaryError> {
+    if input.len() < HEADER_SIZE {
+        return Err(BoundaryError::new(
+            BoundaryCode::InvalidFrame,
+            as_i64(input.len()),
+            HEADER_SIZE as i64,
+        ));
+    }
+    let mut reader = Reader::new(input);
+    let magic = reader
+        .read_bytes(4)
+        .map_err(|_| BoundaryError::simple(BoundaryCode::InvalidFrame))?;
+    if magic != MAGIC {
+        return Err(BoundaryError::simple(BoundaryCode::InvalidFrame));
+    }
+    let version = reader
+        .read_u16()
+        .map_err(|_| BoundaryError::simple(BoundaryCode::InvalidFrame))?;
+    if version != VERSION {
+        return Err(BoundaryError::new(
+            BoundaryCode::UnsupportedProtocol,
+            i64::from(version),
+            i64::from(VERSION),
+        ));
+    }
+    let kind = reader
+        .read_u8()
+        .map_err(|_| BoundaryError::simple(BoundaryCode::InvalidFrame))?;
+    let flags = reader
+        .read_u8()
+        .map_err(|_| BoundaryError::simple(BoundaryCode::InvalidFrame))?;
+    if flags != 0 {
+        return Err(BoundaryError::new(
+            BoundaryCode::InvalidFrame,
+            i64::from(flags),
+            0,
+        ));
+    }
+    let payload_length = reader
+        .read_u32()
+        .map_err(|_| BoundaryError::simple(BoundaryCode::InvalidFrame))?;
+    let payload_length = usize::try_from(payload_length)
+        .map_err(|_| BoundaryError::simple(BoundaryCode::InvalidFrame))?;
+    if payload_length != reader.remaining() {
+        return Err(BoundaryError::new(
+            BoundaryCode::InvalidFrame,
+            as_i64(payload_length),
+            as_i64(reader.remaining()),
+        ));
+    }
+    let payload = reader
+        .read_bytes(payload_length)
+        .map_err(|_| BoundaryError::simple(BoundaryCode::InvalidFrame))?;
+    dispatch(kind, payload)
+}
+
+pub fn run(input: &[u8]) -> Vec<u8> {
+    process(input).unwrap_or_else(error_frame)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ERROR_RESPONSE, HEADER_SIZE, MAGIC, VERSION, run};
+
+    fn kind(frame: &[u8]) -> u8 {
+        assert!(frame.len() >= HEADER_SIZE);
+        frame[6]
+    }
+
+    #[test]
+    fn malformed_frames_return_numeric_errors() {
+        assert_eq!(kind(&run(b"bad")), ERROR_RESPONSE);
+
+        let mut frame = Vec::from(MAGIC.as_slice());
+        frame.extend_from_slice(&VERSION.to_le_bytes());
+        frame.extend_from_slice(&[0x77, 0]);
+        frame.extend_from_slice(&0_u32.to_le_bytes());
+        assert_eq!(kind(&run(&frame)), ERROR_RESPONSE);
+    }
+}

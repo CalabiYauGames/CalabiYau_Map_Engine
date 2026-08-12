@@ -1,6 +1,5 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
-import { actorPositionToThree, actorRotationToThree, actorScaleToThree } from "../data/ugc/coords";
 import { cellAt, cellFromHit, cellFromLocation, cellLocation, cellOrigin, clampCell, isCellAligned, withinGrid } from "../editor/cells";
 import {
   compactRotationIndex,
@@ -36,26 +35,19 @@ function close(actual: readonly number[], expected: readonly number[], digits = 
   actual.forEach((value, index) => expect(value).toBeCloseTo(expected[index], digits));
 }
 
-describe("the editor's transform agrees with the compiler's", () => {
-  /*
-   * Two copies of the same basis change exist on purpose -- the pack's is
-   * pinned to the Python exporter's expression order, this one carries an
-   * inverse the pack has no use for -- so this is the test that stops them
-   * drifting apart. It is the only place both are imported.
-   */
-  it("produces the same quaternion for every rotation", () => {
-    for (const rotation of ROTATIONS) {
-      close(ueRotationToQuaternion(rotation), actorRotationToThree(rotation), 12);
-    }
+describe("the editor's scene transform", () => {
+  it("uses the renderer's mirrored, Y-up metre basis", () => {
+    close(ueLocationToScene([0, 0, 0]), [0, 0, 0], 12);
+    expect(ueLocationToScene([50, 50, 0])).toEqual([-0.5, 0, -0.5]);
+    expect(ueLocationToScene([12750, -600, 250])).toEqual([-127.5, 2.5, 6]);
+    expect(swapScaleAxes([1, 2, 3])).toEqual([1, 3, 2]);
   });
 
-  it("produces the same position and scale", () => {
-    for (const location of [[0, 0, 0], [50, 50, 0], [12750, -600, 250], [1, 2, 3]] as [number, number, number][]) {
-      close(ueLocationToScene(location), actorPositionToThree(location), 12);
-    }
-    for (const scale of [[1, 1, 1], [1, 2, 3], [0.5, 1, 1.4142]] as [number, number, number][]) {
-      expect(swapScaleAxes(scale)).toEqual(actorScaleToThree(scale));
-    }
+  it("maps compact quarter turns to stable scene quaternions", () => {
+    close(ueRotationToQuaternion([0, 0, 0]), [0, 0, 0, 1], 12);
+    close(ueRotationToQuaternion([0, 90, 0]), [0, -Math.SQRT1_2, 0, Math.SQRT1_2], 12);
+    close(ueRotationToQuaternion([0, 180, 0]), [0, -1, 0, 0], 12);
+    close(ueRotationToQuaternion([0, 270, 0]), [0, Math.SQRT1_2, 0, Math.SQRT1_2], 12);
   });
 });
 
@@ -94,7 +86,7 @@ describe("inverting the transform", () => {
 describe("the cell grid", () => {
   it("puts a cell's origin exactly where the compact transform does", () => {
     for (const cell of [[0, 0, 0], [5, 6, 7], [127, 0, 42]] as [number, number, number][]) {
-      expect(cellOrigin(cell)).toEqual(actorPositionToThree(cellLocation(cell)));
+      expect(cellOrigin(cell)).toEqual(ueLocationToScene(cellLocation(cell)));
     }
   });
 
@@ -179,8 +171,8 @@ describe("the actor's authoring form", () => {
   it("puts an authored actor back exactly where it was read from", () => {
     const cell: [number, number, number] = [7, 8, 9];
     const placement = scenePlacement({ mode: 1, cell, rotationIndex: 2 });
-    expect(placement.position).toEqual(actorPositionToThree(cellLocation(cell)));
-    close(placement.quaternion, actorRotationToThree([0, 180, 0]), 12);
+    expect(placement.position).toEqual(ueLocationToScene(cellLocation(cell)));
+    close(placement.quaternion, ueRotationToQuaternion([0, 180, 0]), 12);
   });
 
   it("collapses a free transform back to the compact one where it fits", () => {

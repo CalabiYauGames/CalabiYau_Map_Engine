@@ -1,16 +1,28 @@
 /// <reference lib="webworker" />
 /**
- * Compiler worker: the only place the protected parser executes.
+ * Compiler worker: the only place the protected UGC core executes.
  *
- * It receives the runtime-assembled AES key and the encrypted pack URL, fetches
- * and decrypts the pack, imports the obfuscated module from a blob URL, and runs
- * it against the user's `.data` bytes.  The decrypted parser source lives only
- * inside this worker's memory for the lifetime of a single blob import; the app
- * bundle never contains readable format logic.
- *
- * The same worker also writes files, because writing needs exactly the format
- * knowledge that reading does and there is no reason to unpack it twice.
+ * The encrypted pack is decrypted and instantiated as an import-free WASM
+ * module in this worker. Requests and responses cross its deliberately small
+ * `m/a/f/r` ABI as versioned flat binary frames; decrypted code and format
+ * internals never become JavaScript source or app-side object graphs.
  */
+
+import type { MapLinks } from "../api/contracts";
+import type {
+  ActorBatch,
+  ActorSpec,
+  BlankMapOptions,
+  EditPlan,
+  ItemParamTable,
+} from "../data/compileInWorker";
+import {
+  decodeBuildResponse,
+  decodeCompileResponse,
+  encodeBuildRequest,
+  encodeCompileRequest,
+  type WasmBuildRequest,
+} from "../data/ugc/wasmProtocol";
 
 interface PackRequestBase {
   id: number;
@@ -24,121 +36,129 @@ interface CompileRequest extends PackRequestBase {
   displayName: string;
 }
 
-/** Grid blocks, uniform plates or per-actor scaled boxes, matching the pack's `ActorBatch`. */
-type ActorBatch =
-  | { kind: "blocks"; cells: Uint16Array; colors: Uint8Array; itemIds: Uint16Array; rotation: number }
-  | {
-    kind: "plates";
-    positions: Float32Array;
-    colors: Uint8Array;
-    itemIds: Uint16Array;
-    scale: [number, number, number];
-    rotation: [number, number, number];
-  }
-  | {
-    kind: "boxes";
-    positions: Float32Array;
-    scales: Float32Array;
-    colors: Uint8Array;
-    itemIds: Uint16Array;
-    rotation: [number, number, number];
-  };
-
-/**
- * What to write, in the pack's own `BuildRequest` shape minus its byte arrays.
- *
- * The typed arrays cross the worker boundary as transferables and the plans as
- * structured clones, so the request is reassembled here rather than forwarded:
- * everything below `target` is opaque to this file and typed in the pack.
- */
 interface BuildRequest extends PackRequestBase {
   type: "build";
   target: "blank" | "append" | "edit";
   /** Generators: one packed batch, or several when record modes are mixed. */
   batch?: ActorBatch | ActorBatch[];
   /** The editor: individual actors for a fresh map. */
-  actors?: unknown[];
+  actors?: ActorSpec[];
   /** The editor: what to change about `sourceBytes`. */
-  plan?: unknown;
+  plan?: EditPlan;
   /** Present for an append or an edit; the file being written into. */
   sourceBytes?: ArrayBuffer;
-  blankOptions?: Record<string, unknown>;
-  /**
-   * Generators: the custom-property defaults per ItemID.
-   *
-   * A batch names only an ItemID per actor, so the floats an item's record has
-   * to carry after its dye have to be looked up rather than carried; the pack
-   * refuses nothing without it, it just writes the dye alone.
-   */
-  itemParams?: Record<number, number[]>;
+  blankOptions?: Partial<BlankMapOptions>;
+  itemParams?: ItemParamTable;
   /** The editor: the relationship maps a fresh map should carry. */
-  links?: unknown;
+  links?: MapLinks;
 }
 
 type PackRequest = CompileRequest | BuildRequest;
 
-interface WrittenMap {
-  bytes: Uint8Array;
-  actorCount: number;
-  mapSize: number;
-  gameMode: number;
-  fileVersion: number;
-  sourceActorCount?: number;
-  deletedCount?: number;
-  editedCount?: number;
-  addedCount?: number;
+interface UgcWasmExports extends WebAssembly.Exports {
+  /** Linear memory. */
+  m: WebAssembly.Memory;
+  /** Allocate `size` bytes, returning their pointer or zero on failure. */
+  a(size: number): number;
+  /** Free the exact pointer/size pair returned by `a` or `r`. */
+  f(pointer: number, size: number): void;
+  /** Run one frame; result is `(length << 32) | pointer`, or zero. */
+  r(pointer: number, size: number): bigint;
 }
 
-interface PackModule {
-  default: {
-    compile(bytes: Uint8Array, displayName: string): Promise<CompiledPayload>;
-    build(request: unknown): Promise<WrittenMap>;
-  };
-}
-
-interface CompiledPayload {
-  importedMap: unknown;
-  loadedScene: { manifestUrl: string; manifest: unknown; actors: ArrayBuffer; navmesh: ArrayBuffer | null };
-  sourceBytes: Uint8Array;
-}
-
-let pack: PackModule["default"] | null = null;
+let wasm: UgcWasmExports | null = null;
 let initPromise: Promise<void> | null = null;
 
+function requireExports(instance: WebAssembly.Instance): UgcWasmExports {
+  const candidate = instance.exports as Partial<UgcWasmExports>;
+  if (!(candidate.m instanceof WebAssembly.Memory)
+      || typeof candidate.a !== "function"
+      || typeof candidate.f !== "function"
+      || typeof candidate.r !== "function") {
+    throw new Error("UGC WASM pack does not expose the expected m/a/f/r ABI");
+  }
+  return candidate as UgcWasmExports;
+}
+
+function requireMemoryRange(memory: WebAssembly.Memory, pointer: number, size: number, label: string): void {
+  const byteLength = memory.buffer.byteLength;
+  if (!Number.isInteger(pointer)
+      || !Number.isInteger(size)
+      || pointer < 0
+      || size < 0
+      || pointer > byteLength
+      || size > byteLength - pointer) {
+    throw new Error(`${label} is outside WASM memory: ${pointer}+${size}/${byteLength}`);
+  }
+}
+
+// 如果你想知道原理或代码可以联系我主页的邮箱：[https://www.miyo.wiki](https://www.miyo.wiki)
 async function initialize(key: Uint8Array, packUrl: string): Promise<void> {
-  const packBytes = new Uint8Array(await (await fetch(packUrl)).arrayBuffer());
+  const response = await fetch(packUrl);
+  if (!response.ok) throw new Error(`failed to fetch UGC WASM pack (${response.status})`);
+  const packBytes = new Uint8Array(await response.arrayBuffer());
+  if (packBytes.length < 28) throw new Error(`encrypted UGC WASM pack is too small: ${packBytes.length} bytes`);
+
   const cryptoKey = await crypto.subtle.importKey("raw", key as BufferSource, "AES-GCM", false, ["decrypt"]);
   const plaintext = await crypto.subtle.decrypt(
     { name: "AES-GCM", iv: packBytes.subarray(0, 12) as BufferSource },
     cryptoKey,
     packBytes.subarray(12) as BufferSource,
   );
-  const source = new TextDecoder().decode(new Uint8Array(plaintext));
-  const url = URL.createObjectURL(new Blob([source], { type: "text/javascript" }));
-  try {
-    const module = (await import(/* @vite-ignore */ url)) as PackModule;
-    pack = module.default;
-  } finally {
-    URL.revokeObjectURL(url);
+  const instantiated = await WebAssembly.instantiate(plaintext, {});
+  const imports = WebAssembly.Module.imports(instantiated.module);
+  if (imports.length !== 0) {
+    throw new Error(`UGC WASM pack unexpectedly imports ${imports.map((entry) => `${entry.module}.${entry.name}`).join(", ")}`);
   }
+  wasm = requireExports(instantiated.instance);
 }
 
-async function requirePack(key: Uint8Array, packUrl: string): Promise<PackModule["default"]> {
+async function requirePack(key: Uint8Array, packUrl: string): Promise<UgcWasmExports> {
   if (!initPromise) initPromise = initialize(key, packUrl);
   try {
     await initPromise;
   } catch (error) {
-    // A failed init must be retryable on the next file, not cached forever.
+    // Do not cache a transient fetch, decrypt, or instantiation failure.
     initPromise = null;
+    wasm = null;
     throw error;
   }
-  if (!pack) throw new Error("parser pack failed to initialize");
-  return pack;
+  if (!wasm) throw new Error("UGC WASM pack failed to initialize");
+  return wasm;
+}
+
+/** Invoke one synchronous WASM request and take ownership of a copied reply. */
+function runFrame(api: UgcWasmExports, request: Uint8Array): Uint8Array {
+  const requestPointer = api.a(request.byteLength) >>> 0;
+  if (requestPointer === 0) throw new Error(`UGC WASM could not allocate a ${request.byteLength}-byte request`);
+  requireMemoryRange(api.m, requestPointer, request.byteLength, "UGC WASM request allocation");
+  let handle = 0n;
+  try {
+    new Uint8Array(api.m.buffer, requestPointer, request.byteLength).set(request);
+    handle = api.r(requestPointer, request.byteLength);
+  } finally {
+    api.f(requestPointer, request.byteLength);
+  }
+  if (handle === 0n) throw new Error("UGC WASM returned no response frame");
+
+  const unsignedHandle = BigInt.asUintN(64, handle);
+  const responsePointer = Number(unsignedHandle & 0xffff_ffffn) >>> 0;
+  const responseLength = Number(unsignedHandle >> 32n) >>> 0;
+  // An out-of-range handle is not safe to pass back to the module's allocator.
+  requireMemoryRange(api.m, responsePointer, responseLength, "UGC WASM response allocation");
+  try {
+    // `f` invalidates this range, so no decoder may see a view into it.
+    return new Uint8Array(api.m.buffer, responsePointer, responseLength).slice();
+  } finally {
+    api.f(responsePointer, responseLength);
+  }
 }
 
 async function runCompile(request: CompileRequest): Promise<void> {
   const api = await requirePack(request.key, request.packUrl);
-  const compiled = await api.compile(new Uint8Array(request.fileBytes), request.displayName);
+  const sourceBytes = new Uint8Array(request.fileBytes);
+  const response = runFrame(api, encodeCompileRequest(sourceBytes, request.displayName));
+  const compiled = decodeCompileResponse(response, { displayName: request.displayName, sourceBytes });
   const loaded = compiled.loadedScene;
   const transfer: Transferable[] = [loaded.actors, compiled.sourceBytes.buffer];
   if (loaded.navmesh) transfer.push(loaded.navmesh);
@@ -148,25 +168,40 @@ async function runCompile(request: CompileRequest): Promise<void> {
   );
 }
 
-/** Rebuild the pack's `BuildRequest` from what survived the worker boundary. */
-function buildArguments(request: BuildRequest): unknown {
-  const source = request.sourceBytes ? new Uint8Array(request.sourceBytes) : null;
+/** Rebuild the flat protocol request from the app's structured worker message. */
+function buildArguments(request: BuildRequest): WasmBuildRequest {
+  const sourceBytes = request.sourceBytes ? new Uint8Array(request.sourceBytes) : null;
   if (request.target === "edit") {
-    if (!source) throw new Error("an edit needs the file it is editing");
-    return { target: "edit", sourceBytes: source, plan: request.plan };
+    if (!sourceBytes) throw new Error("an edit needs the file it is editing");
+    if (!request.plan) throw new Error("an edit needs an edit plan");
+    return { target: "edit", sourceBytes, plan: request.plan };
   }
   if (request.target === "append") {
-    if (!source) throw new Error("an append needs the file it is appending to");
-    return { target: "append", batch: request.batch, sourceBytes: source, itemParams: request.itemParams };
+    if (!sourceBytes) throw new Error("an append needs the file it is appending to");
+    if (!request.batch) throw new Error("an append needs an actor batch");
+    return { target: "append", batch: request.batch, sourceBytes, itemParams: request.itemParams };
   }
-  return request.batch
-    ? { target: "blank", batch: request.batch, options: { ...request.blankOptions, itemParams: request.itemParams } }
-    : { target: "blank", actors: request.actors ?? [], options: { ...request.blankOptions, itemParams: request.itemParams }, links: request.links };
+  if (request.batch !== undefined) {
+    return {
+      target: "blank",
+      batch: request.batch,
+      options: request.blankOptions,
+      itemParams: request.itemParams,
+    };
+  }
+  return {
+    target: "blank",
+    actors: request.actors ?? [],
+    options: request.blankOptions,
+    itemParams: request.itemParams,
+    links: request.links,
+  };
 }
 
 async function runBuild(request: BuildRequest): Promise<void> {
   const api = await requirePack(request.key, request.packUrl);
-  const written = await api.build(buildArguments(request));
+  const response = runFrame(api, encodeBuildRequest(buildArguments(request)));
+  const written = decodeBuildResponse(response);
   self.postMessage({ type: "built", id: request.id, written }, [written.bytes.buffer]);
 }
 

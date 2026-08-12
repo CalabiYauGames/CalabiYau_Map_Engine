@@ -60,10 +60,10 @@ export interface BoxBatch {
 }
 
 /**
- * One actor's placement, mirroring the pack's `TransformSpec`.
+ * One actor's placement, mirroring the protected core's flat protocol.
  *
  * Mode 1 is the compact grid record; mode 2 is the free transform anything off
- * the grid needs. The editor authors nothing else -- see the pack's writer for
+ * the grid needs. The editor authors nothing else -- see the WASM writer for
  * why mode 3 is read but never written.
  */
 export type TransformSpec =

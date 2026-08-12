@@ -1,21 +1,11 @@
 /**
  * Unreal's transform, both ways, for the editor.
  *
- * The renderer only ever needs Unreal -> scene, and the pack's `coords.ts` does
- * that on the way in. An editor needs the trip back: the values a user types
- * and the file stores are Unreal's degrees and centimetres, while the values a
- * pointer produces are the scene's. Both directions live here, in the app
- * bundle, deliberately separate from the pack's copy:
- *
- * - The pack's copy is byte-exactness critical. Its expression structure is
- *   preserved verbatim from `tools/map_baker/coordinate_system.py` so the
- *   float32 values in a compiled scene match the Python exporter's.
- * - This copy is interaction critical, and carries an inverse the pack has no
- *   use for.
- *
- * Two copies of a rotation basis is exactly the sort of thing that drifts, so
- * `editorTransform.test.ts` asserts that this module and `data/ugc/coords.ts`
- * agree on the forward direction, and that the inverse round-trips.
+ * The protected WASM core applies the forward conversion while compiling scene
+ * artifacts. The editor needs both directions: values a user types and the
+ * file stores are Unreal degrees and centimetres, while pointer and renderer
+ * values use the scene basis. This module owns the app-side conversion and its
+ * inverse; Rust tests and real-map artifact tests pin the WASM side separately.
  */
 
 export type Vector3 = [number, number, number];

@@ -1,16 +1,25 @@
 // @vitest-environment node
-import { describe, expect, it } from "vitest";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { beforeAll, describe, expect, it } from "vitest";
 import { readActorRecord } from "../data/ActorRecordReader";
 import type { SceneManifest } from "../api/contracts";
-import { compileUgcData } from "../data/ugc/compile";
-import { applyEdits, writeMapFromSpecs, type ActorSpec } from "../data/ugc/writer";
+import type { ActorSpec } from "../data/compileInWorker";
 import { actorFromRecord, transformsEqual, type EditorActor } from "../editor/actors";
 import type { Cell } from "../editor/cells";
 import { quaternionFromAxisAngle } from "../editor/transform";
 import { EditorModel } from "../editor/model";
 import { encodeOverlay } from "../editor/overlay";
+import { loadWasmPack, type WasmPack } from "./wasmPackHarness";
 
 const GRID = { x: 128, y: 128, z: 128 };
+const PACK = resolve(dirname(fileURLToPath(import.meta.url)), "../generated/ugc.pack");
+
+let pack: WasmPack;
+
+beforeAll(async () => {
+  pack = await loadWasmPack(PACK);
+});
 
 /** The plan always carries a link set, even when nothing is connected. */
 const NO_LINKS = { pairs: [], groups: [] };
@@ -276,14 +285,14 @@ describe("staging the map settings", () => {
  */
 describe("saving what the model shows", () => {
   it("round-trips through the writer and the compiler", async () => {
-    const source = (await writeMapFromSpecs([
+    const source = pack.build({ target: "blank", actors: [
       block([0, 0, 0]),
       block([1, 0, 0], 121, [10, 20, 30]),
       block([2, 0, 0], 63, null),
       { transform: { mode: 2, location: [1234.5, -600, 250], scale: [1, 2, 0.5], rotation: [0, 45, 0] }, itemId: 7, color: [1, 2, 3] },
-    ])).bytes;
+    ] }).bytes;
 
-    const compiled = await compileUgcData(source, "fixture");
+    const compiled = pack.compile(source, "fixture");
     const model = new EditorModel(compiled.loadedScene.actors, GRID);
     expect(model.source.count).toBe(4);
 
@@ -293,10 +302,10 @@ describe("saving what the model shows", () => {
     model.place({ cell: [20, 21, 22], itemId: 121, rotationIndex: 3, color: [7, 8, 9] });
     const expected = model.savedActors();
 
-    const written = await applyEdits(source, model.plan());
+    const written = pack.build({ target: "edit", sourceBytes: source, plan: model.plan() });
     expect(written.actorCount).toBe(expected.length);
 
-    const after = await compileUgcData(written.bytes, "fixture");
+    const after = pack.compile(written.bytes, "fixture");
     const actual = Array.from({ length: expected.length }, (_, index) => actorFromRecord(readActorRecord(after.loadedScene.actors, index)));
 
     expect(actual).toHaveLength(4);
@@ -317,13 +326,13 @@ describe("saving what the model shows", () => {
   });
 
   it("writes nothing at all when nothing was edited", async () => {
-    const source = (await writeMapFromSpecs([block([0, 0, 0]), block([1, 0, 0])])).bytes;
-    const compiled = await compileUgcData(source, "fixture");
+    const source = pack.build({ target: "blank", actors: [block([0, 0, 0]), block([1, 0, 0])] }).bytes;
+    const compiled = pack.compile(source, "fixture");
     const model = new EditorModel(compiled.loadedScene.actors, GRID);
     model.select([0]);
     model.move([0], [1, 0, 0]);
     model.undo();
-    expect((await applyEdits(source, model.plan())).bytes).toEqual(source);
+    expect(pack.build({ target: "edit", sourceBytes: source, plan: model.plan() }).bytes).toEqual(source);
   });
 });
 
@@ -535,8 +544,8 @@ describe("connecting actors", () => {
  */
 describe("saving connections", () => {
   it("writes a placed kit and a group, and reads them back attached", async () => {
-    const source = (await writeMapFromSpecs([block([0, 0, 0], 137), block([1, 0, 0], 136)])).bytes;
-    const compiled = await compileUgcData(source, "connect");
+    const source = pack.build({ target: "blank", actors: [block([0, 0, 0], 137), block([1, 0, 0], 136)] }).bytes;
+    const compiled = pack.compile(source, "connect");
     const model = new EditorModel(compiled.loadedScene.actors, GRID, (compiled.loadedScene.manifest as SceneManifest).links);
 
     const placed = model.placePair({
@@ -546,13 +555,13 @@ describe("saving connections", () => {
     if (!placed) throw new Error("the pair was not placed");
     model.connect(0, [1]);
 
-    const written = await applyEdits(source, model.plan());
+    const written = pack.build({ target: "edit", sourceBytes: source, plan: model.plan() });
     expect(written.pairCount).toBe(1);
     expect(written.groupCount).toBe(1);
 
     // Re-compiled rather than re-parsed: this is the path the app takes after a
     // save, so it is what the next edit session would actually be built from.
-    const again = await compileUgcData(written.bytes, "connect");
+    const again = pack.compile(written.bytes, "connect");
     const reopened = new EditorModel(again.loadedScene.actors, GRID, (again.loadedScene.manifest as SceneManifest).links);
     expect(reopened.droppedLinkCount).toBe(0);
     const kinds = reopened.links.map((link) => [
@@ -564,15 +573,18 @@ describe("saving connections", () => {
   });
 
   it("drops a connection whose partner the same save deleted", async () => {
-    const source = (await writeMapFromSpecs([block([0, 0, 0], 137), block([1, 0, 0], 136), block([2, 0, 0], 136)])).bytes;
-    const compiled = await compileUgcData(source, "connect");
+    const source = pack.build({
+      target: "blank",
+      actors: [block([0, 0, 0], 137), block([1, 0, 0], 136), block([2, 0, 0], 136)],
+    }).bytes;
+    const compiled = pack.compile(source, "connect");
     const model = new EditorModel(compiled.loadedScene.actors, GRID, (compiled.loadedScene.manifest as SceneManifest).links);
     model.connect(0, [1, 2]);
     model.erase([2]);
 
-    const written = await applyEdits(source, model.plan());
+    const written = pack.build({ target: "edit", sourceBytes: source, plan: model.plan() });
     expect(written.groupCount).toBe(1);
-    const again = await compileUgcData(written.bytes, "connect");
+    const again = pack.compile(written.bytes, "connect");
     const reopened = new EditorModel(again.loadedScene.actors, GRID, (again.loadedScene.manifest as SceneManifest).links);
     // The group survives with one child, and nothing dangles -- which is what
     // `droppedLinkCount` would report if an ID had been written for an actor
@@ -612,11 +624,11 @@ describe("duplicating a kit", () => {
  */
 describe("custom parameters", () => {
   it("reads them off the manifest and hands them back to the plan", async () => {
-    const source = (await writeMapFromSpecs([
+    const source = pack.build({ target: "blank", actors: [
       { transform: { mode: 1, cell: [0, 0, 0], rotationIndex: 0 }, itemId: 88, color: null, params: [500] },
       { transform: { mode: 1, cell: [1, 0, 0], rotationIndex: 0 }, itemId: 1, color: [1, 2, 3] },
-    ])).bytes;
-    const compiled = await compileUgcData(source, "params");
+    ] }).bytes;
+    const compiled = pack.compile(source, "params");
     const manifest = compiled.loadedScene.manifest as SceneManifest;
     // Sparse: only the actor that has any is listed at all.
     expect(manifest.customParams).toEqual([{ index: 0, values: [500] }]);
@@ -629,18 +641,19 @@ describe("custom parameters", () => {
   });
 
   it("edits one actor's without disturbing its dye or its neighbour", async () => {
-    const source = (await writeMapFromSpecs([
+    const source = pack.build({ target: "blank", actors: [
       { transform: { mode: 1, cell: [0, 0, 0], rotationIndex: 0 }, itemId: 88, color: [10, 20, 30], params: [200] },
       { transform: { mode: 1, cell: [1, 0, 0], rotationIndex: 0 }, itemId: 88, color: [10, 20, 30], params: [200] },
-    ])).bytes;
-    const compiled = await compileUgcData(source, "params");
+    ] }).bytes;
+    const compiled = pack.compile(source, "params");
     const manifest = compiled.loadedScene.manifest as SceneManifest;
     const model = new EditorModel(compiled.loadedScene.actors, GRID, manifest.links, manifest.customParams);
 
     expect(model.setParams([0], [4000])).toBe(true);
     expect(model.plan().edited).toEqual([{ index: 0, params: [4000] }]);
 
-    const again = await compileUgcData((await applyEdits(source, model.plan())).bytes, "params");
+    const edited = pack.build({ target: "edit", sourceBytes: source, plan: model.plan() });
+    const again = pack.compile(edited.bytes, "params");
     const reread = again.loadedScene.manifest as SceneManifest;
     expect(reread.customParams).toEqual([{ index: 0, values: [4000] }, { index: 1, values: [200] }]);
     // The dye is what it was: setting a parameter must not round-trip a colour
