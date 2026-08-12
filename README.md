@@ -35,6 +35,19 @@
 - 桌面版 Chrome 或 Edge。地图目录读写依赖 File System Access API，Firefox 和 Safari 不支持该工作流。
 - WebGL2；建议开启浏览器硬件加速以获得可用的三维预览性能。
 
+### Rust/WASM 配置
+
+项目根目录的 `rust-toolchain.toml` 会固定 Rust `1.93.0`，并配置 `wasm32-unknown-unknown` 编译目标。安装 Rustup 后重新打开终端，再确认以下命令可用：
+
+```bash
+rustup --version
+cargo --version
+```
+
+首次运行需要联网下载固定的 Rust 工具链、WASM 编译目标和 Cargo 依赖。`npm run dev`、`npm run build` 和 `npm test` 都会先调用 Cargo 生成加密的 WASM 包，不需要额外安装 `wasm-pack` 或 `wasm-bindgen-cli`。
+
+如果终端提示找不到 `cargo`，请重新打开终端；仍不可用时，将 Rustup 安装目录下的 Cargo 可执行文件目录加入 `PATH`（Windows 默认是 `%USERPROFILE%\.cargo\bin`，Linux 和 macOS 默认是 `$HOME/.cargo/bin`）。
+
 克隆项目并在仓库根目录执行：
 
 ```bash
@@ -44,7 +57,7 @@ npm ci
 npm run dev
 ```
 
-打开 [http://127.0.0.1:5173](http://127.0.0.1:5173)。开发命令会自动生成浏览器端地图解析器。
+打开 [http://127.0.0.1:5173](http://127.0.0.1:5173)。开发命令会自动构建并生成加密的 WASM 地图核心。
 
 ## 准备完整资产库
 
