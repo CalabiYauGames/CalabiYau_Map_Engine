@@ -4,6 +4,7 @@ import { PLACEHOLDER_ASSET_KEY, type AssetPart } from "../../api/loadAssetMap";
 import type { DecodedChunk } from "../../workers/sceneDecoder.types";
 import {
   createActorMaterial,
+  applyPreviewOpacity,
   isBlended,
   isShapeless,
   needsSceneDepth,
@@ -21,6 +22,37 @@ const scaleVector = new Vector3();
 /** Scratch for `worldBoundsOf`, which the editor calls once per selected actor. */
 const boundsMatrix = new Matrix4();
 const boundsBox = new Box3();
+/** Small enough to read as flat, non-zero so Three's batch normal matrix is finite. */
+const MIN_RENDER_SCALE = 1e-6;
+
+/**
+ * Keep a transform drawable without handing the GPU a singular normal matrix.
+ *
+ * Three's batching shader divides each normal by the squared length of the
+ * corresponding matrix column. An editor scale of zero consequently produces
+ * `0 / 0`, and one NaN fragment is enough to contaminate every bloom level.
+ * Preserve the column's direction and translation, changing only an exactly
+ * degenerate axis into a sub-pixel thickness.
+ */
+export function stabilizeActorMatrix(source: Matrix4, target: Matrix4 = source): Matrix4 {
+  if (target !== source) target.copy(source);
+  const elements = target.elements;
+  for (let column = 0; column < 3; column += 1) {
+    const offset = column * 4;
+    const x = elements[offset];
+    const y = elements[offset + 1];
+    const z = elements[offset + 2];
+    const length = Math.hypot(x, y, z);
+    if (length >= MIN_RENDER_SCALE) continue;
+    // A zero column has lost its direction. The corresponding basis axis is
+    // the stable fallback; for a merely tiny column retain the authored one.
+    const factor = length > 0 ? MIN_RENDER_SCALE / length : MIN_RENDER_SCALE;
+    elements[offset] = length > 0 ? x * factor : column === 0 ? factor : 0;
+    elements[offset + 1] = length > 0 ? y * factor : column === 1 ? factor : 0;
+    elements[offset + 2] = length > 0 ? z * factor : column === 2 ? factor : 0;
+  }
+  return target;
+}
 
 /** The cage drawn around a marker; the shell is the shared placeholder box. */
 export const MARKER_CAGE_ASSET_KEY = "marker-cage";
@@ -439,6 +471,7 @@ export class ActorBatch {
           // the whole of it.
           const factor = partScale ? partScale(chunk.itemIds[index], chunk.recordIndexes[index], part.component) : 1;
           const placed = factor === 1 ? matrix : scaled.copy(matrix).scale(scaleVector.setScalar(factor));
+          stabilizeActorMatrix(placed);
           layer.mesh.setMatrixAt(instanceId, placed);
           layer.mesh.setColorAt(instanceId, color);
           layer.recordIndexes[instanceId] = chunk.recordIndexes[index];
@@ -696,13 +729,10 @@ export class ActorBatch {
    */
   makePreview(opacity: number): void {
     for (const layer of this.layers) {
-      layer.material.transparent = true;
-      layer.material.opacity = layer.material.opacity * opacity;
-      layer.material.depthWrite = false;
+      applyPreviewOpacity(layer.material, opacity);
       layer.mesh.renderOrder = SHAPELESS_DRAW_ORDER + 1;
       layer.mesh.layers.disable(DEPTH_PREPASS_LAYER);
       layer.mesh.layers.disable(SHADOW_CASTER_LAYER);
-      layer.material.needsUpdate = true;
     }
   }
 

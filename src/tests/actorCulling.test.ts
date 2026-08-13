@@ -1,7 +1,7 @@
-import { BoxGeometry, PerspectiveCamera, Scene, Vector3 } from "three";
+import { BoxGeometry, Euler, Matrix4, PerspectiveCamera, Quaternion, Scene, Vector3 } from "three";
 import { describe, expect, it } from "vitest";
 import type { AssetPart } from "../api/loadAssetMap";
-import { ActorBatch } from "../scene/actors/ActorBatch";
+import { ActorBatch, stabilizeActorMatrix } from "../scene/actors/ActorBatch";
 import type { DecodedChunk } from "../workers/sceneDecoder.types";
 
 const ASSET_KEY = "block";
@@ -81,6 +81,42 @@ function look(camera: PerspectiveCamera, at: Vector3): PerspectiveCamera {
 }
 
 describe("actor chunk culling", () => {
+  it("keeps zero-scale instance columns finite before they reach the GPU", () => {
+    const transform = new Matrix4().compose(
+      new Vector3(7, -3, 11),
+      new Quaternion().setFromEuler(new Euler(0.37, -0.82, 0.19)),
+      new Vector3(0, 2, 3),
+    );
+    const stable = stabilizeActorMatrix(transform.clone());
+    const elements = stable.elements;
+    const lengths = [0, 1, 2].map((column) => Math.hypot(
+      elements[column * 4],
+      elements[column * 4 + 1],
+      elements[column * 4 + 2],
+    ));
+    expect(lengths[0]).toBeCloseTo(1e-6, 12);
+    expect(lengths[1]).toBeCloseTo(2, 12);
+    expect(lengths[2]).toBeCloseTo(3, 12);
+    expect(elements.slice(12, 15)).toEqual([7, -3, 11]);
+    expect(elements.every(Number.isFinite)).toBe(true);
+  });
+
+  it("uploads stabilized matrices while retaining the actor's flat appearance", () => {
+    const batch = new ActorBatch(new Scene());
+    const decoded = chunk("0:0:0", [[0, 0, 0]], 0);
+    decoded.matrices.set(new Matrix4().makeScale(1, 0, 1).elements);
+    batch.build(
+      [decoded],
+      new Map([[1, [part()]]]),
+      new Map([[ASSET_KEY, new BoxGeometry(1, 1, 1)]]),
+    );
+    const uploaded = batch.meshes[0].getMatrixAt(0, new Matrix4());
+    const elements = uploaded.elements;
+    expect(Math.hypot(elements[4], elements[5], elements[6])).toBeCloseTo(1e-6, 12);
+    expect(elements.every(Number.isFinite)).toBe(true);
+    expect(batch.worldBounds()?.getSize(new Vector3()).y).toBeCloseTo(1e-6, 12);
+  });
+
   it("draws the chunk in front of the camera and drops the one behind", () => {
     const { batch, camera } = twoChunkBatch();
     const [mesh] = batch.meshes;

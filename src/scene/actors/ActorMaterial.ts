@@ -83,6 +83,46 @@ export { isBlended };
  */
 const uvTime = { value: 0 };
 
+/**
+ * Placement-preview opacity, applied after the surface has resolved its shape.
+ *
+ * Mutating `material.opacity` is not equivalent for an opaque textured actor:
+ * three multiplies a colour map's alpha into `diffuseColor.a`, and many opaque
+ * maps carry an unused alpha channel (the pumpkin's is entirely zero). Turning
+ * that material transparent therefore makes the preview depend on data the
+ * original surface ignores; several props disappear completely or leave only
+ * one prefab part behind. A formerly opaque surface replaces that unused alpha
+ * with the preview opacity. Masked and blended surfaces keep their authored
+ * alpha, with the preview fade applied only after the mask cutoff has run.
+ */
+const PREVIEW_OPACITY_ANCHOR = "#include <alphatest_fragment>";
+const PREVIEW_OPACITY_UNIFORM = "uniform float previewOpacity;";
+
+/** Add a late alpha multiplier to a material built for a placement preview. */
+export function applyPreviewOpacity(
+  material: ActorMaterial,
+  opacity: number,
+): void {
+  const multiplier = Number.isFinite(opacity) ? Math.min(1, Math.max(0, opacity)) : 1;
+  const preservesSurfaceAlpha = material.transparent || material.alphaTest > 0;
+  const previousCompile = material.onBeforeCompile;
+  const previousKey = material.customProgramCacheKey.bind(material);
+  material.onBeforeCompile = (shader, renderer) => {
+    previousCompile.call(material, shader, renderer);
+    shader.uniforms.previewOpacity = { value: multiplier };
+    shader.fragmentShader = shader.fragmentShader
+      .replace("void main() {", `${PREVIEW_OPACITY_UNIFORM}\nvoid main() {`)
+      .replace(
+        PREVIEW_OPACITY_ANCHOR,
+        `${PREVIEW_OPACITY_ANCHOR}\ndiffuseColor.a ${preservesSurfaceAlpha ? "*=" : "="} previewOpacity;`,
+      );
+  };
+  material.customProgramCacheKey = () => `${previousKey()}:preview`;
+  material.transparent = true;
+  material.depthWrite = false;
+  material.needsUpdate = true;
+}
+
 export function advanceActorTime(seconds: number): void {
   // Wrapped well beyond any tiling period so a long session cannot walk the
   // float into the range where a UV offset visibly quantises.

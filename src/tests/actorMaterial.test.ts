@@ -5,6 +5,7 @@ import {
   actorTime,
   advanceActorTime,
   applyCellTiling,
+  applyPreviewOpacity,
   CELL_TILING_ANCHOR,
   clearSceneDepth,
   createActorMaterial,
@@ -75,6 +76,75 @@ function animation(loops: number): SurfaceAnimation {
     drag: 0,
   };
 }
+
+describe("placement preview opacity", () => {
+  it("ignores the unused alpha channel of an originally opaque colour map", () => {
+    const material = createActorMaterial(
+      surface({ mode: "opaque", diffuse: "/Game/T.T" }),
+      { map: new Texture() },
+    );
+    applyPreviewOpacity(material, 0.55);
+    const shader = {
+      ...stockShader("standard"),
+      uniforms: {} as Record<string, { value: unknown }>,
+    };
+    material.onBeforeCompile(shader as never, null as never);
+
+    const map = shader.fragmentShader.indexOf("#include <map_fragment>");
+    const preview = shader.fragmentShader.indexOf("diffuseColor.a = previewOpacity;");
+    expect(map).toBeGreaterThan(-1);
+    expect(preview).toBeGreaterThan(map);
+    expect(shader.uniforms.previewOpacity.value).toBe(0.55);
+    // The surface's original opacity remains one as well: both routes that used
+    // to make a pumpkin or sign inherit its unused texture alpha are closed.
+    expect(material.opacity).toBe(1);
+    expect(material.transparent).toBe(true);
+    expect(material.depthWrite).toBe(false);
+  });
+
+  it("cuts a masked surface to shape before fading the surviving fragments", () => {
+    const material = createActorMaterial(
+      surface({ mode: "masked", alphaTest: 0.3333, diffuse: "/Game/T.T" }),
+      { map: new Texture() },
+    );
+    applyPreviewOpacity(material, 0.55);
+    const shader = {
+      ...stockShader("standard"),
+      uniforms: {} as Record<string, { value: unknown }>,
+    };
+    material.onBeforeCompile(shader as never, null as never);
+
+    const map = shader.fragmentShader.indexOf("#include <map_fragment>");
+    const preview = shader.fragmentShader.indexOf("diffuseColor.a *= previewOpacity;");
+    const cutoff = shader.fragmentShader.indexOf("#include <alphatest_fragment>");
+    expect(map).toBeGreaterThan(-1);
+    expect(preview).toBeGreaterThan(map);
+    expect(preview).toBeGreaterThan(cutoff);
+    expect(shader.uniforms.previewOpacity.value).toBe(0.55);
+    expect(material.opacity).toBe(1);
+  });
+
+  it("composes with a blended surface without changing its additive mode", () => {
+    const material = createActorMaterial(
+      surface({ mode: "additive", unlit: true, opacity: 0.7, mask: "/Game/M.M" }),
+      { mask: new Texture() },
+    );
+    const originalKey = material.customProgramCacheKey();
+    applyPreviewOpacity(material, 0.4);
+    const shader = {
+      ...stockShader("basic"),
+      uniforms: {} as Record<string, { value: unknown }>,
+    };
+    material.onBeforeCompile(shader as never, null as never);
+
+    expect(shader.fragmentShader).toContain("texture2D( maskMap, actorMaskUv ).r");
+    expect(shader.fragmentShader).toContain("diffuseColor.a *= previewOpacity;");
+    expect(shader.uniforms.previewOpacity.value).toBe(0.4);
+    expect(material.opacity).toBe(0.7);
+    expect(material.blending).toBe(AdditiveBlending);
+    expect(material.customProgramCacheKey()).toBe(`${originalKey}:preview`);
+  });
+});
 
 describe("emitter loops", () => {
   it("replays an emitter Cascade respawns forever", () => {
