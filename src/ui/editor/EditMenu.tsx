@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ClipboardCopy, ClipboardPaste, ClipboardX, RotateCw, Scissors, X } from "lucide-react";
+import { ClipboardCopy, ClipboardPaste, ClipboardX, RotateCcw, RotateCw, Scissors, X } from "lucide-react";
 import type { MapGrid } from "../../data/mapGrid";
+import { DEFAULT_DYE_COLOR, isDefaultDyeColor } from "../../editor/actors";
 import type { CellBox } from "../../editor/cells";
 import { boxSize } from "../../editor/cells";
 import type { FillMode } from "../../editor/model";
@@ -207,6 +208,14 @@ export function EditMenu(props: EditMenuProps) {
               aria-label="颜色十六进制"
               onChange={(event) => props.onColor(bytesOf(event.target.value))}
             />
+            <button
+              type="button"
+              className="icon-button"
+              disabled={isDefaultDyeColor(props.color)}
+              title="恢复默认方块颜色"
+              aria-label="恢复放置物品的默认颜色"
+              onClick={() => props.onColor([...DEFAULT_DYE_COLOR])}
+            ><RotateCcw size={14} /></button>
             <PaintPreview itemId={props.itemId} color={props.color} />
           </div>
         </div>

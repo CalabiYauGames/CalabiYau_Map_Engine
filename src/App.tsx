@@ -1639,6 +1639,12 @@ export function App() {
    */
   const handleEditDrag = useCallback((drag: EditDrag | null) => {
     const editor = useEditorStore.getState();
+    // A region and selected actors are two gestures for the same selection.
+    // Clear the old actor outline as soon as a middle drag begins, rather than
+    // leaving both visible until the new box is committed on release.
+    if (drag?.kind === "region" && drag.moved && editor.model?.selectionSize) {
+      editor.mutate((model) => model.clearSelection());
+    }
     if (drag?.kind === "stroke" && !strokeGroupRef.current) {
       strokeGroupRef.current = true;
       const label = editor.tool === "erase" ? "删除" : editor.tool === "paint" ? "涂装" : "放置";
@@ -1731,6 +1737,7 @@ export function App() {
     }
     if (hit.id === null) {
       if (editor.tool === "select" && !modifiers.repeat && !modifiers.shift && !modifiers.ctrl) {
+        editor.setRegionBox(null);
         editor.mutate((current) => current.clearSelection());
       }
       return;
@@ -2439,6 +2446,7 @@ export function App() {
           onDuplicate={() => runEdit((model) => model.duplicate(model.selection, [0, 0, 1]))}
           onCopy={() => copySelection()}
           onDelete={() => runEdit((model) => model.erase(model.selection))}
+          onClearSelection={() => runEdit((model) => model.clearSelection())}
           onFocus={(id) => controllerRef.current?.focusOnActor(id)}
         /> : undefined}
         onCollapse={() => setInspectorOpen(false)}

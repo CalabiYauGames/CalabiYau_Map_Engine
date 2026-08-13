@@ -28,10 +28,11 @@ input, textarea, .mono, .inspector dd, .settings-facts dd { user-select: text; }
 .toolbar-spacer { flex: 1; min-width: 0; }
 .tool-button, .icon-button { appearance: none; display: inline-flex; align-items: center; justify-content: center; gap: 6px; flex: 0 0 auto; min-height: 30px; border: 1px solid transparent; border-radius: 4px; background: transparent; color: #bac6ca; cursor: pointer; }
 .tool-button { padding: 0 7px; font-size: 13px; }
-.tool-button:hover:not(:disabled), .icon-button:hover { background: #273138; color: #f7fbfc; }
+.tool-button:hover:not(:disabled), .icon-button:hover:not(:disabled) { background: #273138; color: #f7fbfc; }
 .tool-button:focus-visible, .icon-button:focus-visible, .table-command:focus-visible, .primary-command:focus-visible, .secondary-command:focus-visible, .source-entry-button:focus-visible, .source-breadcrumbs button:focus-visible { outline: 2px solid #6fcfc2; outline-offset: 2px; }
 .tool-button.is-active { border-color: #3c837e; background: #1d3939; color: #a7ece2; }
 .tool-button:disabled { cursor: not-allowed; opacity: 0.38; }
+.icon-button:disabled { cursor: not-allowed; opacity: 0.38; }
 .workspace { position: relative; display: grid; grid-template-columns: 42px auto minmax(0, 1fr); min-height: 0; }
 .workspace.has-inspector { grid-template-columns: 42px auto minmax(0, 1fr) 276px; }
 .activity-bar { display: flex; grid-column: 1; flex-direction: column; align-items: center; padding: 5px 0; border-right: 1px solid #303941; background: #13191d; }

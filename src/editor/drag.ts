@@ -78,6 +78,8 @@ export interface StrokeDrag {
 export interface RegionDrag {
   kind: "region";
   box: CellBox | null;
+  /** False until the pointer has actually changed the covered cells. */
+  moved: boolean;
   /**
    * True once the drag has taken its layer from a surface it crossed.
    *

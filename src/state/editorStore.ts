@@ -4,6 +4,7 @@ import type { MapGrid } from "../data/mapGrid";
 import type { ActorCustomParams, MapLinks } from "../api/contracts";
 import { DEFAULT_PAINT_ITEM_ID } from "../tools/imageMap/paintBlocks";
 import type { Cell, CellBox } from "../editor/cells";
+import { DEFAULT_DYE_COLOR } from "../editor/actors";
 import type { EditDrag } from "../editor/drag";
 import type { RegionFace } from "../editor/region";
 import { DEFAULT_SNAP, type GizmoSnap, type TransformMode } from "../editor/gizmo";
@@ -206,7 +207,7 @@ export const useEditorStore = create<EditorState>()(
       enabled: false,
       tool: "select",
       itemId: DEFAULT_PAINT_ITEM_ID,
-      color: [255, 255, 255],
+      color: [...DEFAULT_DYE_COLOR],
       rotationIndex: 0,
       buildHeight: 0,
       region: false,
@@ -234,13 +235,37 @@ export const useEditorStore = create<EditorState>()(
         const model = get().model;
         if (!model) return;
         run(model);
+        const state = get();
+        const selected = model.selectionSize > 0;
         // The model's own counter, not an increment of ours: an operation that
-        // changed nothing leaves it alone, and no view re-renders.
-        if (model.revision !== get().revision) set({ revision: model.revision });
+        // changed nothing leaves it alone. Actor selection and a region box are
+        // two shapes of the same selection, so publishing one removes the other.
+        if (model.revision !== state.revision || (selected && state.regionBox)) {
+          set({
+            revision: model.revision,
+            ...(selected && state.regionBox ? { regionBox: null, regionFace: null } : {}),
+          });
+        }
       },
-      setEnabled: (enabled) => set(enabled
-        ? { enabled }
-        : { enabled, hover: null, drag: null, regionBox: null, regionFace: null, pendingPair: null, connecting: null }),
+      setEnabled: (enabled) => {
+        const model = get().model;
+        // A selection belongs to edit mode. Clearing it here makes every mode
+        // switch (toolbar, panel, or Ctrl+E) synchronous and leaves no edit
+        // outline waiting to reappear after the mode has been left.
+        if (!enabled && model?.selectionSize) model.clearSelection();
+        set((state) => enabled
+          ? { enabled }
+          : {
+            enabled,
+            revision: model?.revision ?? state.revision,
+            hover: null,
+            drag: null,
+            regionBox: null,
+            regionFace: null,
+            pendingPair: null,
+            connecting: null,
+          });
+      },
       setTool: (tool) => set({ tool, pendingPair: null, connecting: null }),
       setItemId: (itemId) => set((state) => ({ itemId, recentItemIds: withRecent(state.recentItemIds, itemId) })),
       setColor: (color) => set({ color }),
@@ -268,10 +293,15 @@ export const useEditorStore = create<EditorState>()(
        */
       setPendingPair: (pendingPair) => set({ pendingPair }),
       setConnecting: (connecting) => set({ connecting }),
-      setRegionBox: (regionBox, face) => set((state) => ({
-        regionBox,
-        regionFace: regionBox === null ? null : face === undefined ? state.regionFace : face,
-      })),
+      setRegionBox: (regionBox, face) => {
+        const model = get().model;
+        if (regionBox && model?.selectionSize) model.clearSelection();
+        set((state) => ({
+          revision: model?.revision ?? state.revision,
+          regionBox,
+          regionFace: regionBox === null ? null : face === undefined ? state.regionFace : face,
+        }));
+      },
     }),
     {
       name: "map-engine.editor.v1",

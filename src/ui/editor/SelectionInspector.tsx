@@ -1,9 +1,11 @@
-import { ClipboardCopy, Copy, Crosshair, Link2, Link2Off, RotateCcw, RotateCw, Trash2 } from "lucide-react";
+import { ClipboardCopy, Copy, Crosshair, Link2, Link2Off, RotateCcw, RotateCw, Trash2, X } from "lucide-react";
 import type { ItemAttribute, ItemCatalogEntry } from "../../api/contracts";
 import {
   actorLocation,
   actorRotation,
   actorScale,
+  DEFAULT_DYE_COLOR,
+  isDefaultDyeColor,
   offsetTransform,
   withRotation,
   withScale,
@@ -29,6 +31,8 @@ interface SelectionInspectorProps {
   onDuplicate(): void;
   onCopy(): void;
   onDelete(): void;
+  /** Drop the editable actor selection without changing the map. */
+  onClearSelection(): void;
   onFocus(id: number): void;
   /** What this actor is attached to, in the model's own ids. */
   linkFor(id: number): EditorLink | null;
@@ -59,10 +63,17 @@ const ROTATION_LABELS = ["俯仰", "偏航", "翻滚"] as const;
 export function SelectionInspector(props: SelectionInspectorProps) {
   const { actors } = props;
   if (actors.length === 0) {
-    return <div className="inspector-empty">在视图中点击方块以选中；按住 Shift 可加选，拖拽可框选一片。</div>;
+    return <div className="inspector-empty">选择：左键单击方块，中键拖动选择区域；按住 Shift 可加选。</div>;
   }
 
   const bulk = <div className="editor-selection-actions">
+    <button
+      type="button"
+      className="secondary-command"
+      title="取消选择（Esc）"
+      aria-label="取消编辑选择"
+      onClick={props.onClearSelection}
+    ><X size={14} /></button>
     <button type="button" className="secondary-command" title="向左旋转 90°" onClick={() => props.onRotate(-1)}><RotateCcw size={14} /></button>
     <button type="button" className="secondary-command" title="向右旋转 90°（R）" onClick={() => props.onRotate(1)}><RotateCw size={14} /></button>
     <button type="button" className="secondary-command" title="向上复制一格（Ctrl+D）" onClick={props.onDuplicate}><Copy size={14} /></button>
@@ -88,6 +99,14 @@ export function SelectionInspector(props: SelectionInspectorProps) {
             value={hexOf(painted)}
             onChange={(event) => props.onPaint(bytesOf(event.target.value))}
           />
+          <button
+            type="button"
+            className="icon-button"
+            disabled={actors.every((actor) => isDefaultDyeColor(actor.color))}
+            title="恢复默认方块颜色"
+            aria-label="恢复选中方块的默认颜色"
+            onClick={() => props.onPaint([...DEFAULT_DYE_COLOR])}
+          ><RotateCcw size={14} /></button>
           {/* One block's own colour is what the dye lands on, so a preview is
               only honest when the whole selection is that block. */}
           {items.size === 1 ? <PaintPreview itemId={[...items][0]} color={painted} /> : null}
@@ -205,6 +224,14 @@ export function SelectionInspector(props: SelectionInspectorProps) {
               value={hexOf(actor.color ?? [255, 255, 255])}
               onChange={(event) => props.onPaint(bytesOf(event.target.value))}
             />
+            <button
+              type="button"
+              className="icon-button"
+              disabled={isDefaultDyeColor(actor.color)}
+              title="恢复默认方块颜色"
+              aria-label="恢复该方块的默认颜色"
+              onClick={() => props.onPaint([...DEFAULT_DYE_COLOR])}
+            ><RotateCcw size={14} /></button>
             <span className="setting-value">{actor.color ? hexOf(actor.color) : "无颜色数据"}</span>
             {actor.color ? <PaintPreview itemId={actor.itemId} color={actor.color} /> : null}
           </>}
@@ -212,6 +239,13 @@ export function SelectionInspector(props: SelectionInspectorProps) {
     </div>
 
     <div className="editor-selection-actions">
+      <button
+        type="button"
+        className="secondary-command"
+        title="取消选择（Esc）"
+        aria-label="取消编辑选择"
+        onClick={props.onClearSelection}
+      ><X size={14} /></button>
       <button type="button" className="secondary-command" title="聚焦（F）" onClick={() => props.onFocus(actor.id)}><Crosshair size={14} /></button>
       <button type="button" className="secondary-command" title="向左旋转 90°" onClick={() => props.onRotate(-1)}><RotateCcw size={14} /></button>
       <button type="button" className="secondary-command" title="向右旋转 90°（R）" onClick={() => props.onRotate(1)}><RotateCw size={14} /></button>

@@ -46,6 +46,18 @@ export type EditorTransform =
   | { mode: 1; cell: Cell; rotationIndex: number }
   | { mode: 2; location: Vector3; scale: Vector3; rotation: Vector3 };
 
+/** White is the neutral dye multiplier: it reveals the item's own material. */
+export const DEFAULT_DYE_COLOR = [255, 255, 255] as const;
+
+/** Null is also neutral: it means this actor has no player-authored dye. */
+export function isDefaultDyeColor(color: readonly number[] | null): boolean {
+  return color === null || (
+    color[0] === DEFAULT_DYE_COLOR[0]
+    && color[1] === DEFAULT_DYE_COLOR[1]
+    && color[2] === DEFAULT_DYE_COLOR[2]
+  );
+}
+
 export interface EditorActor {
   /** Source record index when >= 0; a session-local counter when negative. */
   id: number;
@@ -53,7 +65,7 @@ export interface EditorActor {
   actorId: number;
   transform: EditorTransform;
   /**
-   * Paint colour bytes, or null for an actor nobody has dyed.
+   * Linear dye quantised to bytes, or null for an actor nobody has dyed.
    *
    * Null is the state of every item the build menu will not dye, and of a
    * record whose parameters do not read as a colour. It means "leave the dye

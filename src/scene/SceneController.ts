@@ -645,7 +645,7 @@ export class SceneController {
     const box = this.regionOf(gesture.drag);
     if (!box) return;
     this.adoptRegion(box, gesture.drag.axis);
-    this.callbacks.onEditCommit?.({ kind: "region", box }, gesture.modifiers);
+    this.callbacks.onEditCommit?.({ kind: "region", box, moved: true }, gesture.modifiers);
   };
   private readonly onPointerCancel = (event: PointerEvent) => {
     if (this.pointerId !== null && event.pointerId !== this.pointerId) return;
@@ -1082,7 +1082,13 @@ export class SceneController {
     this.gizmos.setVolume(value ? grid : null);
     this.gizmos.setBuildPlane(value ? grid : null, this.buildHeight);
     this.setCursor(value ? "cell" : "");
-    if (value) return;
+    if (value) {
+      // The read-only picker and editor use different selection renderers.
+      // Entering edit mode must retire the former before the latter can draw,
+      // otherwise one actor can keep both outlines and both inspector states.
+      if (this.selectedIndex !== null || this.selection.visible) this.clearSelection();
+      return;
+    }
     this.releasePointer();
     this.gesture = null;
     this.pendingPointer = null;
@@ -1858,6 +1864,7 @@ export class SceneController {
     this.callbacks.onEditDrag?.({
       kind: "region",
       box: this.regionOf(gesture.drag),
+      moved: gesture.moved,
       replanted: gesture.replanted,
     });
   }
