@@ -33,6 +33,7 @@ import { useEditorStore, EDIT_TOOLS, TRANSFORM_MODES, type EditTool } from "./st
 import { useMapSettingsStore } from "./state/mapSettingsStore";
 import { usePaintBlockStore, partialDyeMasks } from "./state/paintBlockStore";
 import { useSettingsStore } from "./state/settingsStore";
+import { useViewPreferencesStore } from "./state/viewPreferencesStore";
 import { useViewerStore } from "./state/viewerStore";
 import { useWorkspaceStore } from "./state/workspaceStore";
 import { blockBaseColors } from "./tools/imageMap/blockBase";
@@ -327,7 +328,7 @@ export function App() {
   const metrics = useViewerStore((state) => state.metrics);
   const librariesMissing = useViewerStore((state) => state.librariesMissing);
   const navmeshVisible = useViewerStore((state) => state.navmeshVisible);
-  const gridVisible = useViewerStore((state) => state.gridVisible);
+  const gridVisible = useViewPreferencesStore((state) => state.gridVisible);
   const actorsVisible = useViewerStore((state) => state.actorsVisible);
   const inspectorOpen = useViewerStore((state) => state.inspectorOpen);
   const error = useViewerStore((state) => state.error);
@@ -342,7 +343,7 @@ export function App() {
   const setMetrics = useViewerStore((state) => state.setMetrics);
   const setLibrariesMissing = useViewerStore((state) => state.setLibrariesMissing);
   const setNavmeshVisible = useViewerStore((state) => state.setNavmeshVisible);
-  const setGridVisible = useViewerStore((state) => state.setGridVisible);
+  const setGridVisible = useViewPreferencesStore((state) => state.setGridVisible);
   const setActorsVisible = useViewerStore((state) => state.setActorsVisible);
   const setInspectorOpen = useViewerStore((state) => state.setInspectorOpen);
   const setError = useViewerStore((state) => state.setError);
@@ -969,7 +970,7 @@ export function App() {
         options.keepCamera === true || restored !== null,
       );
       if (restored) controller.restoreCamera(restored);
-      controller.setGridVisible(useViewerStore.getState().gridVisible);
+      controller.setGridVisible(useViewPreferencesStore.getState().gridVisible);
       controller.setNavmeshVisible(useViewerStore.getState().navmeshVisible);
       controller.setActorsVisible(useViewerStore.getState().actorsVisible);
       sourceBytesRef.current = compiled.sourceBytes;

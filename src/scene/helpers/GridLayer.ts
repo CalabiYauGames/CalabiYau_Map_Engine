@@ -18,7 +18,7 @@ const MINOR_COLOR = 0x26313b;
  */
 export class GridLayer {
   private grid: GridHelper;
-  private visible = true;
+  private visible = false;
   private footprint = 0;
 
   constructor(private readonly scene: Scene) {

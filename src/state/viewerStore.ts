@@ -21,7 +21,6 @@ interface ViewerState {
   /** Baked libraries that failed to load at boot; `null` until boot checks. */
   librariesMissing: string[] | null;
   navmeshVisible: boolean;
-  gridVisible: boolean;
   actorsVisible: boolean;
   inspectorOpen: boolean;
   error: string | null;
@@ -36,7 +35,6 @@ interface ViewerState {
   setMetrics(metrics: ViewerMetrics): void;
   setLibrariesMissing(names: string[]): void;
   setNavmeshVisible(value: boolean): void;
-  setGridVisible(value: boolean): void;
   setActorsVisible(value: boolean): void;
   setInspectorOpen(value: boolean): void;
   setError(message: string | null): void;
@@ -59,7 +57,6 @@ export const useViewerStore = create<ViewerState>((set) => ({
   metrics: emptyMetrics,
   librariesMissing: null,
   navmeshVisible: false,
-  gridVisible: true,
   actorsVisible: true,
   inspectorOpen: true,
   error: null,
@@ -79,7 +76,6 @@ export const useViewerStore = create<ViewerState>((set) => ({
   setMetrics: (metrics) => set({ metrics }),
   setLibrariesMissing: (librariesMissing) => set({ librariesMissing }),
   setNavmeshVisible: (navmeshVisible) => set({ navmeshVisible }),
-  setGridVisible: (gridVisible) => set({ gridVisible }),
   setActorsVisible: (actorsVisible) => set({ actorsVisible }),
   setInspectorOpen: (inspectorOpen) => set({ inspectorOpen }),
   setError: (error) => set({ error }),

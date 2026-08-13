@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import { SceneController, type SceneControllerCallbacks } from "../scene/SceneController";
 import { useSettingsStore } from "../state/settingsStore";
+import { useViewPreferencesStore } from "../state/viewPreferencesStore";
 
 interface SceneViewportProps {
   controllerRef: React.MutableRefObject<SceneController | null>;
@@ -15,6 +16,7 @@ export function SceneViewport({ controllerRef, callbacks }: SceneViewportProps) 
     // never rebuild it, since a new controller means a new WebGL context and a
     // dropped scene. `App` owns that re-sync.
     const controller = new SceneController(viewportRef.current, callbacks, useSettingsStore.getState().settings);
+    controller.setGridVisible(useViewPreferencesStore.getState().gridVisible);
     controllerRef.current = controller;
     return () => {
       if (controllerRef.current === controller) controllerRef.current = null;

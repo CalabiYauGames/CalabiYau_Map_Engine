@@ -93,7 +93,7 @@ export class EditGizmos {
   private planeCells = 0;
   private planeHeight = Number.NaN;
   /** The viewer's grid switch owns both the ground and working-layer grids. */
-  private gridVisible = true;
+  private gridVisible = false;
   private readonly scratch = new Box3();
   private readonly scratchPivot = new Vector3();
 

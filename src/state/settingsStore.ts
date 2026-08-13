@@ -4,10 +4,10 @@ import { persist } from "zustand/middleware";
 /**
  * Durable viewer preferences.
  *
- * The toolbar keeps the per-session layer toggles (grid, navmesh, actors) in
- * `viewerStore`; everything here is a preference that should outlive a reload,
- * so the settings page is its only writer and the scene controller its only
- * reader.
+ * The toolbar keeps transient NavMesh and Actor layer toggles in `viewerStore`;
+ * the durable grid switch lives in `viewPreferencesStore`. Everything here is
+ * changed through the settings page and applied to the scene controller as one
+ * settings object.
  */
 export interface ViewerSettings {
   /** Base WASD speed in world units per second. The wheel overrides it live. */
