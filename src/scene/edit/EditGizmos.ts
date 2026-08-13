@@ -11,11 +11,15 @@
 import {
   BufferGeometry,
   Box3,
+  Color,
   Float32BufferAttribute,
   GridHelper,
   Group,
   LineBasicMaterial,
+  LineDashedMaterial,
   LineSegments,
+  Points,
+  PointsMaterial,
   type Quaternion,
   Scene,
   Vector3,
@@ -47,12 +51,20 @@ const VOLUME_COLOR = 0x3c7f8a;
  *
  * A 传送门's two halves can be at opposite ends of the map and look identical
  * to every other prefab, so which exit belongs to which entrance is invisible
- * without this. Pairs and groups are told apart by colour rather than by style:
- * a dashed line needs its own material and a `computeLineDistances` pass, for a
- * distinction the panel already spells out in words.
+ * without this. A stable colour follows each pair, while dashes and unequal
+ * endpoint markers distinguish it from a group and show main-to-partner
+ * direction even where several links cross.
  */
-const PAIR_LINK_COLOR = 0xc792ea;
 const GROUP_LINK_COLOR = 0x7fd1ff;
+/** Okabe-Ito colours: discrete and distinguishable under common colour-vision deficiencies. */
+const PAIR_LINK_COLORS = [0x0072b2, 0xe69f00, 0x009e73, 0xcc79a7, 0xd55e00, 0xf0e442] as const;
+/** A second, non-colour identity channel for following crossings. */
+const PAIR_LINK_PATTERNS = [
+  { dash: 0.26, gap: 0.14 },
+  { dash: 0.52, gap: 0.22 },
+  { dash: 0.82, gap: 0.28 },
+] as const;
+const PAIR_COLORS = PAIR_LINK_COLORS.map((color) => new Color(color));
 /** A hair outside the geometry, so an outline is not z-fighting its own faces. */
 const OUTLINE_INFLATE = 0.012;
 
@@ -66,6 +78,13 @@ const OUTLINE_INFLATE = 0.012;
  */
 const OUTLINE_LIMIT = 400;
 
+/** One resolved pair. `key` is the main actor's stable actor ID, not a draw index. */
+export interface PairLinkSegment {
+  key: number;
+  main: readonly [number, number, number];
+  child: readonly [number, number, number];
+}
+
 function outline(color: number, opacity = 1): LineSegments {
   const line = new LineSegments(
     new BufferGeometry(),
@@ -77,13 +96,63 @@ function outline(color: number, opacity = 1): LineSegments {
   return line;
 }
 
+function pairLine(index: number): LineSegments {
+  const pattern = PAIR_LINK_PATTERNS[index];
+  const line = new LineSegments(
+    new BufferGeometry(),
+    new LineDashedMaterial({
+      vertexColors: true,
+      dashSize: pattern.dash,
+      gapSize: pattern.gap,
+      depthTest: false,
+      depthWrite: false,
+      transparent: true,
+      opacity: 0.96,
+    }),
+  );
+  line.name = `edit-link-pairs-${index}`;
+  line.renderOrder = 1001;
+  line.visible = false;
+  line.frustumCulled = false;
+  return line;
+}
+
+function pairEndpoints(name: string, size: number): Points {
+  const points = new Points(
+    new BufferGeometry(),
+    new PointsMaterial({
+      vertexColors: true,
+      size,
+      sizeAttenuation: false,
+      depthTest: false,
+      depthWrite: false,
+      transparent: true,
+      opacity: 0.96,
+    }),
+  );
+  points.name = name;
+  points.renderOrder = 1002;
+  points.visible = false;
+  points.frustumCulled = false;
+  return points;
+}
+
+function pairStyle(key: number): number {
+  // A pair consumes two sequential actor IDs, so its main normally advances by
+  // two. Halving first makes neighbouring pairs walk every style before repeat.
+  // The result still stays put when another pair is hidden or removed.
+  return Math.floor(Math.abs(key | 0) / 2) % (PAIR_LINK_COLORS.length * PAIR_LINK_PATTERNS.length);
+}
+
 export class EditGizmos {
   private readonly root = new Group();
   private readonly hover = outline(HOVER_COLORS.add);
   private readonly region = outline(HOVER_COLORS.add);
   private readonly selection = outline(SELECTION_COLOR);
   private readonly volume = outline(VOLUME_COLOR, 0.45);
-  private readonly pairLinks = outline(PAIR_LINK_COLOR, 0.9);
+  private readonly pairLinks = PAIR_LINK_PATTERNS.map((_, index) => pairLine(index));
+  private readonly pairMains = pairEndpoints("edit-link-pair-mains", 10);
+  private readonly pairChildren = pairEndpoints("edit-link-pair-children", 6);
   private readonly groupLinks = outline(GROUP_LINK_COLOR, 0.9);
   /** The standing region box, which outlives the drag that drew it. */
   private readonly regionBox: RegionGizmo;
@@ -99,7 +168,17 @@ export class EditGizmos {
 
   constructor(scene: Scene) {
     this.root.visible = false;
-    this.root.add(this.hover, this.region, this.selection, this.volume, this.pairLinks, this.groupLinks);
+    this.groupLinks.name = "edit-link-groups";
+    this.root.add(
+      this.hover,
+      this.region,
+      this.selection,
+      this.volume,
+      ...this.pairLinks,
+      this.groupLinks,
+      this.pairMains,
+      this.pairChildren,
+    );
     scene.add(this.root);
     // Its own child of the scene rather than of `root`: the box is the one
     // gizmo that has to keep its depth relationship with the map, and `root`
@@ -145,14 +224,69 @@ export class EditGizmos {
    * knows an actor's position and this does not, and recomputing it would mean
    * teaching the gizmo layer about cells and transform modes for no gain.
    */
-  setLinks(pairs: readonly number[], groups: readonly number[]): void {
-    for (const [line, points] of [[this.pairLinks, pairs], [this.groupLinks, groups]] as const) {
+  setLinks(pairs: readonly PairLinkSegment[], groups: readonly number[]): void {
+    const pairBuckets = this.pairLinks.map(() => ({ positions: [] as number[], colors: [] as number[], distances: [] as number[] }));
+    const mainPositions: number[] = [];
+    const mainColors: number[] = [];
+    const childPositions: number[] = [];
+    const childColors: number[] = [];
+    const pairCount = pairs.length;
+
+    for (const pair of pairs) {
+      const style = pairStyle(pair.key);
+      const color = PAIR_COLORS[style % PAIR_COLORS.length];
+      const bucket = pairBuckets[Math.floor(style / PAIR_COLORS.length)];
+      bucket.positions.push(...pair.main, ...pair.child);
+      bucket.colors.push(color.r, color.g, color.b, color.r, color.g, color.b);
+      bucket.distances.push(0, Math.hypot(
+        pair.child[0] - pair.main[0],
+        pair.child[1] - pair.main[1],
+        pair.child[2] - pair.main[2],
+      ));
+      mainPositions.push(...pair.main);
+      mainColors.push(color.r, color.g, color.b);
+      childPositions.push(...pair.child);
+      childColors.push(color.r, color.g, color.b);
+    }
+
+    this.pairLinks.forEach((line, index) => {
+      const bucket = pairBuckets[index];
       line.geometry.dispose();
       const geometry = new BufferGeometry();
-      if (points.length >= 6) geometry.setAttribute("position", new Float32BufferAttribute(Array.from(points), 3));
+      if (bucket.positions.length > 0) {
+        geometry.setAttribute("position", new Float32BufferAttribute(bucket.positions, 3));
+        geometry.setAttribute("color", new Float32BufferAttribute(bucket.colors, 3));
+        // Each independent segment starts its pattern at zero. Three's helper
+        // accumulates across LineSegments, so deleting an earlier pair would
+        // otherwise shift every later pair's dash phase.
+        geometry.setAttribute("lineDistance", new Float32BufferAttribute(bucket.distances, 1));
+      }
       line.geometry = geometry;
-      line.visible = points.length >= 6;
+      line.visible = bucket.positions.length > 0;
+    });
+
+    for (const [points, positions, colors] of [
+      [this.pairMains, mainPositions, mainColors],
+      [this.pairChildren, childPositions, childColors],
+    ] as const) {
+      points.geometry.dispose();
+      const geometry = new BufferGeometry();
+      if (pairCount > 0) {
+        geometry.setAttribute("position", new Float32BufferAttribute(positions, 3));
+        geometry.setAttribute("color", new Float32BufferAttribute(colors, 3));
+      }
+      points.geometry = geometry;
+      points.visible = pairCount > 0;
     }
+
+    this.groupLinks.geometry.dispose();
+    const groupGeometry = new BufferGeometry();
+    const groupLength = groups.length - (groups.length % 6);
+    if (groupLength >= 6) {
+      groupGeometry.setAttribute("position", new Float32BufferAttribute(Array.from(groups.slice(0, groupLength)), 3));
+    }
+    this.groupLinks.geometry = groupGeometry;
+    this.groupLinks.visible = groupLength >= 6;
   }
 
   /** Outline one box, in the colour of whatever the armed tool would do. */
@@ -328,9 +462,13 @@ export class EditGizmos {
     this.disposePlane();
     this.regionBox.dispose();
     this.transform.dispose();
-    for (const line of [this.hover, this.region, this.selection, this.volume]) {
+    for (const line of [this.hover, this.region, this.selection, this.volume, ...this.pairLinks, this.groupLinks]) {
       line.geometry.dispose();
       (line.material as LineBasicMaterial).dispose();
+    }
+    for (const points of [this.pairMains, this.pairChildren]) {
+      points.geometry.dispose();
+      (points.material as PointsMaterial).dispose();
     }
     this.root.parent?.remove(this.root);
   }

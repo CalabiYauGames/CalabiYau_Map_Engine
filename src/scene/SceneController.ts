@@ -76,7 +76,7 @@ import { advanceActorTime, clearSceneDepth, setSceneDepth } from "./actors/Actor
 import { FreeCameraController } from "./camera/FreeCameraController";
 import { fitClipPlanes, frameBounds, type CameraPose } from "./camera/frameBounds";
 import { createRenderer } from "./createRenderer";
-import { EditGizmos, type HoverTone } from "./edit/EditGizmos";
+import { EditGizmos, type HoverTone, type PairLinkSegment } from "./edit/EditGizmos";
 import { ghostVisible } from "./edit/ghostVisibility";
 import { createEnvironment, createProbeEnvironment, measureProbeRadiance, type ProbeRadiance, type RadianceProbe } from "./environment";
 import { EnvironmentLayer } from "./EnvironmentLayer";
@@ -364,6 +364,8 @@ export class SceneController {
   /** Overlay record index -> editor id, and back. */
   private overlayIds: number[] = [];
   private overlayIndexById = new Map<number, number>();
+  /** Overlay actor IDs, parallel to overlayIds, for stable link styling. */
+  private overlayActorIds: number[] = [];
   private overlayMeshes = new Set<BatchedMesh>();
   /** The libraries `load` was given, so the overlay can be rebuilt from them. */
   private assets: AssetLookup | null = null;
@@ -1053,6 +1055,7 @@ export class SceneController {
     this.navmesh.dispose();
     this.setEditing(false, null);
     this.overlayIds = [];
+    this.overlayActorIds = [];
     this.overlayIndexById.clear();
     this.overlayMeshes.clear();
     this.updateDepthPass();
@@ -1453,6 +1456,7 @@ export class SceneController {
   setOverlay(artifact: OverlayArtifact | null): void {
     this.buildInto(this.overlay, artifact);
     this.overlayIds = artifact?.ids ?? [];
+    this.overlayActorIds = artifact?.ids.map((_, index) => readActorRecord(artifact.buffer, index).actorId) ?? [];
     this.overlayIndexById = new Map(this.overlayIds.map((id, index) => [id, index]));
     this.overlayMeshes = new Set(this.overlay.meshes);
   }
@@ -1473,7 +1477,8 @@ export class SceneController {
    * An id whose box cannot be found is skipped rather than drawn at the origin.
    */
   setEditLinks(links: readonly { kind: "pair" | "group"; main: number; children: number[] }[]): void {
-    const points: Record<"pair" | "group", number[]> = { pair: [], group: [] };
+    const pairs: PairLinkSegment[] = [];
+    const groups: number[] = [];
     const from = new Box3();
     const to = new Box3();
     for (const link of links) {
@@ -1483,10 +1488,24 @@ export class SceneController {
       for (const child of link.children) {
         if (!this.boundsOf(child, to)) continue;
         to.getCenter(this.linkScratch);
-        points[link.kind].push(ax, ay, az, this.linkScratch.x, this.linkScratch.y, this.linkScratch.z);
+        const childCenter: [number, number, number] = [
+          this.linkScratch.x,
+          this.linkScratch.y,
+          this.linkScratch.z,
+        ];
+        if (link.kind === "pair") {
+          const overlayIndex = this.overlayIndexById.get(link.main);
+          const storedActorId = overlayIndex !== undefined
+            ? this.overlayActorIds[overlayIndex]
+            : link.main >= 0 && this.actorBuffer
+              ? readActorRecord(this.actorBuffer, link.main).actorId
+              : 0;
+          pairs.push({ key: storedActorId || link.main, main: [ax, ay, az], child: childCenter });
+        }
+        else groups.push(ax, ay, az, ...childCenter);
       }
     }
-    this.gizmos.setLinks(points.pair, points.group);
+    this.gizmos.setLinks(pairs, groups);
   }
 
   /** Outline these actors, wherever they are currently drawn. */
