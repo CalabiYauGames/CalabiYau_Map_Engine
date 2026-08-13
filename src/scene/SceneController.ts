@@ -1922,7 +1922,10 @@ export class SceneController {
   /** Where the ghost has to stand right now, for the app to encode one. */
   get hoveredCell(): Cell | null { return this.lastHover?.cell ?? null; }
 
-  setGridVisible(value: boolean): void { this.grid.setVisible(value); }
+  setGridVisible(value: boolean): void {
+    this.grid.setVisible(value);
+    this.gizmos.setGridVisible(value);
+  }
   /**
    * Which footprint the build grid marks out.
    *

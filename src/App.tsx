@@ -44,8 +44,10 @@ import { RegionToggle } from "./ui/editor/RegionToggle";
 import { TransformToggle } from "./ui/editor/TransformToggle";
 import { SelectionInspector } from "./ui/editor/SelectionInspector";
 import { ConfirmDialog } from "./ui/ConfirmDialog";
+import { ContextShortcutHints } from "./ui/ContextShortcutHints";
 import { ErrorState } from "./ui/ErrorState";
 import { Inspector } from "./ui/Inspector";
+import { KeyboardHelpDialog } from "./ui/KeyboardHelpDialog";
 import { installKeyboardLock } from "./ui/keyboardGuards";
 import { LoadingState } from "./ui/LoadingState";
 import { MapTabs } from "./ui/MapTabs";
@@ -53,6 +55,7 @@ import { MapSettingsDialog } from "./ui/MapSettingsDialog";
 import { OpenMapDialog } from "./ui/OpenMapDialog";
 import { SceneViewport } from "./ui/SceneViewport";
 import { SettingsDialog } from "./ui/SettingsDialog";
+import { contextualShortcuts, shouldOpenShortcutHelp, SHORTCUT_SECTIONS } from "./ui/shortcuts";
 import { StatusBar } from "./ui/StatusBar";
 import { Toast, type ToastNotice } from "./ui/Toast";
 import { TopToolbar } from "./ui/TopToolbar";
@@ -248,6 +251,9 @@ export function App() {
   const strokeGroupRef = useRef(false);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [shortcutHelpOpen, setShortcutHelpOpen] = useState(false);
+  const openShortcutHelp = useCallback(() => setShortcutHelpOpen(true), []);
+  const closeShortcutHelp = useCallback(() => setShortcutHelpOpen(false), []);
   const [mapSettingsOpen, setMapSettingsOpen] = useState(false);
   const [imageToolOpen, setImageToolOpen] = useState(false);
   const [modelToolOpen, setModelToolOpen] = useState(false);
@@ -857,6 +863,17 @@ export function App() {
   // The rest of the browser's keyboard, which only fullscreen can buy back.
   // `keyboardGuards` has already taken everything a page is allowed to take.
   useEffect(() => installKeyboardLock(settings.keyboardLock), [settings.keyboardLock]);
+
+  /** F2 toggles the complete reference unless a child control consumes it. */
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (!shouldOpenShortcutHelp(event)) return;
+      event.preventDefault();
+      setShortcutHelpOpen((open) => !open);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
 
   /**
    * Write down where the camera is standing on the map that is open now.
@@ -2300,6 +2317,26 @@ export function App() {
     return parts.length ? parts.join(" · ") : null;
   }, [editing, editHover, editDrag, liveRegionBox, pasteStamp, selectedActors.length, pendingPair, connecting, itemCatalog]);
 
+  const shortcutHints = useMemo(() => contextualShortcuts({
+    hasScene: currentMap !== null,
+    editing,
+    tool: editTool,
+    selectionCount: selectedActors.length,
+    viewerSelection: selectedActor !== null,
+    hasRegion: liveRegionBox !== null,
+    dragKind: editDrag?.kind ?? null,
+    pasting,
+    hasClipboard: clipboardStamp !== null,
+    pendingPair: pendingPair !== null,
+    connecting: connecting !== null,
+    canUndo: editModel?.canUndo === true,
+    canRedo: editModel?.canRedo === true,
+  }), [
+    clipboardStamp, connecting, currentMap, editDrag?.kind, editModel?.canRedo,
+    editModel?.canUndo, editTool, editing, liveRegionBox, pasting, pendingPair,
+    selectedActor, selectedActors.length,
+  ]);
+
   return <div className="app-shell">
     <TopToolbar
       phase={phase}
@@ -2423,6 +2460,7 @@ export function App() {
             onMode={setTransformMode}
             onSnapping={setTransformSnapping}
           /> : null}
+          <ContextShortcutHints items={shortcutHints} onOpen={openShortcutHelp} />
         </div>
       </div>
       <Inspector
@@ -2453,6 +2491,7 @@ export function App() {
       />
     </div>
     <StatusBar phase={phase} metrics={metrics} edit={hoverReadout} />
+    <KeyboardHelpDialog open={shortcutHelpOpen} sections={SHORTCUT_SECTIONS} onClose={closeShortcutHelp} />
     <OpenMapDialog
       open={dialogOpen}
       listing={sourceListing}

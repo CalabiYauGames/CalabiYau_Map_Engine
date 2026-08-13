@@ -57,6 +57,7 @@ export function TreeContextMenu({ x, y, items, onClose }: TreeContextMenuProps) 
     };
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.key !== "Escape") return;
+      if (document.querySelector('[data-shortcut-help="true"]')) return;
       // Stopped here so the panel's own Escape (clear the selection) does not
       // also fire on the press that only meant "put this menu away".
       event.stopPropagation();

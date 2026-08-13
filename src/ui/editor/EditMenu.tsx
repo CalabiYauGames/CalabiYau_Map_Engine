@@ -93,6 +93,7 @@ export function EditMenu(props: EditMenuProps) {
     };
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.key !== "Escape") return;
+      if (document.querySelector('[data-shortcut-help="true"]')) return;
       // Stopped here so the editor's own Escape -- clear the box, drop the
       // selection -- does not also fire on the press that only meant "put this
       // panel away".

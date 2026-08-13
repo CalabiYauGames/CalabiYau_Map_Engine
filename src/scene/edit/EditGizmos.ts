@@ -92,6 +92,8 @@ export class EditGizmos {
   private plane: GridHelper | null = null;
   private planeCells = 0;
   private planeHeight = Number.NaN;
+  /** The viewer's grid switch owns both the ground and working-layer grids. */
+  private gridVisible = true;
   private readonly scratch = new Box3();
   private readonly scratchPivot = new Vector3();
 
@@ -301,7 +303,16 @@ export class EditGizmos {
       this.plane.position.set(-grid.x / 2, height, -grid.y / 2);
       this.planeHeight = height;
     }
-    this.plane.visible = true;
+    // Changing layer or rebuilding for another map must not override the
+    // viewer's grid switch. This used to force the plane back on, most visibly
+    // when the build layer returned to zero over a hidden ground grid.
+    this.plane.visible = this.gridVisible;
+  }
+
+  /** Match the editing plane to the same switch as the viewer's ground grid. */
+  setGridVisible(value: boolean): void {
+    this.gridVisible = value;
+    if (this.plane) this.plane.visible = value;
   }
 
   private disposePlane(): void {

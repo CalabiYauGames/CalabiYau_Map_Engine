@@ -168,7 +168,7 @@ input, textarea, .mono, .inspector dd, .settings-facts dd { user-select: text; }
 /* Controls that float over the map. A sibling of the canvas rather than a child
    of it, so a click here is a click on a button and never reaches the viewport
    as a place, paint or erase. */
-.viewport-dock { position: absolute; z-index: 4; right: 12px; bottom: 12px; display: flex; align-items: center; gap: 6px; }
+.viewport-dock { position: absolute; z-index: 4; right: 12px; bottom: 54px; display: flex; align-items: center; gap: 6px; }
 .viewport-dock-button { display: inline-flex; align-items: center; gap: 7px; min-height: 32px; padding: 0 10px; border: 1px solid #3a464e; border-radius: 5px; background: rgb(23 29 34 / 92%); color: #c4d1d4; cursor: pointer; font-size: 12px; box-shadow: 0 6px 18px rgb(0 0 0 / 38%); }
 .viewport-dock-button:hover { background: #24333a; color: #eaf6f5; }
 .viewport-dock-button.is-active { border-color: #3c837e; background: #1d3939; color: #a7ece2; }
@@ -178,7 +178,7 @@ input, textarea, .mono, .inspector dd, .settings-facts dd { user-select: text; }
    two are answered at different moments -- which tool modifier, then which of
    the transformer's three -- and one long strip of six buttons reads as one
    choice of six. */
-.viewport-dock--transform { bottom: 52px; }
+.viewport-dock--transform { bottom: 94px; max-width: calc(100% - 24px); }
 /* The three modes are one choice, so they are welded into a single control with
    shared borders; the snap button beside them is a separate question. */
 .viewport-dock-group { display: flex; align-items: center; }
@@ -190,6 +190,36 @@ input, textarea, .mono, .inspector dd, .settings-facts dd { user-select: text; }
    with does not paint over the highlight. */
 .viewport-dock-group .viewport-dock-button.is-active { z-index: 1; border-left-width: 1px; }
 .viewport-dock-note { padding: 0 8px; color: #9aa9ad; font-size: 11px; }
+
+/* The live shortcut strip is the viewport's lowest-right control. The regular
+   dock sits above it, and transformer controls occupy a third row so all three
+   stay clickable. Labels collapse before the keys do on narrow screens. */
+.viewport-shortcuts { position: absolute; z-index: 5; right: 12px; bottom: 12px; display: flex; align-items: stretch; justify-content: flex-end; gap: 1px; max-width: calc(100% - 24px); min-height: 30px; overflow: hidden; border: 1px solid #3a464e; border-radius: 5px; background: rgb(23 29 34 / 94%); box-shadow: 0 6px 18px rgb(0 0 0 / 38%); color: #c4d1d4; }
+.viewport-shortcut-items { display: flex; align-items: center; min-width: 0; overflow: hidden; }
+.viewport-shortcut { display: inline-flex; align-items: center; gap: 6px; min-width: 0; padding: 0 8px; border-right: 1px solid #303b42; font-size: 11px; white-space: nowrap; }
+.viewport-shortcut-keys { display: inline-flex; flex: 0 0 auto; gap: 2px; }
+.viewport-shortcut-label { overflow: hidden; color: #aebdc0; text-overflow: ellipsis; }
+.viewport-shortcut-help { display: inline-flex; align-items: center; flex: 0 0 auto; gap: 6px; min-height: 30px; padding: 0 8px; border: 0; background: #202a30; color: #c8d7d9; cursor: pointer; font-size: 11px; white-space: nowrap; }
+.viewport-shortcut-help:hover { background: #29373d; color: #eff8f7; }
+.viewport-shortcut-help:focus-visible { outline: 2px solid #6fcfc2; outline-offset: -2px; }
+.viewport-shortcut kbd, .viewport-shortcut-help kbd { min-width: 16px; padding: 0 4px; font-size: 10px; }
+
+/* Keyboard reference: sections are plain bands in a dense two-column list,
+   not cards inside a dialog. The body alone scrolls on short viewports. */
+.shortcut-help-backdrop { z-index: 70; }
+.shortcut-help-dialog { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; width: min(900px, 100%); max-height: min(700px, calc(100dvh - 32px)); overflow: hidden; border: 1px solid #45545b; border-radius: 6px; background: #1a2126; box-shadow: 0 18px 50px rgb(0 0 0 / 46%); }
+.shortcut-help-title { display: flex; align-items: center; gap: 9px; color: #82d4c9; }
+.shortcut-help-body { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-content: start; min-height: 0; overflow: auto; }
+.shortcut-help-section { min-width: 0; padding: 14px 16px 16px; border-bottom: 1px solid #2b353c; }
+.shortcut-help-section:nth-child(odd) { border-right: 1px solid #2b353c; }
+.shortcut-help-section h3 { margin: 0 0 10px; color: #87cfc5; font-size: 11px; font-weight: 700; text-transform: uppercase; }
+.shortcut-help-list { display: grid; gap: 1px; margin: 0; }
+.shortcut-help-list > div { display: grid; grid-template-columns: minmax(112px, .72fr) minmax(0, 1.45fr); gap: 10px; align-items: start; min-height: 27px; padding: 4px 0; }
+.shortcut-help-list dt { display: flex; align-items: center; flex-wrap: wrap; gap: 3px; min-width: 0; }
+.shortcut-help-list dd { display: grid; gap: 2px; min-width: 0; margin: 0; }
+.shortcut-help-list strong { color: #d7e2e4; font-size: 12px; font-weight: 500; line-height: 1.5; }
+.shortcut-help-list small { color: #84979c; font-size: 10.5px; line-height: 1.45; }
+.shortcut-help-footer { color: #91a4a8; font-size: 11px; }
 
 /* Document tabs */
 .map-tabs { display: flex; align-items: stretch; flex: 0 0 auto; min-width: 0; overflow-x: auto; overflow-y: hidden; border-bottom: 1px solid #303941; background: #13191d; scrollbar-width: thin; }
@@ -598,6 +628,8 @@ kbd { display: inline-block; min-width: 18px; padding: 1px 5px; border: 1px soli
   .image-preview img, .image-preview canvas { max-height: 22vh; }
   .voxel-preview-canvas { height: min(30vh, 280px); }
   .status-bar { gap: 10px; }.status-bar > span:not(.status-primary):nth-of-type(4), .status-bar > span:not(.status-primary):nth-of-type(5) { display: none; }
+  .shortcut-help-body { grid-template-columns: minmax(0, 1fr); }
+  .shortcut-help-section:nth-child(odd) { border-right: 0; }
 }
 
 @media (max-width: 520px) {
@@ -624,4 +656,14 @@ kbd { display: inline-block; min-width: 18px; padding: 1px 5px; border: 1px soli
   .tool-controls .setting-row { grid-template-columns: minmax(0, 1fr); }
   .image-preview-row { grid-template-columns: minmax(0, 1fr); }
   .map-tab { max-width: 148px; }
+  .viewport-shortcuts { right: 8px; bottom: 8px; max-width: calc(100% - 16px); }
+  .viewport-shortcut-label, .viewport-shortcut-help > span { display: none; }
+  .viewport-shortcut:nth-child(n+2) { display: none; }
+  .viewport-shortcut { padding: 0 5px; }
+  .viewport-shortcut-help { padding: 0 6px; }
+  .viewport-dock { right: 8px; bottom: 50px; }
+  .viewport-dock--transform { bottom: 90px; max-width: calc(100% - 16px); overflow-x: auto; }
+  .shortcut-help-dialog { max-height: calc(100dvh - 20px); }
+  .shortcut-help-list > div { grid-template-columns: minmax(96px, .62fr) minmax(0, 1fr); }
+  .shortcut-help-footer > span { display: none; }
 }
