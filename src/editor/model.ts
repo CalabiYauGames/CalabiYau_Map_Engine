@@ -34,6 +34,7 @@ import type { StampLink } from "./stamp";
 import {
   boxContains,
   boxVolume,
+  clampCell,
   cellKey,
   cellsEqual,
   forEachCell,
@@ -564,6 +565,16 @@ export class EditorModel {
    * only reason the connect map can name them.
    */
   placePair(placement: PairPlacement): { main: number; partner: number } | null {
+    const mainCell = clampCell(placement.main.cell, this.grid);
+    const partnerCell = clampCell(placement.partner.cell, this.grid);
+    if (cellsEqual(mainCell, partnerCell)) return null;
+    // Replacing one member would leave its existing link naming a removed id.
+    // Reject before the transaction so neither half nor an Ord is committed.
+    for (const cell of [mainCell, partnerCell]) {
+      const occupant = this.occupantAt(cell);
+      if (occupant !== null && linkOf(this.linkList, occupant) !== null) return null;
+    }
+
     let result: { main: number; partner: number } | null = null;
     this.transaction("放置套件", (draft) => {
       const spawn = (request: PlacementRequest): number | null => this.put(draft, {
@@ -573,8 +584,8 @@ export class EditorModel {
         params: [...(request.params ?? [])],
         transform: { mode: 1, cell: [...request.cell], rotationIndex: request.rotationIndex & 3 },
       });
-      const main = spawn(placement.main);
-      const partner = main === null ? null : spawn(placement.partner);
+      const main = spawn({ ...placement.main, cell: mainCell });
+      const partner = main === null ? null : spawn({ ...placement.partner, cell: partnerCell });
       if (main === null || partner === null) return;
       draft.link([...draft.links(), { kind: "pair", main, children: [partner] }]);
       result = { main, partner };

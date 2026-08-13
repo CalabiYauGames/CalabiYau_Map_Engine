@@ -445,6 +445,66 @@ describe("connecting actors", () => {
     expect(model.links).toEqual([]);
   });
 
+  it("rejects both kit halves in one cell without changing the model", () => {
+    const model = modelOf([]);
+    const revision = model.revision;
+    expect(model.placePair({
+      main: request([3, 4, 0], 112),
+      partner: request([3, 4, 0], 113),
+    })).toBeNull();
+    expect(model.revision).toBe(revision);
+    expect(model.counts()).toEqual({ added: 0, removed: 0, modified: 0, total: 0 });
+    expect(model.links).toEqual([]);
+    expect(model.canUndo).toBe(false);
+  });
+
+  it.each([
+    ["first", "pair main", "pair", "main"],
+    ["second", "pair main", "pair", "main"],
+    ["first", "pair partner", "pair", "child"],
+    ["second", "pair partner", "pair", "child"],
+    ["first", "group main", "group", "main"],
+    ["second", "group main", "group", "main"],
+    ["first", "group child", "group", "child"],
+    ["second", "group child", "group", "child"],
+  ] as const)("rejects a kit atomically when its %s half would replace a linked %s", (half, _label, kind, member) => {
+    let model: EditorModel;
+    let linked: { main: number; child: number };
+    if (kind === "pair") {
+      model = modelOf([]);
+      const placed = model.placePair({
+        main: request([1, 1, 0], 112),
+        partner: request([2, 1, 0], 113),
+      });
+      if (!placed) throw new Error("the existing pair was not placed");
+      linked = { main: placed.main, child: placed.partner };
+    } else {
+      model = modelOf([grid([1, 1, 0], 137), grid([2, 1, 0], 136)]);
+      if (!model.connect(0, [1])) throw new Error("the existing group was not connected");
+      linked = { main: 0, child: 1 };
+    }
+
+    const targetId = linked[member];
+    const target = model.actor(targetId);
+    if (!target || target.transform.mode !== 1) throw new Error("the linked target must occupy a cell");
+    const emptyCell: Cell = [20, 20, 0];
+    const linksBefore = model.links.map((link) => ({ ...link, children: [...link.children] }));
+    const countsBefore = model.counts();
+    const revisionBefore = model.revision;
+    const undoLabelBefore = model.undoLabel;
+
+    expect(model.placePair({
+      main: request(half === "first" ? target.transform.cell : emptyCell, 112),
+      partner: request(half === "second" ? target.transform.cell : emptyCell, 113),
+    })).toBeNull();
+    expect(model.occupantAt(emptyCell)).toBeNull();
+    expect(model.actor(targetId)).toEqual(target);
+    expect(model.links).toEqual(linksBefore);
+    expect(model.counts()).toEqual(countsBefore);
+    expect(model.revision).toBe(revisionBefore);
+    expect(model.undoLabel).toBe(undoLabelBefore);
+  });
+
   it("writes the pair into the plan by actor ID", () => {
     const model = modelOf([]);
     const placed = model.placePair({ main: request([1, 1, 0], 112), partner: request([9, 9, 0], 113) });

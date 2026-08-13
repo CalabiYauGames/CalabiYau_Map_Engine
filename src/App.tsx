@@ -20,6 +20,7 @@ import type { EditDrag, EditDragMode } from "./editor/drag";
 import type { EditorModel } from "./editor/model";
 import { REGION_FILL_LIMIT } from "./editor/model";
 import { encodeOverlay } from "./editor/overlay";
+import { placementPreviewActors } from "./editor/placementPreview";
 import { resizeFace, type RegionAction } from "./editor/region";
 import { rotateStamp, stampAnchor, stampBox, stampFrom, stampPlacements, STAMP_ACTOR_LIMIT } from "./editor/stamp";
 import { createMapFile, parentDirectoryId, readAllowed, readMapFile, saveMapFile, splitEntryId, writeAllowed, writeMapFile, type PathChange } from "./fs/mapRoots";
@@ -1598,12 +1599,12 @@ export function App() {
   useEffect(() => {
     const controller = controllerRef.current;
     if (!controller) return;
-    if (!editing || !editHover) {
+    if (!editing) {
       controller.setGhost(null);
       return;
     }
     if (pasteStamp) {
-      controller.setGhost(pasteStamp.actors.length <= PASTE_PREVIEW_LIMIT
+      controller.setGhost(editHover && pasteStamp.actors.length <= PASTE_PREVIEW_LIMIT
         ? encodeOverlay(stampPlacements(pasteStamp, stampAnchor(pasteStamp, editHover.cell))
           .map((actor, index) => ({ ...actor, id: -1 - index })))
         : null);
@@ -1613,20 +1614,16 @@ export function App() {
       controller.setGhost(null);
       return;
     }
-    // With a kit half aimed, the ghost is its *partner*: the main is already
-    // decided and what the pointer is choosing now is where the exit goes.
-    const ghostItemId = pendingPair ? pendingPair.partnerItemId : editItemId;
-    controller.setGhost(encodeOverlay([{
-      id: -1,
-      itemId: ghostItemId,
-      actorId: 0,
-      color: [...editColor],
-      // The item's defaults, so the ghost of a 防御塔 shows the ring at the
-      // size the actor it becomes will be drawn at rather than at nothing.
-      params: [...(itemCatalog?.itemParams[ghostItemId] ?? [])],
-      transform: { mode: 1, cell: [...editHover.cell], rotationIndex: editRotation },
-    }]));
-  }, [editing, editTool, editHover, editItemId, editColor, editRotation, pasteStamp, pendingPair, itemCatalog]);
+    const preview = placementPreviewActors(
+      editHover && editModel && withinGrid(editHover.cell, editModel.bounds) ? editHover.cell : null,
+      editItemId,
+      editRotation,
+      editColor,
+      pendingPair,
+      itemCatalog?.itemParams,
+    );
+    controller.setGhost(preview.length ? encodeOverlay(preview) : null, pendingPair ? 1 : 0);
+  }, [editing, editTool, editHover, editItemId, editColor, editRotation, editModel, pasteStamp, pendingPair, itemCatalog]);
   /**
    * Where a paste would land.
    *
@@ -1708,23 +1705,26 @@ export function App() {
       // both go down together so the undo stack never sees a lone 传送门.
       const pending = editor.pendingPair;
       if (pending) {
-        editor.setPendingPair(null);
-        editor.mutate((current) => current.placePair({
-          main: {
-            cell: pending.cell,
-            itemId: pending.itemId,
-            rotationIndex: pending.rotationIndex,
-            color: pending.color,
-            params: catalog?.itemParams[pending.itemId],
-          },
-          partner: {
-            cell: hit.cell,
-            itemId: pending.partnerItemId,
-            rotationIndex: editor.rotationIndex,
-            color: pending.color,
-            params: catalog?.itemParams[pending.partnerItemId],
-          },
-        }));
+        let placed = false;
+        editor.mutate((current) => {
+          placed = current.placePair({
+            main: {
+              cell: pending.cell,
+              itemId: pending.itemId,
+              rotationIndex: pending.rotationIndex,
+              color: pending.color,
+              params: catalog?.itemParams[pending.itemId],
+            },
+            partner: {
+              cell: hit.cell,
+              itemId: pending.partnerItemId,
+              rotationIndex: editor.rotationIndex,
+              color: pending.color,
+              params: catalog?.itemParams[pending.partnerItemId],
+            },
+          }) !== null;
+        });
+        if (placed) editor.setPendingPair(null);
         return;
       }
       const item = catalog?.byId.get(editor.itemId);

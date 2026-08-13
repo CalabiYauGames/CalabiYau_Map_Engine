@@ -262,6 +262,38 @@ describe("actor chunk culling", () => {
     expect(mesh.getVisibleAt(0)).toBe(true);
   });
 
+  it("keeps records outside a preview prefix hidden across culling updates", () => {
+    const { batch, camera } = twoChunkBatch();
+    const [mesh] = batch.meshes;
+    batch.showRecordPrefix(1);
+    expect(mesh.getVisibleAt(0)).toBe(true);
+    expect(mesh.getVisibleAt(1)).toBe(false);
+
+    batch.updateCulling(look(camera, new Vector3(100, 0, 0)));
+    expect(mesh.getVisibleAt(0)).toBe(false);
+    expect(mesh.getVisibleAt(1)).toBe(false);
+
+    batch.updateCulling(look(camera, new Vector3(0, 0, 0)));
+    expect(mesh.getVisibleAt(0)).toBe(true);
+    expect(mesh.getVisibleAt(1)).toBe(false);
+  });
+
+  it("intersects preview prefixes with editor-hidden records in either update order", () => {
+    const { batch } = twoChunkBatch();
+    const [mesh] = batch.meshes;
+
+    batch.showRecordPrefix(1);
+    batch.setHiddenRecords([1]);
+    batch.setHiddenRecords([]);
+    expect(mesh.getVisibleAt(0)).toBe(true);
+    expect(mesh.getVisibleAt(1)).toBe(false);
+
+    batch.setHiddenRecords([0]);
+    batch.showRecordPrefix(null);
+    expect(mesh.getVisibleAt(0)).toBe(false);
+    expect(mesh.getVisibleAt(1)).toBe(true);
+  });
+
   it("does not show a record the culler has put away when the editor releases it", () => {
     const { batch, camera } = twoChunkBatch();
     const [mesh] = batch.meshes;

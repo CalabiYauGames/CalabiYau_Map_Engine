@@ -321,6 +321,8 @@ export class ActorBatch {
   private readonly viewProjection = new Matrix4();
   /** Whether each chunk was inside the frustum; every chunk starts drawn. */
   private chunkVisible = new Uint8Array(0);
+  /** Null draws every record; otherwise only records below this index draw. */
+  private recordPrefix: number | null = null;
   /** How many of them were, as of the last `updateCulling`. */
   private visible = 0;
 
@@ -652,8 +654,13 @@ export class ActorBatch {
     const start = layer.chunkStart[chunkIndex];
     const visible = this.chunkVisible[chunkIndex] === 1;
     for (let instanceId = start; instanceId < start + span; instanceId += 1) {
-      layer.mesh.setVisibleAt(instanceId, visible && !this.hidden.has(layer.recordIndexes[instanceId]));
+      const record = layer.recordIndexes[instanceId];
+      layer.mesh.setVisibleAt(instanceId, visible && this.inRecordPrefix(record) && !this.hidden.has(record));
     }
+  }
+
+  private inRecordPrefix(record: number): boolean {
+    return this.recordPrefix === null || record < this.recordPrefix;
   }
 
   /**
@@ -668,6 +675,19 @@ export class ActorBatch {
 
   setVisible(value: boolean): void {
     for (const layer of this.layers) layer.mesh.visible = value;
+  }
+
+  /** Show every record, or only the leading records that remain meaningful. */
+  showRecordPrefix(count: number | null): void {
+    this.recordPrefix = count === null ? null : Math.max(0, Math.floor(count));
+    for (const layer of this.layers) {
+      layer.mesh.visible = this.recordPrefix === null || this.recordPrefix > 0;
+      for (let instanceId = 0; instanceId < layer.recordIndexes.length; instanceId += 1) {
+        const record = layer.recordIndexes[instanceId];
+        const visible = this.inRecordPrefix(record) && !this.hidden.has(record);
+        layer.mesh.setVisibleAt(instanceId, visible && this.chunkVisible[layer.chunkOf[instanceId]] === 1);
+      }
+    }
   }
 
   /* ---------------------------------------------------------------------- *
@@ -709,7 +729,10 @@ export class ActorBatch {
       // Showing a record again restores it to whatever the culler had decided
       // about its chunk rather than to visible outright: dropping a selection
       // behind the camera should not bring the chunk it stands in back with it.
-      layer.mesh.setVisibleAt(instanceId, visible && this.chunkVisible[layer.chunkOf[instanceId]] === 1);
+      layer.mesh.setVisibleAt(
+        instanceId,
+        visible && this.inRecordPrefix(record) && this.chunkVisible[layer.chunkOf[instanceId]] === 1,
+      );
     }
   }
 
@@ -780,6 +803,7 @@ export class ActorBatch {
     this.pickable = [];
     this.chunks = [];
     this.chunkVisible = new Uint8Array(0);
+    this.recordPrefix = null;
     this.visible = 0;
     this.localBounds.clear();
     this.instances = 0;

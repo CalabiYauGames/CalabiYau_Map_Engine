@@ -227,7 +227,7 @@ export const useEditorStore = create<EditorState>()(
 
       beginSession: (actorBuffer, grid, links, customParams) => {
         const model = new EditorModel(actorBuffer, grid, links, customParams);
-        set({ model, revision: 0, hover: null, drag: null, regionBox: null, regionFace: null });
+        set({ model, revision: 0, hover: null, drag: null, regionBox: null, regionFace: null, pendingPair: null, connecting: null });
         return model;
       },
       endSession: () => set({ model: null, revision: 0, hover: null, drag: null, regionBox: null, regionFace: null, pendingPair: null, connecting: null }),

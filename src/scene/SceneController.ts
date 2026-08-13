@@ -77,6 +77,7 @@ import { FreeCameraController } from "./camera/FreeCameraController";
 import { fitClipPlanes, frameBounds, type CameraPose } from "./camera/frameBounds";
 import { createRenderer } from "./createRenderer";
 import { EditGizmos, type HoverTone } from "./edit/EditGizmos";
+import { ghostVisible } from "./edit/ghostVisibility";
 import { createEnvironment, createProbeEnvironment, measureProbeRadiance, type ProbeRadiance, type RadianceProbe } from "./environment";
 import { EnvironmentLayer } from "./EnvironmentLayer";
 import { gpuAccelerationAvailable } from "./gpuSupport";
@@ -351,8 +352,10 @@ export class SceneController {
   /* ---- edit mode ---------------------------------------------------------- */
   /** Edited and newly placed actors, drawn over the base batch. */
   private readonly overlay: ActorBatch;
-  /** The single actor the place tool is about to write. */
+  /** The actors the place tool is about to write. */
   private readonly ghost: ActorBatch;
+  /** Number of leading kit actors that stay drawn without a valid hover cell. */
+  private ghostPersistentCount = 0;
   private readonly gizmos: EditGizmos;
   private editing = false;
   private mapGrid: MapGrid | null = null;
@@ -662,7 +665,7 @@ export class SceneController {
     if (!this.editing || this.lastHover === null) return;
     this.lastHover = null;
     this.gizmos.setHover(null, this.hoverTone);
-    this.ghost.setVisible(false);
+    this.ghost.showRecordPrefix(ghostVisible(false, this.ghostPersistentCount));
     this.callbacks.onEditHover?.(null);
   };
   private readonly onKeyDown = (event: KeyboardEvent) => {
@@ -1417,6 +1420,13 @@ export class SceneController {
   /** Which colour the hovered outline is drawn in, i.e. what a click would do. */
   setHoverTone(tone: HoverTone): void { this.hoverTone = tone; }
 
+  /** Whether the pointer currently offers a legal target for a following ghost. */
+  private canShowGhostAt(hit: EditHit | null): boolean {
+    return hit !== null
+      && this.hoverTone === "add"
+      && (this.mapGrid === null || withinGrid(hit.cell, this.mapGrid));
+  }
+
   /** Stop drawing these records from the compiled map; the overlay has them now. */
   setHiddenRecords(records: Iterable<number>): void {
     this.actors.setHiddenRecords(records);
@@ -1448,8 +1458,10 @@ export class SceneController {
   }
 
   /** Draw the actor the place tool would write, faded, at the hovered cell. */
-  setGhost(artifact: OverlayArtifact | null): void {
+  setGhost(artifact: OverlayArtifact | null, persistentCount = 0): void {
+    this.ghostPersistentCount = Math.min(persistentCount, artifact?.ids.length ?? 0);
     if (this.buildInto(this.ghost, artifact)) this.ghost.makePreview(GHOST_OPACITY);
+    this.ghost.showRecordPrefix(ghostVisible(this.canShowGhostAt(this.lastHover), this.ghostPersistentCount));
   }
 
   /**
@@ -1886,7 +1898,7 @@ export class SceneController {
   private showHover(hit: EditHit | null): void {
     if (!hit) {
       this.gizmos.setHover(null, this.hoverTone);
-      this.ghost.setVisible(false);
+      this.ghost.showRecordPrefix(ghostVisible(false, this.ghostPersistentCount));
       return;
     }
     // A face on the edge of the map has an adjacent cell outside it, and the
@@ -1894,7 +1906,7 @@ export class SceneController {
     // feedback a builder gets: the alternative is a click that does nothing.
     const illegal = this.hoverTone === "add" && this.mapGrid !== null && !withinGrid(hit.cell, this.mapGrid);
     const tone = illegal ? "remove" : this.hoverTone;
-    this.ghost.setVisible(this.hoverTone === "add" && !illegal);
+    this.ghost.showRecordPrefix(ghostVisible(this.canShowGhostAt(hit), this.ghostPersistentCount));
     // While a box is being dragged out it already says what is about to happen,
     // and a second outline nested inside it only competes with it. A drag still
     // looking for its layer has no box, and the hover is all there is to see.
