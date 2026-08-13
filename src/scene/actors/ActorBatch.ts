@@ -8,7 +8,7 @@ import {
   isBlended,
   isShapeless,
   needsSceneDepth,
-  surfaceKey,
+  surfaceKeyForTiling,
   type ActorMaterial,
   type ActorSurface,
 } from "./ActorMaterial";
@@ -262,8 +262,32 @@ interface Layer {
 
 interface LayerPlan {
   surface: ActorSurface;
+  tileByInstanceScale: boolean;
   keys: Set<string>;
   count: number;
+}
+
+/**
+ * Whether stretching an actor should repeat its surface once per world cell.
+ *
+ * Base atoms are authored as repeatable building material. Item 7 is the one
+ * stretchable plane catalogued as a function prefab. Every other prefab is a
+ * complete UV-unwrapped object: multiplying those UVs by its instance scale
+ * repeats arbitrary atlas regions across doors, signs and decorations.
+ *
+ * When the optional catalog is missing or has no row for an item, the baked
+ * component name is the remaining source of that intent. Atom, trigger and
+ * plane components are stretchable building surfaces; an unknown component is
+ * treated as a UV-unwrapped prefab so a door cannot fall back to atlas repeats.
+ */
+export function tilesByInstanceScale(
+  itemId: number,
+  categoryByItemId: ReadonlyMap<number, string> | null,
+  component?: string,
+): boolean {
+  const category = categoryByItemId?.get(itemId);
+  if (category !== undefined) return category === "BaseAtom" || itemId === 7;
+  return component === "AtomComponent" || component === "TriggerComponent" || component === "PlaneComponent";
 }
 
 /**
@@ -351,8 +375,14 @@ export class ActorBatch {
     for (const chunk of decoded) {
       for (const itemId of chunk.itemIds) {
         for (const part of partsFor(itemId)) {
-          const key = surfaceKey(part);
-          const plan = plans.get(key) ?? { surface: part, keys: new Set<string>(), count: 0 };
+          const tileByInstanceScale = tilesByInstanceScale(itemId, categoryByItemId, part.component);
+          const key = surfaceKeyForTiling(part, tileByInstanceScale);
+          const plan = plans.get(key) ?? {
+            surface: part,
+            tileByInstanceScale,
+            keys: new Set<string>(),
+            count: 0,
+          };
           plan.keys.add(part.assetKey);
           plan.count += 1;
           plans.set(key, plan);
@@ -386,7 +416,7 @@ export class ActorBatch {
         normalMap: textureByPath.get(plan.surface.normal) ?? null,
         orm: textureByPath.get(plan.surface.orm) ?? null,
         mask: textureByPath.get(plan.surface.mask) ?? null,
-      }, pivot);
+      }, pivot, plan.tileByInstanceScale);
       const mesh = new BatchedMesh(plan.count, vertexBudget, indexBudget, material);
       mesh.name = `actors:${key}`;
       if (isShapeless(plan.surface)) {
@@ -458,7 +488,8 @@ export class ActorBatch {
         // ItemID, so this is exactly "did the item fall back to a marker".
         if (markers.get(chunk.itemIds[index]) === parts) this.markers += 1;
         for (const part of parts) {
-          const key = surfaceKey(part);
+          const tileByInstanceScale = tilesByInstanceScale(chunk.itemIds[index], categoryByItemId, part.component);
+          const key = surfaceKeyForTiling(part, tileByInstanceScale);
           const layer = layers.get(key);
           const ids = geometryIds.get(key);
           if (!layer || !ids) continue;

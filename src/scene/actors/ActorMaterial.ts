@@ -200,9 +200,7 @@ export function sceneDepthAvailable(): boolean {
  * An unscaled, unanimated instance multiplies by one and adds zero, so the
  * 99.5% of actors that are neither stretched nor animated are untouched.
  */
-const CELL_TILING = /* glsl */ `
-	#include <batching_vertex>
-	#if defined( USE_BATCHING ) && defined( USE_MAP )
+const INSTANCE_CELL_COUNT = /* glsl */ `
 		vec3 cellScale = vec3(
 			length( batchingMatrix[ 0 ].xyz ),
 			length( batchingMatrix[ 1 ].xyz ),
@@ -213,7 +211,16 @@ const CELL_TILING = /* glsl */ `
 			? vec2( cellScale.z, cellScale.y )
 			: facing.y >= facing.z
 				? vec2( cellScale.x, cellScale.z )
-				: vec2( cellScale.x, cellScale.y );
+				: vec2( cellScale.x, cellScale.y );`;
+
+const MESH_CELL_COUNT = /* glsl */ `
+		vec2 cells = vec2( 1.0 );`;
+
+function cellTilingPatch(tileByInstanceScale: boolean): string {
+  return /* glsl */ `
+	#include <batching_vertex>
+	#if defined( USE_BATCHING ) && defined( USE_MAP )
+${tileByInstanceScale ? INSTANCE_CELL_COUNT : MESH_CELL_COUNT}
 		vec2 cellUv = uv * cells * uvTiling + uvPan * uvTime;
 		vMapUv = ( mapTransform * vec3( cellUv, 1 ) ).xy;
 		// Every other map of the set walks the same surface, so it takes the same
@@ -234,6 +241,7 @@ const CELL_TILING = /* glsl */ `
 		#endif
 	#endif
 `;
+}
 
 /** Declared before `main`, where the patched body can reach them. */
 const CELL_TILING_UNIFORMS = /* glsl */ `
@@ -321,8 +329,10 @@ export function applySilhouetteAlpha(shader: { vertexShader: string; fragmentSha
  * while the instance matrix is still out of scope; the varying is simply
  * recomputed once it is in scope.
  */
-export function applyCellTiling(vertexShader: string): string {
-  return vertexShader.replace("void main() {", CELL_TILING_UNIFORMS).replace(CELL_TILING_ANCHOR, CELL_TILING);
+export function applyCellTiling(vertexShader: string, tileByInstanceScale = true): string {
+  return vertexShader
+    .replace("void main() {", CELL_TILING_UNIFORMS)
+    .replace(CELL_TILING_ANCHOR, cellTilingPatch(tileByInstanceScale));
 }
 
 /**
@@ -687,7 +697,7 @@ function isAnimated(surface: ActorSurface): boolean {
   return surface.uvPan[0] !== 0 || surface.uvPan[1] !== 0;
 }
 
-export function surfaceKey(surface: ActorSurface): string {
+export function surfaceKeyForTiling(surface: ActorSurface, tileByInstanceScale: boolean): string {
   return [
     surface.mode,
     surface.opacity.toFixed(3),
@@ -697,6 +707,7 @@ export function surfaceKey(surface: ActorSurface): string {
     surface.tint.map((channel) => channel.toFixed(3)).join(","),
     surface.uvTiling.map((axis) => axis.toFixed(3)).join(","),
     surface.uvPan.map((axis) => axis.toFixed(3)).join(","),
+    tileByInstanceScale ? "cells" : "mesh",
     surface.diffuse,
     surface.normal,
     surface.orm,
@@ -725,6 +736,11 @@ export function surfaceKey(surface: ActorSurface): string {
     // curve is part of what a batch is; without this they would average.
     surface.animation === null ? "" : JSON.stringify(surface.animation),
   ].join("|");
+}
+
+/** The legacy/default batch key: a repeatable building surface. */
+export function surfaceKey(surface: ActorSurface): string {
+  return surfaceKeyForTiling(surface, true);
 }
 
 /**
@@ -772,6 +788,7 @@ export function createActorMaterial(
   surface: ActorSurface,
   textures: SurfaceTextures = {},
   pivot: Vector3 = new Vector3(),
+  tileByInstanceScale = true,
 ): ActorMaterial {
   const map = textures.map ?? null;
   const normalMap = textures.normalMap ?? null;
@@ -852,7 +869,7 @@ export function createActorMaterial(
   // `applyCellTiling` is for. It reads none of the varyings that patch writes.
   const cellTiled = map !== null && !flameShell;
   if (cellTiled) {
-    patches.push("tiling");
+    patches.push(tileByInstanceScale ? "tiling-cells" : "tiling-mesh");
     Object.assign(uniforms, {
       uvTiling: { value: new Vector2(surface.uvTiling[0], surface.uvTiling[1]) },
       uvPan: { value: new Vector2(surface.uvPan[0], surface.uvPan[1]) },
@@ -917,7 +934,7 @@ export function createActorMaterial(
   if (patches.length) {
     material.onBeforeCompile = (shader) => {
       Object.assign(shader.uniforms, uniforms);
-      if (cellTiled) shader.vertexShader = applyCellTiling(shader.vertexShader);
+      if (cellTiled) shader.vertexShader = applyCellTiling(shader.vertexShader, tileByInstanceScale);
       if (animation) applyParticleAnimation(shader);
       else if (silhouette) applySilhouetteAlpha(shader);
       // Order against the next two does not matter: the ramp is the only one of

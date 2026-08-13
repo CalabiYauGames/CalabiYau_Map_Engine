@@ -15,6 +15,7 @@ import {
   sceneDepthAvailable,
   setSceneDepth,
   surfaceKey,
+  surfaceKeyForTiling,
 } from "../scene/actors/ActorMaterial";
 
 function surface(overrides: Partial<AssetPart> = {}): AssetPart {
@@ -391,6 +392,11 @@ describe("actor materials", () => {
       // shader, so stretching an actor must not fragment the batch.
       expect(surfaceKey(surface({ diffuse: "/Game/T.T" }))).toBe(surfaceKey(surface({ diffuse: "/Game/T.T" })));
     });
+
+    it("separates repeatable blocks from UV-unwrapped prefabs", () => {
+      const textured = surface({ diffuse: "/Game/T.T" });
+      expect(surfaceKeyForTiling(textured, true)).not.toBe(surfaceKeyForTiling(textured, false));
+    });
   });
 
   describe("per-cell tiling", () => {
@@ -421,6 +427,13 @@ describe("actor materials", () => {
       }
     });
 
+    it("keeps a prefab on its mesh UVs while preserving material tiling and pan", () => {
+      const patched = applyCellTiling(ShaderLib.standard.vertexShader, false);
+      expect(patched).toContain("vec2 cells = vec2( 1.0 );");
+      expect(patched).not.toContain("length( batchingMatrix[ 0 ].xyz )");
+      expect(patched).toContain("vec2 cellUv = uv * cells * uvTiling + uvPan * uvTime;");
+    });
+
     it("patches both shading models, and keeps their programs apart", () => {
       // three reuses a compiled program by cache key, and the stock key knows
       // nothing about `onBeforeCompile`, so a shared marker is what keeps a
@@ -438,6 +451,13 @@ describe("actor materials", () => {
       expect(compile(lit, ShaderLib.standard)).toContain("cellScale");
       expect(compile(unlit, ShaderLib.basic)).toContain("cellScale");
       expect(lit.customProgramCacheKey()).not.toBe(unlit.customProgramCacheKey());
+    });
+
+    it("keeps the block and prefab UV programs apart", () => {
+      const textured = surface({ diffuse: "/Game/T.T" });
+      const block = createActorMaterial(textured, { map: new Texture() });
+      const prefab = createActorMaterial(textured, { map: new Texture() }, undefined, false);
+      expect(block.customProgramCacheKey()).not.toBe(prefab.customProgramCacheKey());
     });
 
     it("hands the material its own tiling and scroll speed as uniforms", () => {
