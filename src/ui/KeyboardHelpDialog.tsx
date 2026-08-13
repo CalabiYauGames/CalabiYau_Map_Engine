@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import { Keyboard, X } from "lucide-react";
+import { useViewPreferencesStore } from "../state/viewPreferencesStore";
 import { isPrimaryButton } from "./pointerGuards";
 import { shouldOpenShortcutHelp, type ShortcutSection } from "./shortcuts";
 
@@ -12,6 +13,8 @@ interface KeyboardHelpDialogProps {
 /** The complete keyboard and pointer reference, reached globally with F2. */
 export function KeyboardHelpDialog({ open, sections, onClose }: KeyboardHelpDialogProps) {
   const dialogRef = useRef<HTMLElement>(null);
+  const showShortcutHints = useViewPreferencesStore((state) => state.showShortcutHints);
+  const setShowShortcutHints = useViewPreferencesStore((state) => state.setShowShortcutHints);
   useEffect(() => {
     if (!open) return;
     const returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -64,6 +67,15 @@ export function KeyboardHelpDialog({ open, sections, onClose }: KeyboardHelpDial
         </div>
         <button className="icon-button" type="button" title="关闭" aria-label="关闭" onClick={onClose}><X size={18} /></button>
       </header>
+      <label className="shortcut-hint-preference">
+        <span>显示右下角键位提示</span>
+        <input
+          className="setting-checkbox"
+          type="checkbox"
+          checked={showShortcutHints}
+          onChange={(event) => setShowShortcutHints(event.target.checked)}
+        />
+      </label>
       <div className="shortcut-help-body">
         {sections.map((section) => <section className="shortcut-help-section" key={section.id}>
           <h3>{section.title}</h3>

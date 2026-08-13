@@ -1,5 +1,6 @@
 import { Keyboard } from "lucide-react";
 import type { ShortcutEntry } from "./shortcuts";
+import { useViewPreferencesStore } from "../state/viewPreferencesStore";
 
 interface ContextShortcutHintsProps {
   items: readonly ShortcutEntry[];
@@ -8,6 +9,8 @@ interface ContextShortcutHintsProps {
 
 /** A short, state-aware subset of the full F2 reference over the viewport. */
 export function ContextShortcutHints({ items, onOpen }: ContextShortcutHintsProps) {
+  const visible = useViewPreferencesStore((state) => state.showShortcutHints);
+  if (!visible) return null;
   return <aside className="viewport-shortcuts" aria-label="当前可操作键位">
     <div className="viewport-shortcut-items">
       {items.map((item) => <span className="viewport-shortcut" key={item.id} title={item.action}>

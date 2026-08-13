@@ -207,8 +207,12 @@ input, textarea, .mono, .inspector dd, .settings-facts dd { user-select: text; }
 /* Keyboard reference: sections are plain bands in a dense two-column list,
    not cards inside a dialog. The body alone scrolls on short viewports. */
 .shortcut-help-backdrop { z-index: 70; }
-.shortcut-help-dialog { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; width: min(900px, 100%); max-height: min(700px, calc(100dvh - 32px)); overflow: hidden; border: 1px solid #45545b; border-radius: 6px; background: #1a2126; box-shadow: 0 18px 50px rgb(0 0 0 / 46%); }
+.shortcut-help-dialog { display: grid; grid-template-rows: auto auto minmax(0, 1fr) auto; width: min(900px, 100%); max-height: min(700px, calc(100dvh - 32px)); overflow: hidden; border: 1px solid #45545b; border-radius: 6px; background: #1a2126; box-shadow: 0 18px 50px rgb(0 0 0 / 46%); }
 .shortcut-help-title { display: flex; align-items: center; gap: 9px; color: #82d4c9; }
+.shortcut-hint-preference { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 40px; padding: 8px 16px; border-bottom: 1px solid #2b353c; background: #171f24; color: #cbd8da; cursor: pointer; font-size: 12px; }
+.shortcut-hint-preference .setting-checkbox { flex: 0 0 auto; }
+.viewport-stage:not(:has(.viewport-shortcuts)) .viewport-dock { bottom: 12px; }
+.viewport-stage:not(:has(.viewport-shortcuts)):has(.viewport-dock:not(.viewport-dock--transform)) .viewport-dock--transform { bottom: 52px; }
 .shortcut-help-body { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-content: start; min-height: 0; overflow: auto; }
 .shortcut-help-section { min-width: 0; padding: 14px 16px 16px; border-bottom: 1px solid #2b353c; }
 .shortcut-help-section:nth-child(odd) { border-right: 1px solid #2b353c; }
@@ -663,6 +667,8 @@ kbd { display: inline-block; min-width: 18px; padding: 1px 5px; border: 1px soli
   .viewport-shortcut-help { padding: 0 6px; }
   .viewport-dock { right: 8px; bottom: 50px; }
   .viewport-dock--transform { bottom: 90px; max-width: calc(100% - 16px); overflow-x: auto; }
+  .viewport-stage:not(:has(.viewport-shortcuts)) .viewport-dock { bottom: 8px; }
+  .viewport-stage:not(:has(.viewport-shortcuts)):has(.viewport-dock:not(.viewport-dock--transform)) .viewport-dock--transform { bottom: 48px; }
   .shortcut-help-dialog { max-height: calc(100dvh - 20px); }
   .shortcut-help-list > div { grid-template-columns: minmax(96px, .62fr) minmax(0, 1fr); }
   .shortcut-help-footer > span { display: none; }
