@@ -65,6 +65,8 @@ export interface SurfaceMaterial {
   /** Multiplied into the texture's alpha before the cut-out test. */
   opacity: number;
   texture: TextureImage | null;
+  /** False when an opaque material uses the texture alpha as a data channel. */
+  textureAlpha?: boolean;
 }
 
 /**
@@ -334,26 +336,27 @@ function sampleTexture(texture: TextureImage, u: number, v: number, out: Float64
 
 const WHITE_MATERIAL: SurfaceMaterial = { color: [255, 255, 255], opacity: 1, texture: null };
 
+type MeshVoxelVisitor = (
+  triangle: number,
+  index: number,
+  red: number,
+  green: number,
+  blue: number,
+) => void;
+
 /**
- * Rasterize a triangle mesh into a voxel field.
- *
- * Every voxel a triangle passes through is marked, and every marked voxel takes
- * the average of the surface colour over the samples that reached it. Voxels
- * outside `size` are dropped rather than clamped: the caller sized the grid
- * from the model's own bounds, so anything outside it is float slop at the top
- * face, not geometry.
+ * Visit every visible triangle/voxel hit using the exact raster rules shared by
+ * colour voxelization and adaptive ownership. Keeping this as one traversal is
+ * important: a seam cannot be a plate-owned voxel in one pass and a fallback
+ * voxel in another because of a different nudge, alpha sample, or SAT edge.
  */
-export function voxelizeMesh(
+function forEachMeshVoxel(
   geometry: ModelGeometry,
   materials: readonly SurfaceMaterial[],
   size: VoxelGridSize,
   options: VoxelizeOptions,
-): VoxelField {
-  const count = size.x * size.y * size.z;
-  if (!(count > 0)) throw new Error("体素网格尺寸必须为正。");
-  const kind = new Uint8Array(count);
-  const sums = new Float32Array(count * 3);
-  const hits = new Uint32Array(count);
+  visit: MeshVoxelVisitor,
+): number {
   const barycentric = new Float64Array(3);
   const texel = new Float64Array(4);
   const strideY = size.x;
@@ -369,17 +372,14 @@ export function voxelizeMesh(
     let bx = geometry.positions[at + 3], by = geometry.positions[at + 4], bz = geometry.positions[at + 5];
     let cx = geometry.positions[at + 6], cy = geometry.positions[at + 7], cz = geometry.positions[at + 8];
 
-    // The normal, and the nudge along it that puts a boundary face on its own
-    // side of the boundary. A triangle with no area has no normal to aim by and
-    // covers nothing, so it is dropped rather than guessed at.
     const ux = bx - ax, uy = by - ay, uz = bz - az;
     const vx = cx - ax, vy = cy - ay, vz = cz - az;
     const nx = uy * vz - uz * vy;
     const ny = uz * vx - ux * vz;
     const nz = ux * vy - uy * vx;
-    const length = Math.hypot(nx, ny, nz);
-    if (!(length > 0)) { degenerate += 1; continue; }
-    const shift = (towardsSolid * NORMAL_NUDGE) / length;
+    const magnitude = Math.hypot(nx, ny, nz);
+    if (!(magnitude > 0)) { degenerate += 1; continue; }
+    const shift = (towardsSolid * NORMAL_NUDGE) / magnitude;
     const sx = -nx * shift, sy = -ny * shift, sz = -nz * shift;
     ax += sx; ay += sy; az += sz;
     bx += sx; by += sy; bz += sz;
@@ -419,7 +419,7 @@ export function voxelizeMesh(
             red *= texel[0];
             green *= texel[1];
             blue *= texel[2];
-            alpha *= texel[3];
+            if (material.textureAlpha !== false) alpha *= texel[3];
           }
           if (geometry.vertexColors) {
             const colorAt = triangle * 9;
@@ -433,17 +433,41 @@ export function voxelizeMesh(
             }
           }
           if (options.alphaThreshold >= 0 && alpha * 255 <= options.alphaThreshold) continue;
-
-          const index = x + y * strideY + z * strideZ;
-          kind[index] = VOXEL_SURFACE;
-          sums[index * 3] += red;
-          sums[index * 3 + 1] += green;
-          sums[index * 3 + 2] += blue;
-          hits[index] += 1;
+          visit(triangle, x + y * strideY + z * strideZ, red, green, blue);
         }
       }
     }
   }
+  return degenerate;
+}
+
+/**
+ * Rasterize a triangle mesh into a voxel field.
+ *
+ * Every voxel a triangle passes through is marked, and every marked voxel takes
+ * the average of the surface colour over the samples that reached it. Voxels
+ * outside `size` are dropped rather than clamped: the caller sized the grid
+ * from the model's own bounds, so anything outside it is float slop at the top
+ * face, not geometry.
+ */
+export function voxelizeMesh(
+  geometry: ModelGeometry,
+  materials: readonly SurfaceMaterial[],
+  size: VoxelGridSize,
+  options: VoxelizeOptions,
+): VoxelField {
+  const count = size.x * size.y * size.z;
+  if (!(count > 0)) throw new Error("体素网格尺寸必须为正。");
+  const kind = new Uint8Array(count);
+  const sums = new Float32Array(count * 3);
+  const hits = new Uint32Array(count);
+  const degenerate = forEachMeshVoxel(geometry, materials, size, options, (_triangle, index, red, green, blue) => {
+    kind[index] = VOXEL_SURFACE;
+    sums[index * 3] += red;
+    sums[index * 3 + 1] += green;
+    sums[index * 3 + 2] += blue;
+    hits[index] += 1;
+  });
 
   const colors = new Uint8Array(count * 3);
   let surface = 0;
@@ -457,6 +481,47 @@ export function voxelizeMesh(
   }
 
   return { size, kind, colors, surface, interior: 0, degenerate };
+}
+
+/**
+ * Attribute rasterized surface voxels to adaptive patches.
+ *
+ * `trianglePatches[n] >= 0` assigns triangle `n` to that patch; negative means
+ * the triangle stays on the fallback path. The result is `-1` for no hit,
+ * `-2` for a fallback/mixed seam, or the unique patch id which alone hit the
+ * voxel. Only that last state is safe for an atomic plate-for-voxel swap.
+ */
+export function rasterizeTriangleOwners(
+  geometry: ModelGeometry,
+  materials: readonly SurfaceMaterial[],
+  size: VoxelGridSize,
+  options: VoxelizeOptions,
+  trianglePatches: ArrayLike<number>,
+  onPatchConflict?: (patch: number, index: number) => void,
+): Int32Array {
+  if (trianglePatches.length < geometry.triangleCount) {
+    throw new Error("triangle patch array is smaller than the mesh");
+  }
+  const count = size.x * size.y * size.z;
+  if (!(count > 0)) throw new Error("体素网格尺寸必须为正。");
+  const owners = new Int32Array(count).fill(-1);
+  forEachMeshVoxel(geometry, materials, size, options, (triangle, index) => {
+    const patch = trianglePatches[triangle];
+    const current = owners[index];
+    if (patch < 0) {
+      if (current >= 0) onPatchConflict?.(current, index);
+      owners[index] = -2;
+    } else if (current === -2) {
+      onPatchConflict?.(patch, index);
+    } else if (current >= 0 && current !== patch) {
+      onPatchConflict?.(current, index);
+      onPatchConflict?.(patch, index);
+      owners[index] = -2;
+    } else if (current === -1) {
+      owners[index] = patch;
+    }
+  });
+  return owners;
 }
 
 /* -------------------------------------------------------------------------- *

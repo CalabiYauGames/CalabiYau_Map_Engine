@@ -259,6 +259,8 @@ export interface ItemCatalogEntry {
   order: number;
   maxCount: number;
   unlockType: string;
+  /** Native map persistence mode used when this item is saved. */
+  transformMode: 1 | 2 | 3;
   /** The cooked texture the game's build menu draws; `icon-v1` is baked from it. */
   icon: string;
   /**
@@ -316,7 +318,7 @@ export interface ItemParamScale {
 }
 
 export interface ItemCatalog {
-  schemaVersion: 5;
+  schemaVersion: 6;
   sourceSha256: string;
   itemCount: number;
   items: ItemCatalogEntry[];

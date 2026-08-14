@@ -7,12 +7,17 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { readActorHeader, readActorRecord } from "../data/ActorRecordReader";
 import type {
   ActorSpec,
+  AxisAlignedBatch,
   BlockBatch,
   BoxBatch,
   EditPlan,
+  OrientedBoxBatch,
   PlateBatch,
 } from "../data/compileInWorker";
 import type { WasmBuildRequest } from "../data/ugc/wasmProtocol";
+import { ueRotationToQuaternion } from "../editor/transform";
+import { planBatches, planModel } from "../tools/modelVoxel/planModel";
+import type { SparseVoxels } from "../tools/modelVoxel/voxelize";
 import { loadWasmPack, type WasmPack } from "./wasmPackHarness";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -68,6 +73,27 @@ function boxes(): BoxBatch {
   };
 }
 
+function orientedBoxes(): OrientedBoxBatch {
+  return {
+    kind: "oriented-boxes",
+    positions: Float32Array.of(100, 200, 300, -50, 25, 75),
+    scales: Float32Array.of(1, 2, 3, 0.25, 0.5, 0.75),
+    rotations: Float32Array.of(10, 20, 30, -35, 80, -15),
+    colors: Uint8Array.of(1, 2, 3, 250, 128, 64),
+    itemIds: Uint16Array.of(7, 134),
+  };
+}
+
+function axisAlignedBoxes(): AxisAlignedBatch {
+  return {
+    kind: "axis-aligned",
+    positions: Float32Array.of(100, 200, 300, -50, 25, 75),
+    scales: Uint8Array.of(1, 2, 3, 4, 5, 255),
+    colors: Uint8Array.of(1, 2, 3, 250, 128, 64),
+    itemIds: Uint16Array.of(63, 5),
+  };
+}
+
 function compact(
   cell: [number, number, number],
   itemId = 1,
@@ -79,6 +105,20 @@ function compact(
     itemId,
     ...(actorId === undefined ? {} : { actorId }),
     color,
+  };
+}
+
+function axisAligned(
+  location: [number, number, number],
+  scale: [number, number, number],
+  itemId = 63,
+  actorId?: number,
+): ActorSpec {
+  return {
+    transform: { mode: 3, location, scale },
+    itemId,
+    ...(actorId === undefined ? {} : { actorId }),
+    color: null,
   };
 }
 
@@ -192,6 +232,123 @@ describe("protected UGC WASM pack", () => {
     expectVector(boxB.position, [0.5, 0.75, -0.25]);
     expectVector(boxB.scale, [0.25, 0.75, 0.5]);
     expect(boxB.itemId).toBe(134);
+  });
+
+  it("round-trips a horizontally mirrored Item 7 as a positive mode-2 transform", () => {
+    const rotation: [number, number, number] = [0.0932, 188.7221, -92.1474];
+    const written = pack.build({
+      target: "blank",
+      actors: [{
+        transform: {
+          mode: 2,
+          location: [5050, 9950, 1408.1585],
+          scale: [1, 1, 3.2666],
+          rotation,
+        },
+        itemId: 7,
+        color: [12, 34, 56],
+        params: [4, 5],
+      }],
+      options: OPTIONS,
+    });
+    const compiled = pack.compile(written.bytes, "mirrored slope");
+    const record = readActorRecord(compiled.loadedScene.actors, 0);
+
+    expect(record).toMatchObject({ itemId: 7, transformMode: 2, hasColor: true });
+    expectVector(record.position, [-50.5, 14.081585, -99.5]);
+    expectVector(record.scale, [1, 3.2666, 1]);
+    expect(record.scale.every((axis) => axis > 0)).toBe(true);
+    expectVector(record.quaternion, ueRotationToQuaternion(rotation));
+    expect(compiled.loadedScene.manifest.customParams).toEqual([{ index: 0, values: [4, 5] }]);
+  });
+
+  it("round-trips an arbitrary-size full-size model as dyed Item 7 mode-2 actors", () => {
+    const voxels: SparseVoxels = {
+      size: { x: 2, y: 3, z: 4 },
+      cells: Uint16Array.from(Array.from({ length: 24 }, (_, index) => [
+        index % 2,
+        Math.floor(index / 2) % 3,
+        Math.floor(index / 6),
+      ]).flat()),
+      colors: Uint8Array.from({ length: 24 * 3 }, (_, index) => [64, 128, 255][index % 3]),
+      count: 24,
+    };
+    const plan = planModel({
+      source: { kind: "voxels", voxels },
+      orientation: { upAxis: "z", yawTurns: 0, mirror: false },
+      height: 0.2,
+      resolution: 4,
+      origin: { x: 2, y: 3, z: 4 },
+      palette: [],
+      plateCandidate: {
+        itemId: 7,
+        primitiveKind: "plate",
+        transformMode: 2,
+        surface: { base: [255, 255, 255], mask: 1 },
+      },
+      mapping: "clip",
+      grid: { x: 128, y: 128, z: 128 },
+      solid: false,
+      generationMode: "full-size",
+      merge: true,
+      maxSpan: 0,
+      levels: 0,
+      alphaThreshold: -1,
+    });
+    const written = pack.build({ target: "blank", batch: planBatches(plan), options: OPTIONS });
+    const record = readActorRecord(pack.compile(written.bytes, "full-size model").loadedScene.actors, 0);
+
+    expect(written.actorCount).toBe(1);
+    expect(record).toMatchObject({ itemId: 7, transformMode: 2, hasColor: true });
+    expectVector(record.position, [-2.1, 4.1, -3.075]);
+    expectVector(record.scale, [0.4, 0.2, 0.15]);
+    expectVector(record.quaternion, [0, 0, 0, 1]);
+    expectVector(record.color, [...plan.dyes].map((channel) => channel / 255));
+  });
+
+  it("writes a distinct free rotation for every oriented box", () => {
+    const written = pack.build({ target: "blank", batch: orientedBoxes(), options: OPTIONS });
+    const compiled = pack.compile(written.bytes, "oriented boxes");
+    const first = readActorRecord(compiled.loadedScene.actors, 0);
+    const second = readActorRecord(compiled.loadedScene.actors, 1);
+
+    expect(written.actorCount).toBe(2);
+    expectVector(first.position, [-1, 3, -2]);
+    expectVector(first.scale, [1, 3, 2]);
+    expectVector(first.quaternion, ueRotationToQuaternion([10, 20, 30]));
+    expectVector(second.position, [0.5, 0.75, -0.25]);
+    expectVector(second.scale, [0.25, 0.75, 0.5]);
+    expectVector(second.quaternion, ueRotationToQuaternion([-35, 80, -15]));
+    expect(second.itemId).toBe(134);
+  });
+
+  it("round-trips axis-aligned integer transforms without rotation", () => {
+    const actor = axisAligned([12.5, -20.25, 300.75], [2, 7, 255], 63, 40);
+    const written = pack.build({ target: "blank", actors: [actor], options: OPTIONS });
+    const record = readActorRecord(pack.compile(written.bytes, "axis aligned").loadedScene.actors, 0);
+
+    expect(written.actorCount).toBe(1);
+    expect(record).toMatchObject({ actorId: 40, itemId: 63, transformMode: 3 });
+    expectVector(record.position, [-0.125, 3.0075, 0.2025]);
+    expectVector(record.scale, [2, 255, 7]);
+    expectVector(record.quaternion, [0, 0, 0, 1]);
+  });
+
+  it("writes a batch of native axis-aligned integer transforms", () => {
+    const written = pack.build({ target: "blank", batch: axisAlignedBoxes(), options: OPTIONS });
+    const compiled = pack.compile(written.bytes, "axis-aligned batch");
+    const first = readActorRecord(compiled.loadedScene.actors, 0);
+    const second = readActorRecord(compiled.loadedScene.actors, 1);
+
+    expect(written.actorCount).toBe(2);
+    expect(first.transformMode).toBe(3);
+    expectVector(first.position, [-1, 3, -2]);
+    expectVector(first.scale, [1, 3, 2]);
+    expectVector(first.quaternion, [0, 0, 0, 1]);
+    expect(second.transformMode).toBe(3);
+    expectVector(second.position, [0.5, 0.75, -0.25]);
+    expectVector(second.scale, [4, 255, 5]);
+    expectVector(second.quaternion, [0, 0, 0, 1]);
   });
 
   it("writes mixed batches in order and preserves item parameter tails", () => {
@@ -344,10 +501,47 @@ describe("protected UGC WASM pack", () => {
     expect(manifest.customParams).toEqual([{ index: 0, values: [42] }]);
   });
 
+  it("edits a free transform into an axis-aligned integer transform", () => {
+    const original = pack.build({
+      target: "blank",
+      actors: [{
+        transform: { mode: 2, location: [10, 20, 30], scale: [1.5, 2.5, 3.5], rotation: [15, 30, 45] },
+        itemId: 63,
+        actorId: 50,
+        color: null,
+      }],
+      options: OPTIONS,
+    });
+    const edited = pack.build({
+      target: "edit",
+      sourceBytes: original.bytes,
+      plan: { edited: [{ index: 0, transform: { mode: 3, location: [-50.5, 75.25, 125.5], scale: [4, 9, 12] } }] },
+    });
+    const record = readActorRecord(pack.compile(edited.bytes, "axis-aligned edit").loadedScene.actors, 0);
+
+    expect(edited).toMatchObject({ actorCount: 1, editedCount: 1 });
+    expect(record).toMatchObject({ actorId: 50, itemId: 63, transformMode: 3 });
+    expectVector(record.position, [0.505, 1.255, -0.7525]);
+    expectVector(record.scale, [4, 12, 9]);
+    expectVector(record.quaternion, [0, 0, 0, 1]);
+  });
+
   it("rejects malformed batches, contradictory edits, and invalid links", () => {
     expect(() => pack.build({
       target: "blank",
+      actors: [axisAligned([0, 0, 0], [1, 2.5, 3])],
+      options: OPTIONS,
+    })).toThrow(/mode 3 scale axis 1/);
+
+    expect(() => pack.build({
+      target: "blank",
       batch: { ...emptyBlocks(), cells: new Uint16Array(3) },
+      options: OPTIONS,
+    })).toThrow(/code 9/);
+
+    expect(() => pack.build({
+      target: "blank",
+      batch: { ...orientedBoxes(), rotations: new Float32Array(3) },
       options: OPTIONS,
     })).toThrow(/code 9/);
 

@@ -172,6 +172,22 @@ describe("voxelizing a mesh", () => {
     const kept = voxelizeMesh({ ...geometry, uvs: new Float32Array(geometry.triangleCount * 6) }, [material], { x: 1, y: 1, z: 1 }, OPAQUE);
     expect(kept.surface).toBe(1);
   });
+
+  it("keeps packed alpha on a material declared opaque", () => {
+    const pixels = new Uint8ClampedArray([255, 255, 255, 0]);
+    const material: SurfaceMaterial = {
+      color: [255, 255, 255], opacity: 1, textureAlpha: false,
+      texture: { pixels, width: 1, height: 1, repeat: false },
+    };
+    const geometry = geometryOf([boxMesh([0, 0, 0], [1, 1, 1])]);
+    const field = voxelizeMesh(
+      { ...geometry, uvs: new Float32Array(geometry.triangleCount * 6) },
+      [material],
+      { x: 1, y: 1, z: 1 },
+      { alphaThreshold: 128 },
+    );
+    expect(field.surface).toBe(1);
+  });
 });
 
 describe("filling what the surface encloses", () => {
@@ -314,10 +330,83 @@ describe("merging voxels into boxes", () => {
     }
   });
 
+  it("honours independent axis limits for each label", () => {
+    const labels = labelled((x) => (x < 2 ? 0 : 1));
+    const boxes = mergeVoxelBoxes(size, labels, {
+      maxSpansByLabel: Uint16Array.from([
+        1, 0, 2, // Label 0: split X and Z, leave Y unrestricted.
+        0, 2, 1, // Label 1: leave X unrestricted, split Y and Z.
+      ]),
+    });
+
+    expect(boxes.count).toBe(12);
+    for (let box = 0; box < boxes.count; box += 1) {
+      const label = boxes.labels[box];
+      const spans = [...boxes.sizes.subarray(box * 3, box * 3 + 3)];
+      if (label === 0) {
+        expect(spans[0]).toBeLessThanOrEqual(1);
+        expect(spans[1]).toBeLessThanOrEqual(4);
+        expect(spans[2]).toBeLessThanOrEqual(2);
+      } else {
+        expect(label).toBe(1);
+        expect(spans[0]).toBeLessThanOrEqual(2);
+        expect(spans[1]).toBeLessThanOrEqual(2);
+        expect(spans[2]).toBeLessThanOrEqual(1);
+      }
+    }
+    partitions(labels, boxes);
+  });
+
+  it("combines global and per-label limits using the smaller span", () => {
+    const labels = labelled(() => 0);
+    const boxes = mergeVoxelBoxes(size, labels, {
+      maxSpan: 3,
+      maxSpansByLabel: Uint16Array.from([2, 0, 4]),
+    });
+
+    expect(boxes.count).toBe(8);
+    for (let box = 0; box < boxes.count; box += 1) {
+      expect(boxes.sizes[box * 3]).toBeLessThanOrEqual(2);
+      expect(boxes.sizes[box * 3 + 1]).toBeLessThanOrEqual(3);
+      expect(boxes.sizes[box * 3 + 2]).toBeLessThanOrEqual(3);
+    }
+    partitions(labels, boxes);
+  });
+
+  it("treats zero and missing per-label spans as unrestricted", () => {
+    const labels = labelled(() => 0);
+    const boxes = mergeVoxelBoxes(size, labels, { maxSpansByLabel: Uint8Array.from([0]) });
+    expect(boxes.count).toBe(1);
+    expect([...boxes.sizes]).toEqual([4, 4, 4]);
+    partitions(labels, boxes);
+  });
+
   it("falls back to one box per voxel when merging is off", () => {
     const labels = labelled(() => 0);
     const boxes = mergeVoxelBoxes(size, labels, { merge: false });
     expect(boxes.count).toBe(64);
     partitions(labels, boxes);
+  });
+
+  it("can force selected labels to stretch while ordinary labels stay split", () => {
+    const labels = labelled((x) => (x < 2 ? 0 : 1));
+    const boxes = mergeVoxelBoxes(size, labels, {
+      merge: false,
+      forceMergeLabels: Uint8Array.from([0, 1]),
+    });
+    const first = [...boxes.labels].filter((label) => label === 0);
+    const second = [...boxes.labels].filter((label) => label === 1);
+    expect(first).toHaveLength(32);
+    expect(second).toHaveLength(1);
+    partitions(labels, boxes);
+  });
+
+  it("stops at the box budget before allocating an unbounded result", () => {
+    const labels = labelled((x, y, z) => (x + y + z) % 2);
+    for (const merge of [false, true]) {
+      expect(() => mergeVoxelBoxes(size, labels, { merge, maxBoxes: 63 }))
+        .toThrow(/需要至少 64 个方块，超过上限 63/);
+      expect(mergeVoxelBoxes(size, labels, { merge, maxBoxes: 64 }).count).toBe(64);
+    }
   });
 });

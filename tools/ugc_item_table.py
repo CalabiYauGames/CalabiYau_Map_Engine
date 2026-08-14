@@ -33,7 +33,7 @@ from typing import Any, Iterator, Sequence
 
 try:  # imported as `tools.ugc_item_table` by Map_Engine's parser adapter
     from .ue_package import (
-        PACKAGE_FILE_TAG,
+        PackageResolver,
         Reader,
         UAssetError,
         load_package,
@@ -45,7 +45,7 @@ try:  # imported as `tools.ugc_item_table` by Map_Engine's parser adapter
     )
 except ImportError:  # run directly, or with tools/ itself on sys.path
     from ue_package import (  # type: ignore[no-redef]
-        PACKAGE_FILE_TAG,
+        PackageResolver,
         Reader,
         UAssetError,
         load_package,
@@ -73,7 +73,24 @@ CHILD_PROPERTY = "ChildItemID"
 #: one of the item's own custom parameters.  See `read_param_scale`.
 SCALE_PARAM_PROPERTY = "UGCCustomParamScaleName"
 SCALE_RATIO_PROPERTY = "ScaleRatio"
-CATALOG_SCHEMA_VERSION = 5
+NO_INSTANCE_EXTEND_PROPERTY = "bNoInstanceExtend"
+CATALOG_SCHEMA_VERSION = 6
+MAX_BLUEPRINT_SUPER_DEPTH = 64
+
+# The native roots reached by all shipped UGC item Blueprints. Keep this an
+# explicit allow-list: a new actor class can have different persistence rules,
+# so silently assigning it the common mode would corrupt authored transforms.
+NATIVE_TRANSFORM_MODES = {
+    "/Script/PMGame.CyUGCAttributeActor": 2,
+    "/Script/PMGame.PMUGCSlideActor": 1,
+    "/Script/PMGame.PMUGCTriggerActor": 3,
+    "/Script/UGC.UGCAtomActor": 1,
+    "/Script/UGC.UGCPlaneActor": 2,
+    "/Script/UGC.UGCReferencePrefabActor": 1,
+    "/Script/UGC.UGCSKPrefabActor": 2,
+    "/Script/UGC.UGCSMPrefabActor": 1,
+    "/Script/UGC.UGCSMPrefabFunctionalActor": 2,
+}
 
 
 @dataclass(frozen=True)
@@ -123,6 +140,9 @@ class UGCItem:
     order: int
     max_count: int
     unlock_type: str
+    #: Native map Transform persistence mode resolved from the Blueprint class
+    #: hierarchy. Zero is internal-only until `_with_blueprint_facts` resolves it.
+    transform_mode: int = 0
     #: The `Texture2D` the game's build menu draws for this item, or "" when
     #: the row names none. `ItemIcon` and `ItemBigicon` are the same asset on
     #: every shipped row, so only one of them is carried.
@@ -147,6 +167,8 @@ class UGCItem:
     param_scale: ParamScale | None = None
 
     def as_json(self) -> dict[str, Any]:
+        if self.transform_mode not in (1, 2, 3):
+            raise UAssetError(f"ItemID {self.item_id} has no resolved transform mode")
         return {
             "id": self.item_id,
             "name": self.name,
@@ -157,6 +179,7 @@ class UGCItem:
             "order": self.order,
             "maxCount": self.max_count,
             "unlockType": self.unlock_type,
+            "transformMode": self.transform_mode,
             "icon": self.icon,
             "customProperty": list(self.custom_property),
             "customDefaults": list(self.custom_defaults),
@@ -250,7 +273,11 @@ def _check_rows_consumed(reader: Reader, uexp: bytes) -> None:
         )
 
 
-def read_blueprint_defaults(paks_root: Path, blueprint: str) -> dict[str, Any]:
+def read_blueprint_defaults(
+    paks_root: Path,
+    blueprint: str,
+    resolver: PackageResolver | None = None,
+) -> dict[str, Any]:
     """Return the class-default properties of a cooked Blueprint.
 
     A cooked `.uasset` keeps one `Default__<Class>_C` export holding the values
@@ -258,12 +285,11 @@ def read_blueprint_defaults(paks_root: Path, blueprint: str) -> dict[str, Any]:
     items is declared.  The graph does not survive the cook, but these do.
     """
 
-    base = resolve_package(paks_root, blueprint)
-    package = load_package(base)
+    package = resolver.load(blueprint) if resolver is not None else load_package(resolve_package(paks_root, blueprint))
     default = next((export for export in package.exports if export.object_name.startswith("Default__")), None)
     if default is None:
         return {}
-    uexp = base.with_suffix(".uexp").read_bytes()
+    uexp = package.uexp
     start = default.serial_offset - package.summary.total_header_size
     if start < 0 or start + default.serial_size > len(uexp):
         raise UAssetError(f"'{blueprint}' class defaults lie outside its .uexp")
@@ -271,7 +297,12 @@ def read_blueprint_defaults(paks_root: Path, blueprint: str) -> dict[str, Any]:
     return read_properties(reader, names=package.names)
 
 
-def read_param_scale(paks_root: Path | str, blueprint: str, attribute_ids: dict[str, int]) -> ParamScale | None:
+def read_param_scale(
+    paks_root: Path | str,
+    blueprint: str,
+    attribute_ids: dict[str, int],
+    resolver: PackageResolver | None = None,
+) -> ParamScale | None:
     """Find the component a custom parameter scales, and everything under it.
 
     A `CyUGCTransformScene` node in the Blueprint's construction script carries
@@ -287,11 +318,10 @@ def read_param_scale(paks_root: Path | str, blueprint: str, attribute_ids: dict[
     if not blueprint:
         return None
     root = Path(paks_root)
-    base = resolve_package(root, blueprint)
-    package = load_package(base)
+    package = resolver.load(blueprint) if resolver is not None else load_package(resolve_package(root, blueprint))
     if SCALE_PARAM_PROPERTY not in package.names:
         return None
-    uexp = base.with_suffix(".uexp").read_bytes()
+    uexp = package.uexp
     header = package.summary.total_header_size
     nodes: dict[str, dict[str, Any]] = {}
     for export in package.exports:
@@ -346,7 +376,11 @@ def read_param_scale(paks_root: Path | str, blueprint: str, attribute_ids: dict[
     )
 
 
-def read_relationships(paks_root: Path | str, blueprint: str) -> tuple[int, int]:
+def read_relationships(
+    paks_root: Path | str,
+    blueprint: str,
+    resolver: PackageResolver | None = None,
+) -> tuple[int, int]:
     """Return `(ConnectItemID, ChildItemID)` for one item's Blueprint.
 
     These are the two ways the game relates one placed actor to another, and
@@ -365,8 +399,115 @@ def read_relationships(paks_root: Path | str, blueprint: str) -> tuple[int, int]
 
     if not blueprint:
         return 0, 0
-    defaults = read_blueprint_defaults(Path(paks_root), blueprint)
+    defaults = read_blueprint_defaults(Path(paks_root), blueprint, resolver)
     return _int_value(defaults.get(CONNECT_PROPERTY)), _int_value(defaults.get(CHILD_PROPERTY))
+
+
+def _generated_class(package: Any, object_path: str) -> Any:
+    """Find the `BlueprintGeneratedClass` named by an object path."""
+
+    _, separator, object_name = object_path.partition(".")
+    if not separator or not object_name:
+        raise UAssetError(f"Blueprint path '{object_path}' names no object")
+    classes = tuple(package.exports_of_class("BlueprintGeneratedClass"))
+    # A table row names the Blueprint asset, whose generated class adds `_C`.
+    # A super import already names the generated class itself. Try exact first
+    # so a parent such as `Foo_C` does not accidentally become `Foo_C_C`.
+    for expected in (object_name, f"{object_name}_C"):
+        matches = [export for export in classes if export.object_name == expected]
+        if len(matches) == 1:
+            return matches[0]
+        if len(matches) > 1:
+            raise UAssetError(f"'{object_path}' has duplicate generated class '{expected}'")
+    raise UAssetError(
+        f"'{object_path}' has no matching BlueprintGeneratedClass "
+        f"(found {[export.object_name for export in classes]})"
+    )
+
+
+def _no_instance_extend_override(package: Any, generated_class: Any) -> bool | None:
+    """Return an explicitly serialized CDO override, or None if inherited."""
+
+    default_name = f"Default__{generated_class.object_name}"
+    defaults = [export for export in package.exports if export.object_name == default_name]
+    if not defaults:
+        return None
+    if len(defaults) != 1:
+        raise UAssetError(f"generated class '{generated_class.object_name}' has duplicate CDO exports")
+    tag = package.properties_of(defaults[0]).get(NO_INSTANCE_EXTEND_PROPERTY)
+    if tag is None:
+        return None
+    if tag.type_name != "BoolProperty" or not isinstance(tag.value, bool):
+        raise UAssetError(
+            f"{default_name}.{NO_INSTANCE_EXTEND_PROPERTY} is not a readable BoolProperty"
+        )
+    return tag.value
+
+
+def _resolve_transform_mode(
+    resolver: PackageResolver,
+    blueprint: str,
+) -> tuple[int, tuple[Path, ...]]:
+    """Resolve a Blueprint's mode and the cooked packages that decided it."""
+
+    if not blueprint:
+        raise UAssetError("item Blueprint path is empty")
+    package = resolver.load(blueprint)
+    generated_class = _generated_class(package, blueprint)
+    inherited_override: bool | None = None
+    visited: set[tuple[str, str]] = set()
+    package_paths: list[Path] = []
+
+    for _ in range(MAX_BLUEPRINT_SUPER_DEPTH):
+        package_path = Path(package.path)
+        if package_path not in package_paths:
+            package_paths.append(package_path)
+        identity = (str(package.path), generated_class.object_name)
+        if identity in visited:
+            raise UAssetError(f"Blueprint superclass cycle at '{generated_class.object_name}'")
+        visited.add(identity)
+        if inherited_override is None:
+            inherited_override = _no_instance_extend_override(package, generated_class)
+
+        super_index = generated_class.super_index
+        if super_index > 0:
+            if super_index > len(package.exports):
+                raise UAssetError(
+                    f"'{generated_class.object_name}' has invalid local superclass index {super_index}"
+                )
+            generated_class = package.exports[super_index - 1]
+            if package.export_class_name(generated_class) != "BlueprintGeneratedClass":
+                raise UAssetError(
+                    f"'{identity[1]}' local superclass '{generated_class.object_name}' is not a BlueprintGeneratedClass"
+                )
+            continue
+        if super_index == 0:
+            raise UAssetError(f"'{generated_class.object_name}' has no superclass")
+
+        parent = package.import_object_path(super_index)
+        if parent.startswith("/Script/"):
+            mode = NATIVE_TRANSFORM_MODES.get(parent)
+            if mode is None:
+                raise UAssetError(
+                    f"unknown native UGC root '{parent}' for Blueprint '{blueprint}'"
+                )
+            return (3 if inherited_override is True else mode), tuple(package_paths)
+        if not parent.startswith("/"):
+            raise UAssetError(
+                f"'{generated_class.object_name}' has unresolved superclass index {super_index}"
+            )
+        package = resolver.load(parent)
+        generated_class = _generated_class(package, parent)
+
+    raise UAssetError(
+        f"Blueprint '{blueprint}' exceeds {MAX_BLUEPRINT_SUPER_DEPTH} superclass levels"
+    )
+
+
+def resolve_transform_mode(resolver: PackageResolver, blueprint: str) -> int:
+    """Resolve a Blueprint's native root and its effective persistence mode."""
+
+    return _resolve_transform_mode(resolver, blueprint)[0]
 
 
 @dataclass(frozen=True)
@@ -571,7 +712,8 @@ def load_item_catalog(paks_root: Path | str) -> tuple[UGCItem, ...]:
     attributes = load_attribute_table(root, strings)
     items = read_item_table(uasset, uexp, strings, default_values(attributes))
     ids_by_name = {attribute.name: attribute.attribute_id for attribute in attributes if attribute.name}
-    return tuple(_with_blueprint_facts(root, item, ids_by_name) for item in items)
+    resolver = PackageResolver(root)
+    return tuple(_with_blueprint_facts(root, item, ids_by_name, resolver) for item in items)
 
 
 def load_attribute_table(paks_root: Path | str, strings: dict[str, str] | None = None) -> tuple[UGCAttribute, ...]:
@@ -589,17 +731,27 @@ def default_values(attributes: Sequence[UGCAttribute]) -> dict[int, float]:
     return {attribute.attribute_id: attribute.default_value for attribute in attributes}
 
 
-def _with_blueprint_facts(paks_root: Path, item: UGCItem, attribute_ids: dict[str, int]) -> UGCItem:
+def _with_blueprint_facts(
+    paks_root: Path,
+    item: UGCItem,
+    attribute_ids: dict[str, int],
+    resolver: PackageResolver,
+) -> UGCItem:
     """Everything about an item that only its cooked Blueprint knows."""
 
     try:
-        connect, child = read_relationships(paks_root, item.blueprint)
-        scale = read_param_scale(paks_root, item.blueprint, attribute_ids)
+        connect, child = read_relationships(paks_root, item.blueprint, resolver)
+        scale = read_param_scale(paks_root, item.blueprint, attribute_ids, resolver)
+        transform_mode = resolve_transform_mode(resolver, item.blueprint)
     except (UAssetError, OSError) as exc:
         raise UAssetError(f"ItemID {item.item_id}: cannot read '{item.blueprint}': {exc}") from exc
-    if connect == 0 and child == 0 and scale is None:
-        return item
-    return replace(item, connect_item_id=connect, child_item_id=child, param_scale=scale)
+    return replace(
+        item,
+        connect_item_id=connect,
+        child_item_id=child,
+        param_scale=scale,
+        transform_mode=transform_mode,
+    )
 
 
 def _item_strings(paks_root: Path, uasset: bytes | None = None, uexp: bytes | None = None) -> dict[str, str]:
@@ -621,23 +773,61 @@ def _item_strings(paks_root: Path, uasset: bytes | None = None, uexp: bytes | No
         return {}
 
 
-def catalog_source_sha256(paks_root: Path) -> str:
-    """Digest every cooked table the catalog is derived from.
+def _update_package_digest(digest: Any, root: Path, base: Path) -> None:
+    """Add one named `.uasset`/`.uexp` pair without concatenation ambiguity."""
+
+    resolved_root = root.resolve()
+    resolved_base = base.resolve()
+    try:
+        label = resolved_base.relative_to(resolved_root).as_posix()
+    except ValueError:
+        label = resolved_base.as_posix()
+    encoded_label = label.encode("utf-8")
+    digest.update(len(encoded_label).to_bytes(4, "little"))
+    digest.update(encoded_label)
+    for suffix in (".uasset", ".uexp"):
+        path = resolved_base.with_suffix(suffix)
+        if not path.is_file():
+            raise UAssetError(f"cooked package part does not exist: '{path}'")
+        payload = path.read_bytes()
+        digest.update(suffix.encode("ascii"))
+        digest.update(len(payload).to_bytes(8, "little"))
+        digest.update(payload)
+
+
+def catalog_source_sha256(
+    paks_root: Path,
+    items: Sequence[UGCItem] | None = None,
+) -> str:
+    """Digest every cooked package that can change the published catalog.
 
     The attribute table is in here because a change to a `Default` or a
     `ConversionRate` changes the bytes a placed actor is written with, so a
     catalog baked before that change is stale even though `UGCItem` did not move.
+    Each item's Blueprint superclass chain is included because its CDO and
+    native root decide `transformMode`; the item Blueprint also carries the
+    relationship and parameter-scale facts published beside that mode.
     """
 
     root = Path(paks_root)
     digest = hashlib.sha256()
+    table_bases: list[Path] = []
     for package in (ITEM_TABLE_PACKAGE, ATTRIBUTE_TABLE_PACKAGE):
         try:
-            base = _table_base(root, package)
+            table_bases.append(_table_base(root, package))
         except UAssetError:
             return ""
-        digest.update(base.with_suffix(".uasset").read_bytes())
-        digest.update(base.with_suffix(".uexp").read_bytes())
+    for base in table_bases:
+        _update_package_digest(digest, root, base)
+
+    resolved_items = tuple(items) if items is not None else load_item_catalog(root)
+    resolver = PackageResolver(root)
+    blueprint_bases: set[Path] = set()
+    for item in resolved_items:
+        _, dependencies = _resolve_transform_mode(resolver, item.blueprint)
+        blueprint_bases.update(dependencies)
+    for base in sorted(blueprint_bases, key=lambda path: path.as_posix().casefold()):
+        _update_package_digest(digest, root, base)
     return digest.hexdigest()
 
 
@@ -672,7 +862,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         items = load_item_catalog(arguments.paks)
         attributes = load_attribute_table(arguments.paks)
-        source_sha256 = catalog_source_sha256(Path(arguments.paks))
+        source_sha256 = catalog_source_sha256(Path(arguments.paks), items)
     except UAssetError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

@@ -45,6 +45,31 @@ export interface MergeOptions {
   maxSpan?: number;
   /** Off, every occupied voxel becomes its own box. */
   merge?: boolean;
+  /** Labels whose native transform mode can persist a stretched box. */
+  mergeableLabels?: Uint8Array;
+  /** Labels that still stretch when the ordinary merge switch is off. */
+  forceMergeLabels?: ArrayLike<number>;
+  /**
+   * Optional per-label, per-axis span limits in flat XYZ order.
+   *
+   * Label `n` reads indices `n * 3` through `n * 3 + 2`. Positive values
+   * further restrict `maxSpan`; zero, negative, and missing values add no
+   * limit. This lets callers honour format-specific scale ranges without
+   * reducing the span available to labels that can represent larger boxes.
+   */
+  maxSpansByLabel?: ArrayLike<number>;
+  /** Stop before producing more boxes than the map actor budget permits. */
+  maxBoxes?: number;
+}
+
+function positiveSpan(value: number | undefined): number {
+  return value !== undefined && value > 0 ? Math.floor(value) : Number.MAX_SAFE_INTEGER;
+}
+
+function boxLimit(value: number | undefined): number {
+  if (value === undefined || value === Number.POSITIVE_INFINITY) return Number.MAX_SAFE_INTEGER;
+  if (!Number.isFinite(value) || value < 0) throw new Error("maxBoxes must be a non-negative finite number");
+  return Math.floor(value);
 }
 
 /**
@@ -52,12 +77,12 @@ export interface MergeOptions {
  *
  * The result partitions the occupied set exactly: every occupied voxel is in
  * one box, no box holds an empty or differently labelled voxel, and no two
- * boxes overlap. `mergeVoxelBoxes` with `merge: false` is the degenerate cover
- * of one box per voxel, which is the same partition and a useful control.
+ * boxes overlap. With `merge: false`, labels not listed in `forceMergeLabels`
+ * use the degenerate one-box-per-voxel cover.
  */
 export function mergeVoxelBoxes(size: VoxelGridSize, labels: Int32Array, options: MergeOptions = {}): BoxSet {
   const merge = options.merge !== false;
-  const limit = options.maxSpan && options.maxSpan > 0 ? Math.floor(options.maxSpan) : Number.MAX_SAFE_INTEGER;
+  const globalLimit = positiveSpan(options.maxSpan);
   const strideY = size.x;
   const strideZ = size.x * size.y;
   const total = strideZ * size.z;
@@ -66,11 +91,29 @@ export function mergeVoxelBoxes(size: VoxelGridSize, labels: Int32Array, options
   let occupied = 0;
   for (let index = 0; index < total; index += 1) if (labels[index] >= 0) occupied += 1;
 
-  const mins = new Int32Array(occupied * 3);
-  const sizes = new Int32Array(occupied * 3);
-  const boxLabels = new Int32Array(occupied);
+  const maximumBoxes = boxLimit(options.maxBoxes);
+  let capacity = Math.min(occupied, maximumBoxes, 4096);
+  let mins = new Int32Array(capacity * 3);
+  let sizes = new Int32Array(capacity * 3);
+  let boxLabels = new Int32Array(capacity);
   const taken = new Uint8Array(total);
   let count = 0;
+
+  const ensureCapacity = (): void => {
+    if (count < capacity) return;
+    const nextCapacity = Math.min(occupied, maximumBoxes, Math.max(1, capacity * 2));
+    if (nextCapacity <= capacity) return;
+    const nextMins = new Int32Array(nextCapacity * 3);
+    const nextSizes = new Int32Array(nextCapacity * 3);
+    const nextLabels = new Int32Array(nextCapacity);
+    nextMins.set(mins);
+    nextSizes.set(sizes);
+    nextLabels.set(boxLabels);
+    mins = nextMins;
+    sizes = nextSizes;
+    boxLabels = nextLabels;
+    capacity = nextCapacity;
+  };
 
   const free = (index: number, label: number): boolean => taken[index] === 0 && labels[index] === label;
 
@@ -80,20 +123,30 @@ export function mergeVoxelBoxes(size: VoxelGridSize, labels: Int32Array, options
         const start = x + y * strideY + z * strideZ;
         const label = labels[start];
         if (label < 0 || taken[start]) continue;
+        if (count >= maximumBoxes) {
+          throw new Error(`需要至少 ${(count + 1).toLocaleString()} 个方块，超过上限 ${maximumBoxes.toLocaleString()}，请降低分辨率或开启合并。`);
+        }
+        ensureCapacity();
 
         let width = 1;
         let height = 1;
         let depth = 1;
-        if (merge) {
-          while (x + width < size.x && width < limit && free(start + width, label)) width += 1;
+        const mergeLabel = merge || (options.forceMergeLabels?.[label] ?? 0) !== 0;
+        if (mergeLabel && (options.mergeableLabels?.[label] ?? 1) !== 0) {
+          const spanOffset = label * 3;
+          const widthLimit = Math.min(globalLimit, positiveSpan(options.maxSpansByLabel?.[spanOffset]));
+          const heightLimit = Math.min(globalLimit, positiveSpan(options.maxSpansByLabel?.[spanOffset + 1]));
+          const depthLimit = Math.min(globalLimit, positiveSpan(options.maxSpansByLabel?.[spanOffset + 2]));
 
-          grow: while (y + height < size.y && height < limit) {
+          while (x + width < size.x && width < widthLimit && free(start + width, label)) width += 1;
+
+          grow: while (y + height < size.y && height < heightLimit) {
             const row = start + height * strideY;
             for (let step = 0; step < width; step += 1) if (!free(row + step, label)) break grow;
             height += 1;
           }
 
-          stack: while (z + depth < size.z && depth < limit) {
+          stack: while (z + depth < size.z && depth < depthLimit) {
             const slab = start + depth * strideZ;
             for (let row = 0; row < height; row += 1) {
               for (let step = 0; step < width; step += 1) {

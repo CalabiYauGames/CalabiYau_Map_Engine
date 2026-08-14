@@ -158,10 +158,29 @@ pub struct BoxBatch {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct OrientedBoxBatch {
+    pub positions: Vec<f32>,
+    pub scales: Vec<f32>,
+    pub rotations: Vec<f32>,
+    pub colors: Vec<u8>,
+    pub item_ids: Vec<u16>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct AxisAlignedBatch {
+    pub positions: Vec<f32>,
+    pub scales: Vec<u8>,
+    pub colors: Vec<u8>,
+    pub item_ids: Vec<u16>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub enum Batch {
     Blocks(BlockBatch),
     Plates(PlateBatch),
     Boxes(BoxBatch),
+    OrientedBoxes(OrientedBoxBatch),
+    AxisAligned(AxisAlignedBatch),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -175,6 +194,10 @@ pub enum TransformSpec {
         scale: [f64; 3],
         rotation: [f64; 3],
     },
+    AxisAligned {
+        location: [f64; 3],
+        scale: [u8; 3],
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -182,7 +205,7 @@ pub struct ActorSpec {
     pub transform: TransformSpec,
     pub item_id: f64,
     pub actor_id: Option<f64>,
-    /// `None` is the undyed colour `(255, 255, 255)`.
+    /// Linear dye quantised to bytes; `None` is undyed white `(255, 255, 255)`.
     pub color: Option<[f64; 3]>,
     /// Everything after the three dye floats.
     pub params: Option<Vec<f64>>,
@@ -443,6 +466,73 @@ fn encode_boxes(writer: &mut Writer, batch: &BoxBatch, params: &ParamTable<'_>) 
     Ok(count)
 }
 
+fn encode_oriented_boxes(
+    writer: &mut Writer,
+    batch: &OrientedBoxBatch,
+    params: &ParamTable<'_>,
+) -> Result<usize> {
+    let count = batch.item_ids.len();
+    checked_triples(batch.positions.len(), count, 0)?;
+    checked_triples(batch.scales.len(), count, 2)?;
+    checked_triples(batch.rotations.len(), count, 3)?;
+    checked_triples(batch.colors.len(), count, 1)?;
+    for actor in 0..count {
+        writer.write_u8(2)?;
+        for axis in 0..3 {
+            let position = batch.positions[actor * 3 + axis];
+            if !position.is_finite() {
+                return Err(invalid(WriterFault::NonFinite, usize_i64(actor)));
+            }
+            writer.write_f32(position)?;
+        }
+        for axis in 0..3 {
+            let scale = batch.scales[actor * 3 + axis];
+            if !scale.is_finite() {
+                return Err(invalid(WriterFault::NonFinite, usize_i64(actor)));
+            }
+            if scale == 0.0 {
+                return Err(invalid(WriterFault::ZeroScale, usize_i64(actor)));
+            }
+            writer.write_f32(scale)?;
+        }
+        for axis in 0..3 {
+            let rotation = batch.rotations[actor * 3 + axis];
+            if !rotation.is_finite() {
+                return Err(invalid(WriterFault::NonFinite, usize_i64(actor)));
+            }
+            writer.write_f32(rotation)?;
+        }
+        let item_id = batch.item_ids[actor];
+        write_batch_tail(writer, item_id, &batch.colors, actor, params.tail(item_id))?;
+    }
+    Ok(count)
+}
+
+fn encode_axis_aligned(
+    writer: &mut Writer,
+    batch: &AxisAlignedBatch,
+    params: &ParamTable<'_>,
+) -> Result<usize> {
+    let count = batch.item_ids.len();
+    checked_triples(batch.positions.len(), count, 0)?;
+    checked_triples(batch.scales.len(), count, 2)?;
+    checked_triples(batch.colors.len(), count, 1)?;
+    for actor in 0..count {
+        writer.write_u8(3)?;
+        for axis in 0..3 {
+            let position = batch.positions[actor * 3 + axis];
+            if !position.is_finite() {
+                return Err(invalid(WriterFault::NonFinite, usize_i64(actor)));
+            }
+            writer.write_f32(position)?;
+        }
+        writer.write_bytes(&batch.scales[actor * 3..actor * 3 + 3])?;
+        let item_id = batch.item_ids[actor];
+        write_batch_tail(writer, item_id, &batch.colors, actor, params.tail(item_id))?;
+    }
+    Ok(count)
+}
+
 fn encode_batches(batches: &[Batch], params: &ParamTable<'_>) -> Result<(Vec<u8>, usize)> {
     let mut writer = Writer::new();
     let mut total = 0_usize;
@@ -451,6 +541,8 @@ fn encode_batches(batches: &[Batch], params: &ParamTable<'_>) -> Result<(Vec<u8>
             Batch::Blocks(batch) => encode_blocks(&mut writer, batch, params)?,
             Batch::Plates(batch) => encode_plates(&mut writer, batch, params)?,
             Batch::Boxes(batch) => encode_boxes(&mut writer, batch, params)?,
+            Batch::OrientedBoxes(batch) => encode_oriented_boxes(&mut writer, batch, params)?,
+            Batch::AxisAligned(batch) => encode_axis_aligned(&mut writer, batch, params)?,
         };
         total = total
             .checked_add(count)
@@ -502,6 +594,14 @@ fn write_transform(writer: &mut Writer, transform: &TransformSpec, detail: i64) 
                 writer.write_f32(*value as f32)?;
             }
             Ok(())
+        }
+        TransformSpec::AxisAligned { location, scale } => {
+            finite3(location, detail)?;
+            writer.write_u8(3)?;
+            for value in location {
+                writer.write_f32(*value as f32)?;
+            }
+            writer.write_bytes(scale)
         }
     }
 }
@@ -1144,10 +1244,11 @@ pub fn apply_edits(source: &[u8], plan: &EditPlan, limits: &Limits) -> Result<Bu
 #[cfg(test)]
 mod tests {
     use super::{
-        ActorEdit, ActorSpec, Batch, BlankOptions, BlockBatch, EditPlan, ItemParam, LinkGroup,
-        Links, TransformSpec, WriterFault, append, apply_edits, build_blank_actors,
-        build_blank_batches,
+        ActorEdit, ActorSpec, AxisAlignedBatch, Batch, BlankOptions, BlockBatch, EditPlan,
+        ItemParam, LinkGroup, Links, OrientedBoxBatch, TransformSpec, WriterFault, append,
+        apply_edits, build_blank_actors, build_blank_batches, write_transform,
     };
+    use crate::binary::Writer;
     use crate::map::{self, Limits};
 
     fn one_block() -> Batch {
@@ -1210,6 +1311,103 @@ mod tests {
         let parsed = map::parse(&built.bytes, &Limits::default()).expect("parse built map");
         assert_eq!(parsed.actors[0].params, vec![1.0, 1.0, 1.0, 9.0]);
         assert_eq!(parsed.actors[0].transform.scale, [1.0, 0.0, 0.5]);
+    }
+
+    #[test]
+    fn oriented_box_batch_round_trips_per_actor_rotations() {
+        let built = build_blank_batches(
+            &[Batch::OrientedBoxes(OrientedBoxBatch {
+                positions: vec![100.0, 200.0, 300.0, -50.0, 25.0, 75.0],
+                scales: vec![1.0, 2.0, 3.0, 0.25, 0.5, 0.75],
+                rotations: vec![10.0, 20.0, 30.0, -35.0, 80.0, -15.0],
+                colors: vec![1, 2, 3, 250, 128, 64],
+                item_ids: vec![7, 134],
+            })],
+            &BlankOptions::default(),
+            &[],
+        )
+        .expect("build oriented boxes");
+        let parsed = map::parse(&built.bytes, &Limits::default()).expect("parse built map");
+
+        assert_eq!(parsed.actors.len(), 2);
+        assert_eq!(parsed.actors[0].transform.mode, 2);
+        assert_eq!(parsed.actors[0].transform.location, [100.0, 200.0, 300.0]);
+        assert_eq!(parsed.actors[0].transform.scale, [1.0, 2.0, 3.0]);
+        assert_eq!(parsed.actors[0].transform.rotation, [10.0, 20.0, 30.0]);
+        assert_eq!(parsed.actors[1].transform.rotation, [-35.0, 80.0, -15.0]);
+    }
+
+    #[test]
+    fn axis_aligned_transform_is_exactly_sixteen_bytes() {
+        let mut writer = Writer::new();
+        write_transform(
+            &mut writer,
+            &TransformSpec::AxisAligned {
+                location: [12.5, -20.25, 300.75],
+                scale: [2, 7, 255],
+            },
+            0,
+        )
+        .expect("write axis-aligned transform");
+        writer.write_u16(0xbeef).expect("write following field");
+
+        let bytes = writer.into_inner();
+        assert_eq!(bytes.len(), 18);
+        assert_eq!(bytes[0], 3);
+        assert_eq!(f32::from_le_bytes(bytes[1..5].try_into().unwrap()), 12.5);
+        assert_eq!(f32::from_le_bytes(bytes[5..9].try_into().unwrap()), -20.25);
+        assert_eq!(f32::from_le_bytes(bytes[9..13].try_into().unwrap()), 300.75);
+        assert_eq!(&bytes[13..16], &[2, 7, 255]);
+        assert_eq!(&bytes[16..], &0xbeefu16.to_le_bytes());
+    }
+
+    #[test]
+    fn axis_aligned_actor_round_trips_without_rotation() {
+        let built = build_blank_actors(
+            &[ActorSpec {
+                transform: TransformSpec::AxisAligned {
+                    location: [12.5, -20.25, 300.75],
+                    scale: [2, 7, 255],
+                },
+                item_id: 63.0,
+                actor_id: Some(40.0),
+                color: None,
+                params: None,
+            }],
+            &BlankOptions::default(),
+            &[],
+            &Links::default(),
+        )
+        .expect("build axis-aligned actor");
+        let parsed = map::parse(&built.bytes, &Limits::default()).expect("parse built map");
+        let transform = &parsed.actors[0].transform;
+        assert_eq!(transform.mode, 3);
+        assert_eq!(transform.location, [12.5, -20.25, 300.75]);
+        assert_eq!(transform.scale, [2.0, 7.0, 255.0]);
+        assert_eq!(transform.rotation, [0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn axis_aligned_batch_round_trips_integer_scales_without_rotation() {
+        let built = build_blank_batches(
+            &[Batch::AxisAligned(AxisAlignedBatch {
+                positions: vec![100.0, 200.0, 300.0, -50.0, 25.0, 75.0],
+                scales: vec![1, 2, 3, 4, 5, 255],
+                colors: vec![1, 2, 3, 250, 128, 64],
+                item_ids: vec![63, 5],
+            })],
+            &BlankOptions::default(),
+            &[],
+        )
+        .expect("build axis-aligned boxes");
+        let parsed = map::parse(&built.bytes, &Limits::default()).expect("parse built map");
+
+        assert_eq!(parsed.actors.len(), 2);
+        assert_eq!(parsed.actors[0].transform.mode, 3);
+        assert_eq!(parsed.actors[0].transform.location, [100.0, 200.0, 300.0]);
+        assert_eq!(parsed.actors[0].transform.scale, [1.0, 2.0, 3.0]);
+        assert_eq!(parsed.actors[0].transform.rotation, [0.0, 0.0, 0.0]);
+        assert_eq!(parsed.actors[1].transform.scale, [4.0, 5.0, 255.0]);
     }
 
     #[test]

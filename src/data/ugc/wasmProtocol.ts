@@ -43,6 +43,8 @@ const enum BatchKind {
   Blocks = 1,
   Plates = 2,
   Boxes = 3,
+  OrientedBoxes = 4,
+  AxisAligned = 5,
 }
 
 const DEFAULT_BLANK_OPTIONS: Readonly<BlankMapOptions> = {
@@ -423,6 +425,23 @@ function writeBatches(writer: BinaryWriter, batches: ActorBatches): void {
       writeNumber3(writer, batch.rotation);
       continue;
     }
+    if (batch.kind === "oriented-boxes") {
+      writer.writeU8(BatchKind.OrientedBoxes);
+      writer.writeF32Array(batch.positions);
+      writer.writeF32Array(batch.scales);
+      writer.writeF32Array(batch.rotations);
+      writer.writeU8Array(batch.colors);
+      writer.writeU16Array(batch.itemIds);
+      continue;
+    }
+    if (batch.kind === "axis-aligned") {
+      writer.writeU8(BatchKind.AxisAligned);
+      writer.writeF32Array(batch.positions);
+      writer.writeU8Array(batch.scales);
+      writer.writeU8Array(batch.colors);
+      writer.writeU16Array(batch.itemIds);
+      continue;
+    }
     writer.writeU8(BatchKind.Boxes);
     writer.writeF32Array(batch.positions);
     writer.writeF32Array(batch.scales);
@@ -465,9 +484,22 @@ function writeTransform(writer: BinaryWriter, transform: TransformSpec): void {
     writer.writeF64(transform.rotationIndex);
     return;
   }
-  writeNumber3(writer, transform.location);
-  writeNumber3(writer, transform.scale);
-  writeNumber3(writer, transform.rotation);
+  if (transform.mode === 2) {
+    writeNumber3(writer, transform.location);
+    writeNumber3(writer, transform.scale);
+    writeNumber3(writer, transform.rotation);
+    return;
+  }
+  writer.writeF32(transform.location[0]);
+  writer.writeF32(transform.location[1]);
+  writer.writeF32(transform.location[2]);
+  for (let axis = 0; axis < transform.scale.length; axis += 1) {
+    const value = transform.scale[axis];
+    if (!Number.isInteger(value) || value < 0 || value > 0xff) {
+      throw new RangeError(`mode 3 scale axis ${axis} does not fit a uint8 integer: ${value}`);
+    }
+    writer.writeU8(value);
+  }
 }
 
 function writeNumber3(writer: BinaryWriter, values: readonly [number, number, number]): void {

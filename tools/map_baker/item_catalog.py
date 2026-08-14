@@ -23,7 +23,7 @@ from .parser_adapter import ParserAdapterError, canonical_item_table_module
 
 
 ITEM_CATALOG_FILENAME = "items-v1.json"
-ITEM_CATALOG_SCHEMA_VERSION = 5
+ITEM_CATALOG_SCHEMA_VERSION = 6
 
 
 class ItemCatalogError(RuntimeError):
@@ -46,7 +46,7 @@ def read_item_catalog(paks_root: Path | str) -> dict[str, Any]:
     try:
         items = module.load_item_catalog(root)
         attributes = module.load_attribute_table(root)
-        source_sha256 = module.catalog_source_sha256(root)
+        source_sha256 = module.catalog_source_sha256(root, items)
     except ParserAdapterError:
         raise
     except Exception as exc:  # the canonical reader raises its own error type

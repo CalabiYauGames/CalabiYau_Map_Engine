@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import type { AssetMap, TextureLibraryIndex } from "../api/contracts";
 import { buildAssetLookup, type AssetLookup, type AssetPart } from "../api/loadAssetMap";
 import { blockBaseColors, partBaseColor, representativePart } from "../tools/imageMap/blockBase";
-import { defaultSurfaceFor } from "../tools/imageMap/paintBlocks";
+import { defaultAutoBlockItemIds, defaultSurfaceFor, recommendedItemIds } from "../tools/imageMap/paintBlocks";
 import { applyPaint, type Rgb } from "../tools/imageMap/paintFormula";import { partialDyeMasks, usePaintBlockStore } from "../state/paintBlockStore";
 import {
   UGCA_COLOR_OFFSET,
@@ -29,6 +29,13 @@ const SNOW = "/Game/T_Envi_BXJUCG_snow_01a_D.T_Envi_BXJUCG_snow_01a_D";
 const GLOW = "/Game/T_Glow.T_Glow";
 const GENERATED = resolve(dirname(fileURLToPath(import.meta.url)), "../../generated");
 
+describe("automatic block defaults", () => {
+  it("leaves glass available without selecting it by default", () => {
+    expect(recommendedItemIds()).toContain(63);
+    expect(defaultAutoBlockItemIds()).not.toContain(63);
+  });
+});
+
 /** Real values, from `python -m tools.map_baker textures`. */
 const AVERAGES = new Map<string, Rgb>([
   [STRUCTURAL, [111, 111, 107]],
@@ -49,6 +56,7 @@ function part(patch: Partial<AssetPart> = {}): AssetPart {
     ormPacking: "ORM",
     tint: [1, 1, 1],
     unlit: false,
+    characterSilhouette: false,
     uvTiling: [1, 1],
     uvPan: [0, 0],
     mask: "",

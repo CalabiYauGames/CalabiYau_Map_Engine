@@ -39,6 +39,11 @@ function reply(id: number, plan: ModelPlan): void {
   self.postMessage({ type: "planned", id, plan }, [
     plan.mins.buffer,
     plan.sizes.buffer,
+    plan.positions.buffer,
+    plan.scales.buffer,
+    plan.rotations.buffer,
+    plan.oriented.buffer,
+    plan.transformModes.buffer,
     plan.itemIds.buffer,
     plan.dyes.buffer,
     plan.rendered.buffer,

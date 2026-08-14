@@ -38,7 +38,7 @@ export interface PlateBatch {
   rotation: [number, number, number];
 }
 
-export type ActorBatch = BlockBatch | PlateBatch | BoxBatch;
+export type ActorBatch = BlockBatch | PlateBatch | BoxBatch | OrientedBoxBatch | AxisAlignedBatch;
 
 /**
  * Freely placed actors that each carry their own scale.
@@ -60,11 +60,40 @@ export interface BoxBatch {
 }
 
 /**
+ * Freely placed actors that each carry a complete free transform.
+ *
+ * Surface-fitting generators use this form because two adjacent primitives can
+ * share neither scale nor orientation. `rotations` is parallel to `positions`
+ * and `scales`, with one UE pitch/yaw/roll triple per actor.
+ */
+export interface OrientedBoxBatch {
+  kind: "oriented-boxes";
+  /** UE centimetre locations, three per actor. */
+  positions: Float32Array;
+  /** UE scale, three per actor. */
+  scales: Float32Array;
+  /** UE rotation in degrees, three per actor: pitch, yaw, roll. */
+  rotations: Float32Array;
+  colors: Uint8Array;
+  itemIds: Uint16Array;
+}
+
+/** Axis-aligned mode-3 actors with full float locations and byte scales. */
+export interface AxisAlignedBatch {
+  kind: "axis-aligned";
+  /** UE centimetre locations, three per actor. */
+  positions: Float32Array;
+  /** Three uint8 scale components per actor. */
+  scales: Uint8Array;
+  colors: Uint8Array;
+  itemIds: Uint16Array;
+}
+
+/**
  * One actor's placement, mirroring the protected core's flat protocol.
  *
- * Mode 1 is the compact grid record; mode 2 is the free transform anything off
- * the grid needs. The editor authors nothing else -- see the WASM writer for
- * why mode 3 is read but never written.
+ * Mode 1 is the compact grid record; mode 2 stores a complete free transform;
+ * mode 3 stores an axis-aligned volume with integer scale and no rotation.
  */
 export type TransformSpec =
   | { mode: 1; cell: [number, number, number]; rotationIndex: number }
@@ -75,13 +104,20 @@ export type TransformSpec =
     scale: [number, number, number];
     /** Unreal degrees: pitch, yaw, roll. */
     rotation: [number, number, number];
+  }
+  | {
+    mode: 3;
+    /** Unreal centimetres. */
+    location: [number, number, number];
+    /** Per-axis integer scale; every component must be in the uint8 range. */
+    scale: [number, number, number];
   };
 
 export interface ActorSpec {
   transform: TransformSpec;
   itemId: number;
   actorId?: number;
-  /** Paint colour bytes, or null for an actor nobody has dyed (i.e. white). */
+  /** Linear dye quantised to bytes, or null for an actor nobody has dyed (i.e. white). */
   color: [number, number, number] | null;
   /** The item's custom-property floats, which follow the dye in the record. */
   params?: number[];
@@ -242,6 +278,12 @@ export function compileMapFile(fileBytes: ArrayBuffer, displayName: string, sign
 function batchBuffers(batch: ActorBatch): ArrayBufferLike[] {
   if (batch.kind === "blocks") return [batch.cells.buffer, batch.colors.buffer, batch.itemIds.buffer];
   if (batch.kind === "plates") return [batch.positions.buffer, batch.colors.buffer, batch.itemIds.buffer];
+  if (batch.kind === "oriented-boxes") {
+    return [batch.positions.buffer, batch.scales.buffer, batch.rotations.buffer, batch.colors.buffer, batch.itemIds.buffer];
+  }
+  if (batch.kind === "axis-aligned") {
+    return [batch.positions.buffer, batch.scales.buffer, batch.colors.buffer, batch.itemIds.buffer];
+  }
   return [batch.positions.buffer, batch.scales.buffer, batch.colors.buffer, batch.itemIds.buffer];
 }
 

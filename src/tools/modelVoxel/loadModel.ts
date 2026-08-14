@@ -21,10 +21,13 @@
  */
 
 import {
-  Box3,
   BufferGeometry,
   Color,
   ClampToEdgeWrapping,
+  type InstancedMesh,
+  LoadingManager,
+  type Material,
+  Matrix4,
   Mesh,
   MeshBasicMaterial,
   MeshStandardMaterial,
@@ -35,21 +38,51 @@ import {
 } from "three";
 import type { Rgb } from "../imageMap/paintFormula";
 import type { ModelGeometry, SparseVoxels, SurfaceMaterial } from "./voxelize";
-import type { UpAxis } from "./planModel";
+import { MAX_GRID_VOXELS, type UpAxis } from "./planModel";
 
 /** What every loader here can read, as lower-case extensions. */
 export const MODEL_EXTENSIONS = ["glb", "gltf", "obj", "stl", "fbx", "ply", "vox"] as const;
 
-export const MODEL_FILE_ACCEPT = MODEL_EXTENSIONS.map((extension) => `.${extension}`).join(",");
+/** A ZIP is a transport for a model and its sidecar buffers, materials and textures. */
+export const MODEL_ARCHIVE_EXTENSION = "zip";
+
+/** Files a supported model may reference and therefore need in one selection. */
+export const MODEL_SIDECAR_EXTENSIONS = [
+  "bin", "mtl", "png", "jpg", "jpeg", "webp", "bmp", "gif", "tif", "tiff", "tga",
+] as const;
+
+export const MODEL_FILE_ACCEPT = [...MODEL_EXTENSIONS, MODEL_ARCHIVE_EXTENSION, ...MODEL_SIDECAR_EXTENSIONS]
+  .map((extension) => `.${extension}`)
+  .join(",");
 
 /**
  * The most triangles one model may carry.
  *
- * Rasterization is linear in triangles, so this is a patience limit rather than
- * a memory one: a million-triangle scan takes seconds per solve, and the tool
- * re-solves on every slider drag.
+ * The collector allocates its typed arrays only after counting the scene, so a
+ * two-million-face scan no longer spends hundreds of megabytes on temporary JS
+ * number arrays. Four million still leaves room for the parser, the oriented
+ * copy in the worker and an eight-million-cell voxel grid in a normal browser
+ * process.
  */
-export const MAX_TRIANGLES = 1_500_000;
+export const MAX_TRIANGLES = 4_000_000;
+
+/** Bounds for archives, checked from the central directory before extraction. */
+export const MAX_ARCHIVE_COMPRESSED_BYTES = 268_435_456;
+export const MAX_ARCHIVE_ENTRIES = 4_096;
+export const MAX_ARCHIVE_EXPANDED_BYTES = 1_073_741_824;
+
+/**
+ * Bound MagicaVoxel before its compact chunks are parsed into objects or its
+ * XYZI records are expanded to cells and colours on the UI thread. The source
+ * voxel cap deliberately matches the largest target grid: denser sources could
+ * technically be downsampled, but retaining them would spend memory on detail
+ * this tool cannot put into a result. The file and chunk caps leave generous
+ * room for palettes, scene graphs and multi-model packs while rejecting inputs
+ * shaped to exhaust the browser before the voxel count can be checked.
+ */
+export const MAX_VOX_SOURCE_VOXELS = MAX_GRID_VOXELS;
+export const MAX_VOX_FILE_BYTES = 134_217_728;
+export const MAX_VOX_CHUNKS = 65_536;
 
 /** Textures are decoded once and sampled per voxel, so oversized ones only cost memory. */
 const MAX_TEXTURE_EDGE = 2048;
@@ -76,11 +109,485 @@ export interface LoadedModel {
   size: [number, number, number];
   /** Textures that were decoded, for the caller to report. */
   textures: number;
+  /** Sidecar files actually requested by the model loader. */
+  resources: number;
+  /** Referenced files that were absent or could not be decoded. */
+  missingResources: string[];
 }
 
 function extensionOf(name: string): string {
   const match = /\.([^.]+)$/.exec(name);
   return match ? match[1].toLowerCase() : "";
+}
+
+export function isModelFileName(name: string): boolean {
+  return (MODEL_EXTENSIONS as readonly string[]).includes(extensionOf(name));
+}
+
+export function isModelSourceFileName(name: string): boolean {
+  return isModelFileName(name) || extensionOf(name) === MODEL_ARCHIVE_EXTENSION;
+}
+
+/** Collapse browser, ZIP and exporter path spelling into one lookup form. */
+function normalizedPath(path: string): string {
+  let decoded = decodedPath(path);
+  decoded = decoded.replace(/^file:\/\/+/, "").replace(/^[a-z]:\//i, "").replace(/^\/+/, "");
+  const parts: string[] = [];
+  for (const part of decoded.split("/")) {
+    if (!part || part === ".") continue;
+    if (part === "..") parts.pop();
+    else parts.push(part);
+  }
+  return parts.join("/");
+}
+
+function decodedPath(path: string): string {
+  let decoded = path.split(/[?#]/, 1)[0].replace(/\\/g, "/");
+  try { decoded = decodeURIComponent(decoded); } catch { /* Keep the literal spelling. */ }
+  return decoded;
+}
+
+function directoryOf(path: string): string {
+  const slash = path.lastIndexOf("/");
+  return slash < 0 ? "" : path.slice(0, slash + 1);
+}
+
+function basenameOf(path: string): string {
+  const normalized = normalizedPath(path);
+  return normalized.slice(normalized.lastIndexOf("/") + 1);
+}
+
+/**
+ * Resolve a sidecar path the way exporters actually spell it.
+ *
+ * Exact and model-relative paths win. A unique basename is the final fallback
+ * for FBX files, which routinely retain an absolute path from the export PC
+ * even though the texture was delivered beside the model.
+ */
+export function resolveModelResourcePath(
+  paths: readonly string[],
+  primaryPath: string,
+  request: string,
+): string | null {
+  if (/^(?:data|blob):/i.test(request)) return request;
+  const rawRequest = decodedPath(request);
+  const normalized = normalizedPath(rawRequest);
+  const byPath = new Map(paths.map((path) => [normalizedPath(path).toLowerCase(), path]));
+  const rooted = /^\/?(?:file:\/\/|[a-z]:\/)/i.test(rawRequest);
+  const relative = rooted
+    ? normalized.toLowerCase()
+    : normalizedPath(`${directoryOf(normalizedPath(primaryPath))}${rawRequest}`).toLowerCase();
+  const exact = byPath.get(relative) ?? byPath.get(normalized.toLowerCase());
+  if (exact) return exact;
+
+  const wanted = basenameOf(normalized).toLowerCase();
+  let found: string | null = null;
+  for (const path of paths) {
+    if (basenameOf(path).toLowerCase() !== wanted) continue;
+    if (found !== null) return null;
+    found = path;
+  }
+  return found;
+}
+
+/** Prefer a root model in a bundle, but never guess between equally shallow models. */
+export function selectPrimaryModelPath(paths: readonly string[]): string | null {
+  const candidates = paths
+    .filter(isModelFileName)
+    .map((path) => ({ path, normalized: normalizedPath(path), depth: normalizedPath(path).split("/").length }));
+  if (candidates.length === 0) return null;
+  const shallowest = Math.min(...candidates.map((candidate) => candidate.depth));
+  const primary = candidates.filter((candidate) => candidate.depth === shallowest);
+  if (primary.length > 1) {
+    const names = primary
+      .map((candidate) => candidate.normalized)
+      .sort((left, right) => left.toLowerCase() < right.toLowerCase() ? -1 : left.toLowerCase() > right.toLowerCase() ? 1 : 0);
+    throw new Error(`找到多个同层级的主模型：${names.join("、")}。请只保留一个主模型，或把旁车模型放到更深的子目录。`);
+  }
+  return primary[0].path;
+}
+
+interface ModelSource {
+  path: string;
+  blob: Blob;
+}
+
+async function blobBuffer(blob: Blob): Promise<ArrayBuffer> {
+  if (typeof blob.arrayBuffer === "function") return blob.arrayBuffer();
+  return new Promise<ArrayBuffer>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(reader.error ?? new Error("读取文件失败。"));
+    reader.onload = () => resolve(reader.result as ArrayBuffer);
+    reader.readAsArrayBuffer(blob);
+  });
+}
+
+function filePath(file: File): string {
+  const relative = (file as File & { webkitRelativePath?: string }).webkitRelativePath;
+  return normalizedPath(relative || file.name);
+}
+
+function mimeTypeFor(path: string): string {
+  const extension = extensionOf(path);
+  if (extension === "png") return "image/png";
+  if (extension === "jpg" || extension === "jpeg") return "image/jpeg";
+  if (extension === "webp") return "image/webp";
+  if (extension === "bmp") return "image/bmp";
+  if (extension === "gif") return "image/gif";
+  if (extension === "gltf" || extension === "json") return "application/json";
+  return "application/octet-stream";
+}
+
+/**
+ * Recover ZIP names written by older Windows tools without the UTF-8 flag.
+ *
+ * fflate deliberately exposes those raw filename bytes as Latin-1 characters.
+ * Only reinterpret a name when the original is entirely byte-sized and the
+ * GB18030 result adds CJK text; ordinary UTF-8, ASCII and Western names remain
+ * untouched.
+ */
+export function repairLegacyZipPath(path: string): string {
+  if (!/[\u0080-\u00ff]/.test(path) || /[\u3400-\u9fff]/.test(path)) return path;
+  const codes = Array.from(path, (character) => character.charCodeAt(0));
+  if (codes.some((code) => code > 0xff)) return path;
+  try {
+    const decoded = new TextDecoder("gb18030", { fatal: true }).decode(Uint8Array.from(codes));
+    return /[\u3400-\u9fff]/.test(decoded) ? decoded : path;
+  } catch {
+    return path;
+  }
+}
+
+interface ZipEntry {
+  rawPath: string;
+  safePath: string;
+  directory: boolean;
+  compressedSize: number;
+  expandedSize: number;
+}
+
+const ZIP_CENTRAL_SIGNATURE = 0x02014b50;
+const ZIP_EOCD_SIGNATURE = 0x06054b50;
+const ZIP64_EOCD_SIGNATURE = 0x06064b50;
+const ZIP64_LOCATOR_SIGNATURE = 0x07064b50;
+const ZIP64_EXTRA_ID = 0x0001;
+const ZIP32_SENTINEL = 0xffffffff;
+
+function zipFailure(detail: string): never {
+  throw new Error(`ZIP 中央目录无效：${detail}`);
+}
+
+function uint16(view: DataView, offset: number): number {
+  if (offset < 0 || offset + 2 > view.byteLength) zipFailure("数据被截断。");
+  return view.getUint16(offset, true);
+}
+
+function uint32(view: DataView, offset: number): number {
+  if (offset < 0 || offset + 4 > view.byteLength) zipFailure("数据被截断。");
+  return view.getUint32(offset, true);
+}
+
+function uint64(view: DataView, offset: number): number {
+  const low = uint32(view, offset);
+  const high = uint32(view, offset + 4);
+  const value = high * 0x1_0000_0000 + low;
+  if (!Number.isSafeInteger(value)) zipFailure("ZIP64 数值超过浏览器可安全处理的范围。");
+  return value;
+}
+
+function addZipSize(total: number, value: number): number {
+  const next = total + value;
+  if (!Number.isSafeInteger(next)) zipFailure("展开大小超过浏览器可安全处理的范围。");
+  return next;
+}
+
+function findEndOfCentralDirectory(view: DataView): number {
+  const first = Math.max(0, view.byteLength - 65_557);
+  for (let offset = view.byteLength - 22; offset >= first; offset -= 1) {
+    if (uint32(view, offset) !== ZIP_EOCD_SIGNATURE) continue;
+    const commentLength = uint16(view, offset + 20);
+    if (offset + 22 + commentLength === view.byteLength) return offset;
+  }
+  return zipFailure("找不到结束记录。");
+}
+
+function zip64Value(
+  view: DataView,
+  extraOffset: number,
+  extraLength: number,
+  needExpanded: boolean,
+  needCompressed: boolean,
+): { expanded?: number; compressed?: number } {
+  const end = extraOffset + extraLength;
+  let at = extraOffset;
+  while (at + 4 <= end) {
+    const id = uint16(view, at);
+    const length = uint16(view, at + 2);
+    const valueAt = at + 4;
+    const valueEnd = valueAt + length;
+    if (valueEnd > end) zipFailure("ZIP64 扩展字段被截断。");
+    if (id === ZIP64_EXTRA_ID) {
+      let cursor = valueAt;
+      const result: { expanded?: number; compressed?: number } = {};
+      if (needExpanded) {
+        if (cursor + 8 > valueEnd) zipFailure("ZIP64 展开大小缺失。");
+        result.expanded = uint64(view, cursor);
+        cursor += 8;
+      }
+      if (needCompressed) {
+        if (cursor + 8 > valueEnd) zipFailure("ZIP64 压缩大小缺失。");
+        result.compressed = uint64(view, cursor);
+      }
+      return result;
+    }
+    at = valueEnd;
+  }
+  return zipFailure("条目缺少 ZIP64 扩展字段。");
+}
+
+/** Parse and bound the central directory before any output buffer is allocated. */
+export function inspectModelArchive(compressed: Uint8Array): ZipEntry[] {
+  if (compressed.byteLength > MAX_ARCHIVE_COMPRESSED_BYTES) {
+    throw new Error(`压缩包超过 ${(MAX_ARCHIVE_COMPRESSED_BYTES / 1_048_576).toLocaleString()} MB，已停止导入。`);
+  }
+  const view = new DataView(compressed.buffer, compressed.byteOffset, compressed.byteLength);
+  const eocd = findEndOfCentralDirectory(view);
+  const disk = uint16(view, eocd + 4);
+  const directoryDisk = uint16(view, eocd + 6);
+  let diskEntries = uint16(view, eocd + 8);
+  let entryCount = uint16(view, eocd + 10);
+  let directorySize = uint32(view, eocd + 12);
+  let directoryOffset = uint32(view, eocd + 16);
+  if (disk !== 0 || directoryDisk !== 0 || diskEntries !== entryCount) zipFailure("不支持多卷压缩包。");
+
+  const needsZip64 = diskEntries === 0xffff || entryCount === 0xffff
+    || directorySize === ZIP32_SENTINEL || directoryOffset === ZIP32_SENTINEL;
+  const locator = eocd - 20;
+  const hasZip64 = locator >= 0 && uint32(view, locator) === ZIP64_LOCATOR_SIGNATURE;
+  if (needsZip64 && !hasZip64) zipFailure("缺少 ZIP64 定位记录。");
+  if (hasZip64) {
+    if (uint32(view, locator + 4) !== 0 || uint32(view, locator + 16) !== 1) zipFailure("不支持多卷 ZIP64 压缩包。");
+    const zip64Eocd = uint64(view, locator + 8);
+    if (uint32(view, zip64Eocd) !== ZIP64_EOCD_SIGNATURE) zipFailure("缺少 ZIP64 结束记录。");
+    if (uint32(view, zip64Eocd + 16) !== 0 || uint32(view, zip64Eocd + 20) !== 0) zipFailure("不支持多卷 ZIP64 压缩包。");
+    diskEntries = uint64(view, zip64Eocd + 24);
+    entryCount = uint64(view, zip64Eocd + 32);
+    directorySize = uint64(view, zip64Eocd + 40);
+    directoryOffset = uint64(view, zip64Eocd + 48);
+    if (diskEntries !== entryCount) zipFailure("ZIP64 条目数量不一致。");
+  }
+
+  if (entryCount > MAX_ARCHIVE_ENTRIES) {
+    throw new Error(`压缩包文件数超过 ${MAX_ARCHIVE_ENTRIES.toLocaleString()}。`);
+  }
+  if (directoryOffset + directorySize > compressed.byteLength || !Number.isSafeInteger(directoryOffset + directorySize)) {
+    zipFailure("中央目录越界。");
+  }
+
+  const decoder = new TextDecoder();
+  const seen = new Map<string, string>();
+  const entries: ZipEntry[] = [];
+  let expanded = 0;
+  let at = directoryOffset;
+  for (let index = 0; index < entryCount; index += 1) {
+    if (uint32(view, at) !== ZIP_CENTRAL_SIGNATURE) zipFailure(`第 ${index + 1} 个条目头无效。`);
+    const flags = uint16(view, at + 8);
+    const compressed32 = uint32(view, at + 20);
+    const expanded32 = uint32(view, at + 24);
+    const nameLength = uint16(view, at + 28);
+    const extraLength = uint16(view, at + 30);
+    const commentLength = uint16(view, at + 32);
+    const next = at + 46 + nameLength + extraLength + commentLength;
+    if (next > directoryOffset + directorySize || next > compressed.byteLength) zipFailure("条目数据越过中央目录边界。");
+
+    const nameBytes = compressed.subarray(at + 46, at + 46 + nameLength);
+    const rawPath = (flags & 0x0800) !== 0
+      ? decoder.decode(nameBytes)
+      : Array.from(nameBytes, (byte) => String.fromCharCode(byte)).join("");
+    const safePath = normalizedPath(repairLegacyZipPath(rawPath));
+    const directory = /[\\/]$/.test(rawPath);
+    const needsExpanded64 = expanded32 === ZIP32_SENTINEL;
+    const needsCompressed64 = compressed32 === ZIP32_SENTINEL;
+    const zip64 = needsExpanded64 || needsCompressed64
+      ? zip64Value(view, at + 46 + nameLength, extraLength, needsExpanded64, needsCompressed64)
+      : {};
+    const compressedSize = zip64.compressed ?? compressed32;
+    const expandedSize = zip64.expanded ?? expanded32;
+    if (!safePath) zipFailure("条目路径规范化后为空。");
+    {
+      const key = safePath.toLowerCase();
+      const previous = seen.get(key);
+      if (previous !== undefined) {
+        throw new Error(`压缩包包含重复路径：${previous} 与 ${rawPath} 规范化后都为 ${safePath}。`);
+      }
+      seen.set(key, rawPath);
+    }
+    if (!directory) {
+      if (extensionOf(safePath) === "vox" && expandedSize > MAX_VOX_FILE_BYTES) {
+        throw new Error(
+          `压缩包里的 .vox 文件 ${safePath} 超过 ${(MAX_VOX_FILE_BYTES / 1_048_576).toLocaleString()} MB，已停止导入。`,
+        );
+      }
+      expanded = addZipSize(expanded, expandedSize);
+      if (expanded > MAX_ARCHIVE_EXPANDED_BYTES) throw new Error("压缩包解压后超过 1 GB，已停止导入。");
+    }
+    entries.push({ rawPath, safePath, directory, compressedSize, expandedSize });
+    at = next;
+  }
+  if (at !== directoryOffset + directorySize) zipFailure("中央目录大小与条目不一致。");
+  return entries;
+}
+
+async function unzipSource(source: ModelSource): Promise<ModelSource[]> {
+  let files: Record<string, Uint8Array<ArrayBuffer>>;
+  let entries: ZipEntry[];
+  try {
+    if (source.blob.size > MAX_ARCHIVE_COMPRESSED_BYTES) {
+      throw new Error(`压缩包超过 ${(MAX_ARCHIVE_COMPRESSED_BYTES / 1_048_576).toLocaleString()} MB，已停止导入。`);
+    }
+    const { unzip } = await import("fflate");
+    const compressed = new Uint8Array(await blobBuffer(source.blob));
+    entries = inspectModelArchive(compressed);
+    const filesByRawPath = new Map(entries.filter((entry) => !entry.directory).map((entry) => [entry.rawPath, entry]));
+    files = await new Promise<Record<string, Uint8Array<ArrayBuffer>>>((resolve, reject) => {
+      try {
+        unzip(compressed, {
+          filter: (info) => filesByRawPath.has(info.name),
+        }, (error, result) => error ? reject(error) : resolve(result));
+      } catch (error) {
+        reject(error);
+      }
+    });
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new Error(`无法解压模型 ZIP（${basenameOf(source.path)}）：${detail}`);
+  }
+
+  const outputs = new Map(Object.entries(files));
+  const extracted: ModelSource[] = [];
+  let actualExpanded = 0;
+  for (const entry of entries) {
+    if (entry.directory) continue;
+    const bytes = outputs.get(entry.rawPath);
+    if (!bytes) throw new Error(`无法解压模型 ZIP（${basenameOf(source.path)}）：缺少条目 ${entry.safePath}。`);
+    if (bytes.byteLength !== entry.expandedSize) {
+      throw new Error(
+        `无法解压模型 ZIP（${basenameOf(source.path)}）：条目 ${entry.safePath} 的实际大小与中央目录不一致。`,
+      );
+    }
+    actualExpanded = addZipSize(actualExpanded, bytes.byteLength);
+    if (actualExpanded > MAX_ARCHIVE_EXPANDED_BYTES) {
+      throw new Error(`无法解压模型 ZIP（${basenameOf(source.path)}）：实际解压内容超过 1 GB，已停止导入。`);
+    }
+    outputs.delete(entry.rawPath);
+    extracted.push({
+      path: entry.safePath,
+      blob: new Blob([bytes], { type: mimeTypeFor(entry.safePath) }),
+    });
+  }
+  if (outputs.size > 0) {
+    throw new Error(`无法解压模型 ZIP（${basenameOf(source.path)}）：解压结果包含中央目录之外的条目。`);
+  }
+  return extracted;
+}
+
+async function expandSources(files: readonly File[]): Promise<ModelSource[]> {
+  const sources = files.map((file) => ({ path: filePath(file), blob: file as Blob }));
+  const seen = new Map<string, string>();
+  for (const source of sources) {
+    const key = normalizedPath(source.path).toLowerCase();
+    const previous = seen.get(key);
+    if (previous !== undefined) {
+      throw new Error(`选择的文件包含重复路径：${previous} 与 ${source.path}。`);
+    }
+    seen.set(key, source.path);
+  }
+  const archives = sources.filter((source) => extensionOf(source.path) === MODEL_ARCHIVE_EXTENSION);
+  if (archives.length > 1) {
+    throw new Error(`一次只能导入一个模型 ZIP，当前选择了 ${archives.length} 个：${archives.map((source) => basenameOf(source.path)).join("、")}。`);
+  }
+  if (archives.length === 1 && sources.length > 1) {
+    throw new Error("模型 ZIP 不能与直接选择的模型或旁车文件混合导入；请只选择 ZIP，或改为直接选择全部文件。");
+  }
+  const expanded: ModelSource[] = [];
+  for (const source of sources) {
+    if (extensionOf(source.path) === MODEL_ARCHIVE_EXTENSION) expanded.push(...await unzipSource(source));
+    else expanded.push(source);
+  }
+  return expanded;
+}
+
+class ModelResources {
+  readonly used = new Set<string>();
+  readonly missing = new Set<string>();
+  private readonly urls = new Map<string, string>();
+  private readonly fallbackUrls = new Map<string, string>();
+  private readonly sourceByPath = new Map<string, ModelSource>();
+
+  constructor(readonly sources: readonly ModelSource[], readonly primaryPath: string) {
+    for (const source of sources) this.sourceByPath.set(normalizedPath(source.path).toLowerCase(), source);
+  }
+
+  find(request: string, relativeTo = this.primaryPath): ModelSource | null {
+    const path = resolveModelResourcePath(this.sources.map((source) => source.path), relativeTo, request);
+    if (!path || /^(?:data|blob):/i.test(path)) return null;
+    return this.sourceByPath.get(normalizedPath(path).toLowerCase()) ?? null;
+  }
+
+  async text(source: ModelSource): Promise<string> {
+    return new TextDecoder().decode(await blobBuffer(source.blob));
+  }
+
+  async prepare(): Promise<void> {
+    if (typeof URL.createObjectURL === "function") return;
+    await Promise.all(this.sources.map(async (source) => {
+      const bytes = new Uint8Array(await blobBuffer(source.blob));
+      let binary = "";
+      for (let at = 0; at < bytes.length; at += 0x8000) {
+        binary += String.fromCharCode(...bytes.subarray(at, at + 0x8000));
+      }
+      this.fallbackUrls.set(source.path, `data:${source.blob.type || mimeTypeFor(source.path)};base64,${btoa(binary)}`);
+    }));
+  }
+
+  url(request: string): string {
+    if (/^(?:data|blob):/i.test(request)) return request;
+    const source = this.find(request);
+    if (!source) {
+      this.missing.add(basenameOf(request) || request);
+      const extension = extensionOf(request);
+      // A missing colour texture can fall back to the material colour. Binary
+      // geometry/buffer data cannot, and letting the parser consume zero bytes
+      // only replaces this useful error with an opaque typed-array exception.
+      if (["png", "jpg", "jpeg", "webp", "bmp", "gif", "tif", "tiff", "tga"].includes(extension)) {
+        return "data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=";
+      }
+      throw new Error(`找不到模型引用的外部资源：${basenameOf(request) || request}`);
+    }
+    this.used.add(source.path);
+    const fallback = this.fallbackUrls.get(source.path);
+    if (fallback) return fallback;
+    let url = this.urls.get(source.path);
+    if (!url) {
+      url = URL.createObjectURL(source.blob);
+      this.urls.set(source.path, url);
+    }
+    return url;
+  }
+
+  failed(url: string): void {
+    for (const [path, objectUrl] of this.urls) {
+      if (objectUrl === url) {
+        this.missing.add(path);
+        return;
+      }
+    }
+  }
+
+  dispose(): void {
+    for (const url of this.urls.values()) URL.revokeObjectURL(url);
+    this.urls.clear();
+  }
 }
 
 /* -------------------------------------------------------------------------- *
@@ -144,6 +651,9 @@ function readMaterial(material: AnyMaterial, cache: Map<Texture, ReturnType<type
     color: materialColor((material as MeshStandardMaterial).color),
     opacity: material.transparent ? material.opacity : 1,
     texture,
+    // Exporters often pack masks or other material data in diffuse PNG alpha.
+    // Treat it as transparency only when the material explicitly opts in.
+    textureAlpha: material.transparent || material.alphaTest > 0,
   };
 }
 
@@ -152,12 +662,48 @@ function readMaterial(material: AnyMaterial, cache: Map<Texture, ReturnType<type
  * -------------------------------------------------------------------------- */
 
 interface Collected {
-  positions: number[];
-  uvs: number[];
-  colors: number[];
-  materials: number[];
+  positions: Float32Array;
+  uvs: Float32Array | null;
+  colors: Uint8Array | null;
+  materials: Uint16Array;
+  triangle: number;
+  low: [number, number, number];
+  high: [number, number, number];
+}
+
+interface SceneShape {
+  triangleCount: number;
   hasUvs: boolean;
   hasColors: boolean;
+}
+
+function groupsOf(geometry: BufferGeometry): { start: number; count: number; materialIndex: number }[] {
+  const position = geometry.getAttribute("position");
+  const index = geometry.getIndex();
+  if (!position) return [];
+  const available = index ? index.count : position.count;
+  const groups = geometry.groups.length > 0
+    ? geometry.groups
+    : [{ start: 0, count: available, materialIndex: 0 }];
+  return groups.map((group) => ({
+    start: Math.max(0, group.start),
+    count: Math.max(0, Math.min(group.count === Infinity ? available : group.count, available - group.start)),
+    materialIndex: group.materialIndex ?? 0,
+  }));
+}
+
+function measureScene(root: Object3D): SceneShape {
+  const shape: SceneShape = { triangleCount: 0, hasUvs: false, hasColors: false };
+  root.traverse((node) => {
+    const mesh = node as Mesh;
+    if (!mesh.isMesh || !mesh.visible) return;
+    const geometry = mesh.geometry as BufferGeometry;
+    const instances = (mesh as InstancedMesh).isInstancedMesh ? Math.max(0, (mesh as InstancedMesh).count) : 1;
+    shape.triangleCount += groupsOf(geometry).reduce((sum, group) => sum + Math.floor(group.count / 3), 0) * instances;
+    shape.hasUvs ||= geometry.hasAttribute("uv");
+    shape.hasColors ||= geometry.hasAttribute("color");
+  });
+  return shape;
 }
 
 /**
@@ -171,77 +717,120 @@ function linearToSrgbByte(value: number): number {
   return Math.round(channel * 255);
 }
 
-/** Append one mesh's triangles, in world space, to the running soup. */
-function collectMesh(mesh: Mesh, out: Collected, materials: SurfaceMaterial[], cache: Map<Texture, ReturnType<typeof decodeTexture>>): void {
+/** Append one mesh's triangles, in world space, to the pre-sized soup. */
+function collectMesh(
+  mesh: Mesh,
+  out: Collected,
+  materials: SurfaceMaterial[],
+  materialIndices: Map<Material, number>,
+  cache: Map<Texture, ReturnType<typeof decodeTexture>>,
+): void {
   const geometry = mesh.geometry as BufferGeometry;
   const position = geometry.getAttribute("position");
   if (!position) return;
   const uv = geometry.getAttribute("uv");
   const color = geometry.getAttribute("color");
   const index = geometry.getIndex();
-  const groups = geometry.groups.length > 0 ? geometry.groups : [{ start: 0, count: index ? index.count : position.count, materialIndex: 0 }];
+  const groups = groupsOf(geometry);
   const meshMaterials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
   const vertex = new Vector3();
+  const world = new Matrix4();
+  const instance = new Matrix4();
   mesh.updateWorldMatrix(true, false);
 
-  for (const group of groups) {
-    const source = meshMaterials[group.materialIndex ?? 0] ?? meshMaterials[0];
-    materials.push(readMaterial(source as AnyMaterial, cache));
-    const materialIndex = materials.length - 1;
-    const end = group.count === Infinity ? (index ? index.count : position.count) : group.start + group.count;
-    for (let at = group.start; at + 2 < end; at += 3) {
-      for (let corner = 0; corner < 3; corner += 1) {
-        const vertexIndex = index ? index.getX(at + corner) : at + corner;
-        vertex.fromBufferAttribute(position, vertexIndex).applyMatrix4(mesh.matrixWorld);
-        out.positions.push(vertex.x, vertex.y, vertex.z);
-        if (uv) {
-          out.uvs.push(uv.getX(vertexIndex), uv.getY(vertexIndex));
-          out.hasUvs = true;
-        } else {
-          out.uvs.push(0, 0);
-        }
-        if (color) {
-          out.colors.push(
-            linearToSrgbByte(color.getX(vertexIndex)),
-            linearToSrgbByte(color.getY(vertexIndex)),
-            linearToSrgbByte(color.getZ(vertexIndex)),
-          );
-          out.hasColors = true;
-        } else {
-          out.colors.push(255, 255, 255);
-        }
+  const instanced = (mesh as InstancedMesh).isInstancedMesh ? mesh as InstancedMesh : null;
+  const instanceCount = instanced ? Math.max(0, instanced.count) : 1;
+  for (let instanceIndex = 0; instanceIndex < instanceCount; instanceIndex += 1) {
+    if (instanced) {
+      instanced.getMatrixAt(instanceIndex, instance);
+      world.multiplyMatrices(mesh.matrixWorld, instance);
+    } else {
+      world.copy(mesh.matrixWorld);
+    }
+    for (const group of groups) {
+      const source = (meshMaterials[group.materialIndex] ?? meshMaterials[0]) as Material;
+      let materialIndex = materialIndices.get(source);
+      if (materialIndex === undefined) {
+        if (materials.length >= 65_536) throw new Error("模型材质超过 65,536 种，无法建立材质索引。");
+        materialIndex = materials.length;
+        materialIndices.set(source, materialIndex);
+        materials.push(readMaterial(source as AnyMaterial, cache));
       }
-      out.materials.push(materialIndex);
+      const end = group.start + group.count;
+      for (let at = group.start; at + 2 < end; at += 3) {
+        const triangle = out.triangle++;
+        for (let corner = 0; corner < 3; corner += 1) {
+          const vertexIndex = index ? index.getX(at + corner) : at + corner;
+          mesh.getVertexPosition(vertexIndex, vertex).applyMatrix4(world);
+          const positionAt = triangle * 9 + corner * 3;
+          out.positions[positionAt] = vertex.x;
+          out.positions[positionAt + 1] = vertex.y;
+          out.positions[positionAt + 2] = vertex.z;
+          out.low[0] = Math.min(out.low[0], vertex.x);
+          out.low[1] = Math.min(out.low[1], vertex.y);
+          out.low[2] = Math.min(out.low[2], vertex.z);
+          out.high[0] = Math.max(out.high[0], vertex.x);
+          out.high[1] = Math.max(out.high[1], vertex.y);
+          out.high[2] = Math.max(out.high[2], vertex.z);
+          if (out.uvs && uv) {
+            const uvAt = triangle * 6 + corner * 2;
+            out.uvs[uvAt] = uv.getX(vertexIndex);
+            out.uvs[uvAt + 1] = uv.getY(vertexIndex);
+          }
+          if (out.colors) {
+            out.colors[positionAt] = color ? linearToSrgbByte(color.getX(vertexIndex)) : 255;
+            out.colors[positionAt + 1] = color ? linearToSrgbByte(color.getY(vertexIndex)) : 255;
+            out.colors[positionAt + 2] = color ? linearToSrgbByte(color.getZ(vertexIndex)) : 255;
+          }
+        }
+        out.materials[triangle] = materialIndex;
+      }
     }
   }
 }
 
-function collectScene(root: Object3D): { geometry: ModelGeometry; materials: SurfaceMaterial[]; textures: number } {
-  const out: Collected = { positions: [], uvs: [], colors: [], materials: [], hasUvs: false, hasColors: false };
+function collectScene(root: Object3D): {
+  geometry: ModelGeometry;
+  materials: SurfaceMaterial[];
+  textures: number;
+  size: [number, number, number];
+} {
+  const shape = measureScene(root);
+  if (shape.triangleCount === 0) throw new Error("这个文件里没有可用的网格。");
+  if (shape.triangleCount > MAX_TRIANGLES) {
+    throw new Error(`模型有 ${shape.triangleCount.toLocaleString()} 个三角面，超过上限 ${MAX_TRIANGLES.toLocaleString()}，请先在建模软件里减面。`);
+  }
+  const out: Collected = {
+    positions: new Float32Array(shape.triangleCount * 9),
+    uvs: shape.hasUvs ? new Float32Array(shape.triangleCount * 6) : null,
+    colors: shape.hasColors ? new Uint8Array(shape.triangleCount * 9) : null,
+    materials: new Uint16Array(shape.triangleCount),
+    triangle: 0,
+    low: [Infinity, Infinity, Infinity],
+    high: [-Infinity, -Infinity, -Infinity],
+  };
   const materials: SurfaceMaterial[] = [];
+  const materialIndices = new Map<Material, number>();
   const cache = new Map<Texture, ReturnType<typeof decodeTexture>>();
   root.updateMatrixWorld(true);
   root.traverse((node) => {
     const mesh = node as Mesh;
     if (!mesh.isMesh || !mesh.visible) return;
-    collectMesh(mesh, out, materials, cache);
+    collectMesh(mesh, out, materials, materialIndices, cache);
   });
-  if (out.materials.length === 0) throw new Error("这个文件里没有可用的网格。");
-  if (out.materials.length > MAX_TRIANGLES) {
-    throw new Error(`模型有 ${out.materials.length.toLocaleString()} 个三角面，超过上限 ${MAX_TRIANGLES.toLocaleString()}，请先在建模软件里减面。`);
-  }
   let textures = 0;
   for (const decoded of cache.values()) if (decoded) textures += 1;
   return {
     geometry: {
-      positions: Float32Array.from(out.positions),
-      uvs: out.hasUvs ? Float32Array.from(out.uvs) : null,
-      vertexColors: out.hasColors ? Uint8Array.from(out.colors) : null,
-      materials: Uint16Array.from(out.materials),
-      triangleCount: out.materials.length,
+      positions: out.positions,
+      uvs: out.uvs,
+      vertexColors: out.colors,
+      materials: out.materials,
+      triangleCount: out.triangle,
     },
     materials,
     textures,
+    size: [out.high[0] - out.low[0], out.high[1] - out.low[1], out.high[2] - out.low[2]],
   };
 }
 
@@ -259,15 +848,98 @@ function collectScene(root: Object3D): { geometry: ModelGeometry; materials: Sur
  * Palette entries arrive as one little-endian word per colour, so the red
  * channel is the low byte.
  */
-function readVoxChunks(chunks: { size: { x: number; y: number; z: number }; data: Uint8Array; palette: number[] }[]): SparseVoxels {
+type VoxChunk = { size: { x: number; y: number; z: number }; data: Uint8Array; palette: number[] };
+
+const VOX_MAGIC = 542_658_390;
+const VOX_VERSION = 150;
+
+function voxFailure(detail: string): never {
+  throw new Error(`.vox 数据无效：${detail}`);
+}
+
+/**
+ * Walk MagicaVoxel's flat chunk stream without constructing per-chunk objects.
+ *
+ * Three's loader pushes an object for every SIZE chunk, so limiting only the
+ * parsed XYZI arrays is too late for a hostile file made from millions of tiny
+ * chunks. This pass bounds both dimensions and validates offsets first.
+ */
+export function inspectVoxSource(buffer: ArrayBuffer): { chunks: number; sourceVoxels: number } {
+  if (buffer.byteLength < 8) return voxFailure("文件头被截断。");
+  const bytes = new Uint8Array(buffer);
+  const view = new DataView(buffer);
+  if (view.getUint32(0, true) !== VOX_MAGIC) return voxFailure("文件标识不是 VOX。");
+  if (view.getUint32(4, true) !== VOX_VERSION) return voxFailure(`只支持版本 ${VOX_VERSION}。`);
+
+  let at = 8;
+  let chunks = 0;
+  let sourceVoxels = 0;
+  while (at < buffer.byteLength) {
+    if (at + 12 > buffer.byteLength) return voxFailure("chunk 头被截断。");
+    chunks += 1;
+    if (chunks > MAX_VOX_CHUNKS) {
+      throw new Error(`.vox chunk 数超过 ${MAX_VOX_CHUNKS.toLocaleString()}，已停止导入。`);
+    }
+    const id = String.fromCharCode(bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]);
+    const contentSize = view.getUint32(at + 4, true);
+    const childSize = view.getUint32(at + 8, true);
+    const contentAt = at + 12;
+    const contentEnd = contentAt + contentSize;
+    const childEnd = contentEnd + childSize;
+    if (!Number.isSafeInteger(childEnd) || contentEnd > buffer.byteLength || childEnd > buffer.byteLength) {
+      return voxFailure(`chunk ${id || "????"} 越过文件边界。`);
+    }
+    if (id === "XYZI") {
+      if (contentSize < 4) return voxFailure("XYZI chunk 缺少体素数量。");
+      const count = view.getUint32(contentAt, true);
+      sourceVoxels += count;
+      if (!Number.isSafeInteger(sourceVoxels) || sourceVoxels > MAX_VOX_SOURCE_VOXELS) {
+        throw new Error(
+          `.vox 包含 ${sourceVoxels.toLocaleString()} 个源体素，超过上限 ${MAX_VOX_SOURCE_VOXELS.toLocaleString()}，请先精简模型。`,
+        );
+      }
+      if (4 + count * 4 !== contentSize) return voxFailure("XYZI chunk 的声明长度与体素记录不一致。");
+    } else if (id === "SIZE" && contentSize < 12) {
+      return voxFailure("SIZE chunk 被截断。");
+    } else if (id === "RGBA" && contentSize !== 1_024) {
+      return voxFailure("RGBA chunk 的调色板长度无效。");
+    }
+    // Child chunks immediately follow the content and are therefore visited by
+    // subsequent iterations; childSize is used above only to validate bounds.
+    at = contentEnd;
+  }
+  return { chunks, sourceVoxels };
+}
+
+/** Validate compact XYZI byte counts before allocating the expanded arrays. */
+export function boundedVoxSourceCount(byteLengths: readonly number[]): number {
+  let total = 0;
+  for (const byteLength of byteLengths) {
+    if (!Number.isSafeInteger(byteLength) || byteLength < 0 || byteLength % 4 !== 0) {
+      throw new Error(".vox 的 XYZI 体素数据长度无效。");
+    }
+    total += byteLength / 4;
+    if (!Number.isSafeInteger(total) || total > MAX_VOX_SOURCE_VOXELS) {
+      throw new Error(
+        `.vox 包含 ${total.toLocaleString()} 个源体素，超过上限 ${MAX_VOX_SOURCE_VOXELS.toLocaleString()}，请先精简模型。`,
+      );
+    }
+  }
+  return total;
+}
+
+function readVoxChunks(chunks: VoxChunk[]): SparseVoxels {
   const usable = chunks.filter((chunk) => chunk?.data && chunk.size);
   if (usable.length === 0) throw new Error("这个 .vox 文件里没有体素数据。");
-  const size = {
-    x: Math.max(...usable.map((chunk) => chunk.size.x)),
-    y: Math.max(...usable.map((chunk) => chunk.size.y)),
-    z: Math.max(...usable.map((chunk) => chunk.size.z)),
-  };
-  const total = usable.reduce((sum, chunk) => sum + chunk.data.length / 4, 0);
+  const size = { x: 0, y: 0, z: 0 };
+  const byteLengths: number[] = [];
+  for (const chunk of usable) {
+    size.x = Math.max(size.x, chunk.size.x);
+    size.y = Math.max(size.y, chunk.size.y);
+    size.z = Math.max(size.z, chunk.size.z);
+    byteLengths.push(chunk.data.byteLength);
+  }
+  const total = boundedVoxSourceCount(byteLengths);
   const cells = new Uint16Array(total * 3);
   const colors = new Uint8Array(total * 3);
   let count = 0;
@@ -298,18 +970,84 @@ function readVoxChunks(chunks: { size: { x: number; y: number; z: number }; data
  * parser and an inflate -- and nobody who never opens this tool should be
  * downloading any of it, let alone all six for the one format they picked.
  */
-async function parseScene(extension: string, buffer: ArrayBuffer, text: () => Promise<string>): Promise<Object3D> {
+function trackedLoadingManager(resources: ModelResources): { manager: LoadingManager; idle(): Promise<void> } {
+  const manager = new LoadingManager();
+  manager.onError = (url) => resources.failed(url);
+  let pending = 0;
+  const waiters: (() => void)[] = [];
+  const start = manager.itemStart;
+  const end = manager.itemEnd;
+  manager.itemStart = (url) => {
+    pending += 1;
+    start(url);
+  };
+  manager.itemEnd = (url) => {
+    end(url);
+    pending = Math.max(0, pending - 1);
+    if (pending === 0) waiters.splice(0).forEach((resolve) => resolve());
+  };
+  manager.setURLModifier((url) => resources.url(url));
+  return {
+    manager,
+    async idle() {
+      // Loaders enqueue image requests synchronously while parsing. One task is
+      // enough for an image element to report a cache hit before we inspect it.
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      if (pending > 0) await new Promise<void>((resolve) => waiters.push(resolve));
+    },
+  };
+}
+
+async function parseScene(
+  extension: string,
+  source: ModelSource,
+  resources: ModelResources,
+): Promise<Object3D> {
+  const buffer = await blobBuffer(source.blob);
+  const loading = trackedLoadingManager(resources);
+  const basePath = directoryOf(source.path);
   if (extension === "glb" || extension === "gltf") {
     const { GLTFLoader } = await import("three/examples/jsm/loaders/GLTFLoader.js");
-    return (await new GLTFLoader().parseAsync(buffer, "")).scene;
+    const scene = (await new GLTFLoader(loading.manager).parseAsync(buffer, basePath)).scene;
+    await loading.idle();
+    return scene;
   }
   if (extension === "fbx") {
     const { FBXLoader } = await import("three/examples/jsm/loaders/FBXLoader.js");
-    return new FBXLoader().parse(buffer, "") as Object3D;
+    const scene = new FBXLoader(loading.manager).parse(buffer, basePath) as Object3D;
+    await loading.idle();
+    return scene;
   }
   if (extension === "obj") {
     const { OBJLoader } = await import("three/examples/jsm/loaders/OBJLoader.js");
-    return new OBJLoader().parse(await text());
+    const contents = await resources.text(source);
+    const libraries = Array.from(contents.matchAll(/^\s*mtllib\s+(.+?)\s*$/gim), (match) => match[1]);
+    const materialSources = libraries
+      .map((library) => resources.find(library, source.path))
+      .filter((candidate): candidate is ModelSource => candidate !== null);
+    const loader = new OBJLoader(loading.manager);
+    if (materialSources.length > 0) {
+      const { MTLLoader } = await import("three/examples/jsm/loaders/MTLLoader.js");
+      const creators = await Promise.all(materialSources.map(async (material) => {
+        resources.used.add(material.path);
+        return new MTLLoader(loading.manager).parse(await resources.text(material), directoryOf(material.path));
+      }));
+      // OBJLoader only asks its material provider to create a name. Delegating
+      // preserves each MTL's own base directory, which matters when two folders
+      // both contain an `albedo.png` that means a different file.
+      const materials = {
+        create(name: string): Material | undefined {
+          const creator = creators.find((candidate) => Object.prototype.hasOwnProperty.call(candidate.materialsInfo, name));
+          return creator?.create(name);
+        },
+      } as Parameters<typeof loader.setMaterials>[0];
+      loader.setMaterials(materials);
+    } else {
+      for (const library of libraries) resources.missing.add(library);
+    }
+    const scene = loader.parse(contents);
+    await loading.idle();
+    return scene;
   }
   if (extension === "stl") {
     const { STLLoader } = await import("three/examples/jsm/loaders/STLLoader.js");
@@ -318,7 +1056,6 @@ async function parseScene(extension: string, buffer: ArrayBuffer, text: () => Pr
   if (extension === "ply") {
     const { PLYLoader } = await import("three/examples/jsm/loaders/PLYLoader.js");
     const geometry = new PLYLoader().parse(buffer);
-    geometry.computeVertexNormals();
     return new Mesh(geometry, new MeshStandardMaterial({ vertexColors: geometry.hasAttribute("color") }));
   }
   throw new Error(`不支持的文件格式 .${extension}，可用：${MODEL_EXTENSIONS.join(" / ")}。`);
@@ -331,17 +1068,36 @@ async function parseScene(extension: string, buffer: ArrayBuffer, text: () => Pr
  * "Unexpected token < in JSON" for a mislabelled file, which tells a user
  * nothing they can act on.
  */
-export async function loadModelFile(file: File): Promise<LoadedModel> {
-  const extension = extensionOf(file.name);
-  const buffer = await file.arrayBuffer();
+export async function loadModelFiles(files: readonly File[]): Promise<LoadedModel> {
+  if (files.length === 0) throw new Error("没有选择模型文件。");
+  const sources = await expandSources(files);
+  const primaryPath = selectPrimaryModelPath(sources.map((source) => source.path));
+  if (!primaryPath) {
+    const archive = files.some((file) => extensionOf(file.name) === MODEL_ARCHIVE_EXTENSION);
+    throw new Error(archive
+      ? `压缩包里没有支持的模型，可用：${MODEL_EXTENSIONS.join(" / ")}。`
+      : `没有支持的模型文件，可用：${MODEL_EXTENSIONS.join(" / ")}。`);
+  }
+  const primary = sources.find((source) => source.path === primaryPath)!;
+  const extension = extensionOf(primary.path);
+  if (extension === "vox" && primary.blob.size > MAX_VOX_FILE_BYTES) {
+    throw new Error(
+      `.vox 文件超过 ${(MAX_VOX_FILE_BYTES / 1_048_576).toLocaleString()} MB，已停止导入。请先精简模型。`,
+    );
+  }
+  const resources = new ModelResources(sources, primary.path);
+  resources.used.add(primary.path);
+  await resources.prepare();
 
   if (extension === "vox") {
+    const buffer = await blobBuffer(primary.blob);
+    inspectVoxSource(buffer);
     const { VOXLoader } = await import("three/examples/jsm/loaders/VOXLoader.js");
-    const chunks = new VOXLoader().parse(buffer) as unknown as { size: { x: number; y: number; z: number }; data: Uint8Array; palette: number[] }[];
+    const chunks = new VOXLoader().parse(buffer) as unknown as VoxChunk[];
     if (!Array.isArray(chunks)) throw new Error("无法解析这个 .vox 文件，请确认它是 MagicaVoxel 150 版格式。");
     const voxels = readVoxChunks(chunks);
     return {
-      name: file.name,
+      name: basenameOf(primary.path),
       geometry: null,
       materials: [],
       voxels,
@@ -352,31 +1108,47 @@ export async function loadModelFile(file: File): Promise<LoadedModel> {
       triangleCount: 0,
       size: [voxels.size.x, voxels.size.y, voxels.size.z],
       textures: 0,
+      resources: 1,
+      missingResources: [],
     };
   }
 
   let scene: Object3D;
   try {
-    scene = await parseScene(extension, buffer, () => file.text());
+    scene = await parseScene(extension, primary, resources);
   } catch (error) {
+    resources.dispose();
     const detail = error instanceof Error ? error.message : String(error);
     throw new Error(`无法读取该模型（.${extension || "?"}）：${detail}`);
   }
 
-  const { geometry, materials, textures } = collectScene(scene);
-  const box = new Box3().setFromObject(scene);
-  const extent = box.getSize(new Vector3());
-  return {
-    name: file.name,
-    geometry,
-    materials,
-    voxels: null,
-    // glTF and FBX are Y-up by definition; OBJ, STL and PLY have no convention
-    // at all, and Y-up is the guess three itself makes.
-    upAxis: "y",
-    nativeResolution: null,
-    triangleCount: geometry.triangleCount,
-    size: [extent.x, extent.y, extent.z],
-    textures,
-  };
+  try {
+    const { geometry, materials, textures, size } = collectScene(scene);
+    return {
+      name: basenameOf(primary.path),
+      geometry,
+      materials,
+      voxels: null,
+      // glTF and FBX are Y-up by definition; OBJ, STL and PLY have no convention
+      // at all, and Y-up is the guess three itself makes.
+      upAxis: "y",
+      nativeResolution: null,
+      triangleCount: geometry.triangleCount,
+      size,
+      textures,
+      resources: resources.used.size,
+      missingResources: Array.from(resources.missing).sort(),
+    };
+  } finally {
+    resources.dispose();
+  }
+}
+
+/** Backward-compatible convenience for callers that truly have one file. */
+export async function loadModelFile(file: File): Promise<LoadedModel> {
+  if (!isModelSourceFileName(file.name)) {
+    const extension = extensionOf(file.name);
+    throw new Error(`不支持的文件格式 .${extension || "?"}，可用：${MODEL_EXTENSIONS.join(" / ")} / ZIP。`);
+  }
+  return loadModelFiles([file]);
 }

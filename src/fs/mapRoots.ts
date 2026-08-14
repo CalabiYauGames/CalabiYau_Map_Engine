@@ -351,9 +351,12 @@ export async function readAllowed(sourceId: string): Promise<boolean> {
 async function writeBytes(fileHandle: FileSystemFileHandle, bytes: Uint8Array): Promise<void> {
   const writable = await fileHandle.createWritable();
   try {
-    // A plain copy: `createWritable` rejects a view onto a shared buffer, and
-    // the caller's bytes may be one.
-    await writable.write(bytes.slice());
+    // Worker results already own a plain ArrayBuffer. Avoid copying the whole
+    // map again on the UI thread; only shared-buffer callers need normalising.
+    const writableBytes: Uint8Array<ArrayBuffer> = bytes.buffer instanceof ArrayBuffer
+      ? new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+      : bytes.slice();
+    await writable.write(writableBytes);
     await writable.close();
   } catch (error) {
     await writable.abort().catch(() => undefined);

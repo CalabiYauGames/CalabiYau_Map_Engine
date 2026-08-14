@@ -27,6 +27,8 @@ export interface PaintBlockDefaults extends PaintBlockSurface {
   fallbackName: string;
   /** Ranked first in the picker: known to be a plain, full-cell, dyeable block. */
   recommended: boolean;
+  /** Override whether a fresh auto-pick pool includes this recommended block. */
+  autoSelected?: boolean;
 }
 
 export const WHITE: Rgb = [255, 255, 255];
@@ -40,11 +42,12 @@ export const PAINT_BLOCK_DEFAULTS: PaintBlockDefaults[] = [
   { itemId: 121, fallbackName: "积雪块", base: [...WHITE] as Rgb, mask: 0.48, recommended: true },
   { itemId: 4, fallbackName: "可贴墙模块", base: [...WHITE] as Rgb, mask: 1, recommended: true },
   { itemId: 29, fallbackName: "可贴墙金属模块", base: [...WHITE] as Rgb, mask: 1, recommended: true },
-  { itemId: 63, fallbackName: "玻璃块", base: [...WHITE] as Rgb, mask: 1, recommended: true },
+  { itemId: 63, fallbackName: "玻璃块", base: [...WHITE] as Rgb, mask: 1, recommended: true, autoSelected: false },
   { itemId: 11, fallbackName: "空气墙", base: [...WHITE] as Rgb, mask: 1, recommended: false },
 ];
 
 const BY_ITEM_ID = new Map(PAINT_BLOCK_DEFAULTS.map((block) => [block.itemId, block]));
+const KNOWN_FALLBACK_NAMES = new Map<number, string>([[7, "斜坡"]]);
 
 /**
  * The surface to assume for an item nobody has measured.
@@ -71,8 +74,15 @@ export function recommendedItemIds(): number[] {
   return PAINT_BLOCK_DEFAULTS.filter((block) => block.recommended).map((block) => block.itemId);
 }
 
+/** Recommended blocks checked in a generator's auto-pick pool by default. */
+export function defaultAutoBlockItemIds(): number[] {
+  return PAINT_BLOCK_DEFAULTS
+    .filter((block) => block.autoSelected ?? block.recommended)
+    .map((block) => block.itemId);
+}
+
 export function fallbackNameFor(itemId: number): string {
-  return BY_ITEM_ID.get(itemId)?.fallbackName ?? `物品 ${itemId}`;
+  return BY_ITEM_ID.get(itemId)?.fallbackName ?? KNOWN_FALLBACK_NAMES.get(itemId) ?? `物品 ${itemId}`;
 }
 
 /**

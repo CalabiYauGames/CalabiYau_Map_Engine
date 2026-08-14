@@ -2,8 +2,9 @@ use crate::binary::{Error, ErrorCode, Reader, Result, Writer};
 use crate::map::{Group as MapGroup, Limits, Links as MapLinks};
 use crate::scene::{Bounds, CompileOutput};
 use crate::writer::{
-    self, ActorEdit, ActorSpec, Batch, BlankOptions, BlockBatch, BoxBatch, BuildOutput, EditPlan,
-    HeaderPatch, ItemParam, LinkGroup, Links, PlateBatch, TransformSpec,
+    self, ActorEdit, ActorSpec, AxisAlignedBatch, Batch, BlankOptions, BlockBatch, BoxBatch,
+    BuildOutput, EditPlan, HeaderPatch, ItemParam, LinkGroup, Links, OrientedBoxBatch, PlateBatch,
+    TransformSpec,
 };
 
 const MAGIC: &[u8; 4] = b"UGCW";
@@ -193,6 +194,14 @@ fn read_f64_3(reader: &mut Reader<'_>) -> Result<[f64; 3]> {
     Ok([reader.read_f64()?, reader.read_f64()?, reader.read_f64()?])
 }
 
+fn read_f32_3(reader: &mut Reader<'_>) -> Result<[f64; 3]> {
+    Ok([
+        f64::from(reader.read_f32()?),
+        f64::from(reader.read_f32()?),
+        f64::from(reader.read_f32()?),
+    ])
+}
+
 fn read_options(reader: &mut Reader<'_>) -> Result<BlankOptions> {
     Ok(BlankOptions {
         game_mode: reader.read_f64()?,
@@ -207,7 +216,7 @@ fn read_batches(reader: &mut Reader<'_>) -> Result<Vec<Batch>> {
     // Even an empty block batch needs its kind, three array lengths and a
     // rotation. This check prevents a tiny malformed frame from preallocating
     // a million large enum values before its first field is decoded.
-    let count = limited_count(reader, MAX_BATCHES, 21)?;
+    let count = limited_count(reader, MAX_BATCHES, 17)?;
     let mut batches = reserved_vec(count)?;
     for _ in 0..count {
         batches.push(match reader.read_u8()? {
@@ -230,6 +239,19 @@ fn read_batches(reader: &mut Reader<'_>) -> Result<Vec<Batch>> {
                 colors: read_u8_array(reader)?,
                 item_ids: read_u16_array(reader)?,
                 rotation: read_f64_3(reader)?,
+            }),
+            4 => Batch::OrientedBoxes(OrientedBoxBatch {
+                positions: read_f32_array(reader)?,
+                scales: read_f32_array(reader)?,
+                rotations: read_f32_array(reader)?,
+                colors: read_u8_array(reader)?,
+                item_ids: read_u16_array(reader)?,
+            }),
+            5 => Batch::AxisAligned(AxisAlignedBatch {
+                positions: read_f32_array(reader)?,
+                scales: read_u8_array(reader)?,
+                colors: read_u8_array(reader)?,
+                item_ids: read_u16_array(reader)?,
             }),
             kind => {
                 return Err(Error::new(
@@ -265,6 +287,10 @@ fn read_transform(reader: &mut Reader<'_>) -> Result<TransformSpec> {
             location: read_f64_3(reader)?,
             scale: read_f64_3(reader)?,
             rotation: read_f64_3(reader)?,
+        }),
+        3 => Ok(TransformSpec::AxisAligned {
+            location: read_f32_3(reader)?,
+            scale: [reader.read_u8()?, reader.read_u8()?, reader.read_u8()?],
         }),
         mode => Err(Error::new(
             ErrorCode::UnsupportedOperation,
@@ -307,8 +333,8 @@ fn read_actor(reader: &mut Reader<'_>) -> Result<ActorSpec> {
 }
 
 fn read_actors(reader: &mut Reader<'_>) -> Result<Vec<ActorSpec>> {
-    // Compact transform (33), item ID (8), and option mask (1).
-    let count = limited_count(reader, MAX_PROTOCOL_ENTRIES, 42)?;
+    // Axis-aligned transform (16), item ID (8), and option mask (1).
+    let count = limited_count(reader, MAX_PROTOCOL_ENTRIES, 25)?;
     let mut actors = reserved_vec(count)?;
     for _ in 0..count {
         actors.push(read_actor(reader)?);

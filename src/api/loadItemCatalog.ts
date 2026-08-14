@@ -4,7 +4,11 @@ import type { ItemAttribute, ItemCatalog, ItemCatalogEntry } from "./contracts";
 import type { ItemParamTable } from "../data/compileInWorker";
 
 export const ITEM_CATALOG_URL = "/artifacts/items-v1.json";
-const ITEM_CATALOG_SCHEMA = 5;
+const ITEM_CATALOG_SCHEMA = 6;
+
+function isTransformMode(value: unknown): value is ItemCatalogEntry["transformMode"] {
+  return value === 1 || value === 2 || value === 3;
+}
 
 export interface ItemLookup {
   byId: Map<number, ItemCatalogEntry>;
@@ -57,6 +61,14 @@ export async function loadItemCatalog(signal?: AbortSignal): Promise<ArtifactRes
     }
     if (!Array.isArray(catalog.items)) {
       return invalid("物品表缺少 items 字段，请重新运行 python -m tools.map_baker items");
+    }
+    const invalidModeIndex = catalog.items.findIndex((item) => (
+      !item || typeof item !== "object" || !isTransformMode(item.transformMode)
+    ));
+    if (invalidModeIndex >= 0) {
+      const item = catalog.items[invalidModeIndex] as Partial<ItemCatalogEntry> | null;
+      const itemLabel = Number.isInteger(item?.id) ? `物品 ${item?.id}` : `第 ${invalidModeIndex + 1} 项`;
+      return invalid(`物品表${itemLabel}的 transformMode 无效，请重新运行 python -m tools.map_baker items`);
     }
     return loaded(buildItemLookup(catalog));
   } catch (error) {

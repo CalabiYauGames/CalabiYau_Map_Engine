@@ -34,7 +34,7 @@ from .texture_baker import DEFAULT_MIP_CAP, TextureBakeError, bake_texture_libra
 
 
 def _default_output() -> Path:
-    return resolve_calabiyau_root() / "generated"
+    return resolve_calabiyau_root() / "Map_Engine" / "generated"
 
 
 def _parser() -> argparse.ArgumentParser:
