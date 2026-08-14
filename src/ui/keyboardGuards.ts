@@ -1,7 +1,7 @@
 /**
  * What the keyboard is allowed to do to the browser.
  *
- * The viewer is flown with the keyboard and edited with it: W and E move the
+ * The viewer is flown with the keyboard and edited with it: W and Space move the
  * camera, 1 to 4 pick a tool, Ctrl+S writes the map back. Sitting underneath
  * nearly every one of those is a browser command that fires at the same moment
  * -- Ctrl+S is "save this page", Ctrl+D is "bookmark it", Ctrl+F opens a find
@@ -44,6 +44,24 @@ const TEXT_ENTRY_TYPES = new Set(["email", "number", "password", "search", "tel"
 /** Controls that answer a bare Space, Enter or arrow key on their own. */
 const KEYED_CONTROLS = "a[href], button, details, input, select, summary, textarea, [contenteditable], [tabindex]";
 
+/** Whether a control, rather than the map viewport, owns this keyboard target. */
+export function isKeyboardControl(target: EventTarget | null): boolean {
+  return target instanceof Element && target.closest(KEYED_CONTROLS) !== null;
+}
+
+/**
+ * Whether global viewport commands must stand down.
+ *
+ * A window-level event can have a synthetic target even while a real control
+ * has focus, so both are checked. Dialog listeners still receive the event;
+ * this only tells the camera and editor not to act on the map behind them.
+ */
+export function viewportKeyboardBlocked(target: EventTarget | null): boolean {
+  return document.querySelector('[aria-modal="true"]') !== null
+    || isKeyboardControl(target)
+    || isKeyboardControl(document.activeElement);
+}
+
 /**
  * Browser commands worth taking even from a field.
  *
@@ -78,12 +96,13 @@ export interface GuardedKeystroke {
   target: EventTarget | null;
 }
 
-/** Whether a caret is showing in `target`, so the editing keys are its own. */
-function holdsCaret(target: EventTarget | null): boolean {
+/** Whether a caret is showing in `target`, so printable keys are its own. */
+export function isTextEntryTarget(target: EventTarget | null): boolean {
   if (target instanceof HTMLTextAreaElement) return true;
   if (target instanceof HTMLInputElement) return TEXT_ENTRY_TYPES.has(target.type);
-  // True for anything inside an editing host, not just the host itself.
-  return target instanceof HTMLElement && target.isContentEditable;
+  // Match descendants as well as the editing host itself.
+  return target instanceof Element
+    && target.closest('[contenteditable]:not([contenteditable="false"])') !== null;
 }
 
 /**
@@ -95,7 +114,7 @@ function holdsCaret(target: EventTarget | null): boolean {
  * the viewport, where the sole default left is to scroll something.
  */
 function answersKeysItself(target: EventTarget | null): boolean {
-  return target instanceof Element && target.closest(KEYED_CONTROLS) !== null;
+  return isKeyboardControl(target);
 }
 
 /**
@@ -115,7 +134,7 @@ function hasLiveSelection(): boolean {
 export function suppressesBrowserDefault(event: GuardedKeystroke): boolean {
   if (event.key === "Tab" || event.key === "F11") return false;
   const control = event.ctrlKey || event.metaKey;
-  if (holdsCaret(event.target)) {
+  if (isTextEntryTarget(event.target)) {
     // Alt is never touched over a field: AltGr reports as Ctrl+Alt, and it is
     // how a good part of Europe types the characters above the number row.
     if (event.altKey) return false;

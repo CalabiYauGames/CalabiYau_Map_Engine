@@ -141,9 +141,17 @@ export function clipBox(box: CellBox, grid: MapGrid): CellBox | null {
   return min.every((axis, index) => axis <= max[index]) ? { min, max } : null;
 }
 
-/** Whether a cell is on the box's outer shell rather than buried inside it. */
+/**
+ * Whether a cell is on the box's boundary rather than buried inside it.
+ *
+ * Axes only one cell thick do not make every cell a boundary: a flat 3 x 3
+ * region is a ring with an empty centre, just as a 3 x 3 x 3 region is a shell.
+ */
 export function onBoxShell(box: CellBox, cell: Cell): boolean {
-  return cell.some((axis, index) => axis === box.min[index] || axis === box.max[index]);
+  const extendedAxes = [0, 1, 2].filter((axis) => box.min[axis] < box.max[axis]);
+  return extendedAxes.length === 0 || extendedAxes.some((axis) => (
+    cell[axis] === box.min[axis] || cell[axis] === box.max[axis]
+  ));
 }
 
 /**

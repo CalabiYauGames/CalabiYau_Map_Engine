@@ -1,6 +1,8 @@
 import { Magnet, Move3D, RotateCw, Scale3D } from "lucide-react";
 import type { GizmoSnap, TransformMode } from "../../editor/gizmo";
+import type { TransformCapabilities } from "../../editor/actors";
 import { TRANSFORM_MODES } from "../../state/editorStore";
+import { shortcutLabel, useShortcutStore, type ShortcutCommandId } from "../../state/shortcutStore";
 
 interface TransformToggleProps {
   mode: TransformMode;
@@ -8,6 +10,7 @@ interface TransformToggleProps {
   snap: GizmoSnap;
   /** How many blocks the handles are standing on, so it can say when none are. */
   selectionCount: number;
+  capabilities: TransformCapabilities;
   onMode(mode: TransformMode): void;
   onSnapping(value: boolean): void;
 }
@@ -28,20 +31,18 @@ function snapLabel(mode: TransformMode, snap: GizmoSnap): string {
 }
 
 /**
- * The transformer's mode switch, beside the region toggle it shares a corner
- * with.
+ * The transformer's mode switch in the viewport corner.
  *
- * Three modes rather than three tools, for the same reason the region switch is
- * not a fifth tool: they do not change what a click *means* -- the transformer
- * is armed either way -- only which set of handles is offered. Putting them in
- * the top row would say a builder is choosing between five things when they are
- * choosing between two, and then between three.
+ * Three modes rather than three tools because they do not change what a click
+ * *means* -- the transformer is armed either way -- only which set of handles
+ * is offered.
  *
  * Over the viewport rather than in a panel because the answer is on the map:
  * the handles change under the cursor as the mode does, which is the whole
  * feedback loop. Only while the transformer is armed -- see `App`.
  */
 export function TransformToggle(props: TransformToggleProps) {
+  const bindings = useShortcutStore((state) => state.bindings);
   return <div className="viewport-dock viewport-dock--transform">
     {props.selectionCount === 0
       ? <span className="viewport-dock-note">选中方块后出现变换手柄</span>
@@ -52,19 +53,22 @@ export function TransformToggle(props: TransformToggleProps) {
         type="button"
         className={`viewport-dock-button${props.mode === mode.id ? " is-active" : ""}`}
         aria-pressed={props.mode === mode.id}
-        title={`${mode.label}（${mode.key}）：${mode.hint}`}
+        disabled={mode.id === "rotate"
+          ? !props.capabilities.rotateAxes.some(Boolean)
+          : mode.id === "scale" && !props.capabilities.scale}
+        title={`${mode.label}（${shortcutLabel(`transform-${mode.id}` as ShortcutCommandId, bindings)}）：${mode.hint}`}
         onClick={() => props.onMode(mode.id)}
       >
         {MODE_ICONS[mode.id]}
         <span>{mode.label}</span>
-        <kbd>{mode.key}</kbd>
+        <kbd>{shortcutLabel(`transform-${mode.id}` as ShortcutCommandId, bindings)}</kbd>
       </button>)}
     </div>
     <button
       type="button"
       className={`viewport-dock-button${props.snapping ? " is-active" : ""}`}
       aria-pressed={props.snapping}
-      title={`吸附：拖动时按 ${snapLabel(props.mode, props.snap)} 取整。按住 Alt 可临时关闭`}
+      title={`吸附：拖动时按 ${snapLabel(props.mode, props.snap)} 取整。按住 Ctrl 可临时关闭`}
       onClick={() => props.onSnapping(!props.snapping)}
     >
       <Magnet size={15} />

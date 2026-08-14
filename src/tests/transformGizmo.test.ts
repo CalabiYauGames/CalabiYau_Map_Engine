@@ -19,6 +19,7 @@
 
 import { PerspectiveCamera, Raycaster, Scene, Vector2 } from "three";
 import { describe, expect, it } from "vitest";
+import { transformCapabilities, type EditorTransform, type TransformCapabilities } from "../editor/actors";
 import type { TransformMode } from "../editor/gizmo";
 import { TransformGizmo } from "../scene/edit/TransformGizmo";
 
@@ -31,10 +32,10 @@ function corner(): PerspectiveCamera {
   return camera;
 }
 
-function standing(mode: TransformMode): { gizmo: TransformGizmo; camera: PerspectiveCamera } {
+function standing(mode: TransformMode, capabilities?: TransformCapabilities): { gizmo: TransformGizmo; camera: PerspectiveCamera } {
   const gizmo = new TransformGizmo(new Scene());
   gizmo.setVisible(true);
-  gizmo.set([0, 0, 0], mode);
+  gizmo.set([0, 0, 0], mode, capabilities);
   const camera = corner();
   // The same call the render loop makes: the handles are scaled against the
   // camera and their matrices settled, because they are picked before the frame
@@ -69,6 +70,24 @@ describe("the transformer's handles", () => {
     gizmo.faceCamera(corner(), 800);
     expect(kinds(gizmo).some((kind) => kind.startsWith("axis"))).toBe(false);
     expect(kinds(gizmo).some((kind) => kind.startsWith("plane"))).toBe(false);
+  });
+
+  it("offers only handles supported by every selected record mode", () => {
+    const compact: EditorTransform = { mode: 1, cell: [0, 0, 0], rotationIndex: 0 };
+    const free: EditorTransform = { mode: 2, location: [50, 50, 0], scale: [1, 1, 1], rotation: [0, 0, 0] };
+    const integerScale: EditorTransform = { mode: 3, location: [50, 50, 0], scale: [1, 1, 1] };
+
+    const compactAndFree = transformCapabilities([compact, free]);
+    expect(kinds(standing("rotate", compactAndFree).gizmo)).toEqual(["ring1"]);
+    expect(kinds(standing("scale", compactAndFree).gizmo)).toEqual([]);
+
+    const freeAndIntegerScale = transformCapabilities([free, integerScale]);
+    expect(kinds(standing("rotate", freeAndIntegerScale).gizmo)).toEqual([]);
+    expect(kinds(standing("scale", freeAndIntegerScale).gizmo)).toEqual(["axis0", "axis1", "axis2", "uniform"]);
+
+    const compactAndIntegerScale = transformCapabilities([compact, integerScale]);
+    expect(kinds(standing("rotate", compactAndIntegerScale).gizmo)).toEqual([]);
+    expect(kinds(standing("scale", compactAndIntegerScale).gizmo)).toEqual([]);
   });
 
   it("has nothing to grab while it is down", () => {

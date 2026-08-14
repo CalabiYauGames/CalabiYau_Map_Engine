@@ -21,7 +21,6 @@ import {
   cellLocation,
   cellOrigin,
   clampCell,
-  isCellAligned,
   withinGrid,
   type Cell,
 } from "./cells";
@@ -44,7 +43,40 @@ import {
 
 export type EditorTransform =
   | { mode: 1; cell: Cell; rotationIndex: number }
-  | { mode: 2; location: Vector3; scale: Vector3; rotation: Vector3 };
+  | { mode: 2; location: Vector3; scale: Vector3; rotation: Vector3 }
+  | { mode: 3; location: Vector3; scale: Vector3 };
+
+export type PersistentTransformMode = EditorTransform["mode"];
+
+/** One of Unreal's X, Y and Z axes. */
+export type TransformAxis = 0 | 1 | 2;
+
+/** The only shipped building surface whose mesh has the symmetry used below. */
+export const HORIZONTALLY_MIRRORABLE_SLOPE_ITEM_ID = 7;
+
+type FreeEditorTransform = Extract<EditorTransform, { mode: 2 }>;
+
+/**
+ * Exact counterparts for an operation whose angle arithmetic is only nearly
+ * involutive in IEEE-754. Editor transforms are immutable, so pairing the two
+ * objects lets a second toggle (including after undo/redo) return the original
+ * authored values bit for bit without putting transient metadata in the file.
+ */
+const slopeHorizontalMirrorPairs = new WeakMap<FreeEditorTransform, FreeEditorTransform>();
+
+export interface TransformCapabilities {
+  rotateAxes: readonly [boolean, boolean, boolean];
+  scale: boolean;
+}
+
+/** Capabilities every selected record can persist at the same time. */
+export function transformCapabilities(transforms: readonly EditorTransform[]): TransformCapabilities {
+  return {
+    rotateAxes: [0, 1, 2].map((axis) => transforms.every((transform) =>
+      transform.mode === 2 || (transform.mode === 1 && axis === 1))) as [boolean, boolean, boolean],
+    scale: transforms.every((transform) => transform.mode !== 1),
+  };
+}
 
 /** White is the neutral dye multiplier: it reveals the item's own material. */
 export const DEFAULT_DYE_COLOR = [255, 255, 255] as const;
@@ -104,14 +136,7 @@ function colorBytes(record: ActorRecord): [number, number, number] | null {
   ];
 }
 
-/**
- * Recover the authoring form of an actor the compiler has already placed.
- *
- * Mode 3 comes back as mode 2: its byte scale is a subset of what mode 2
- * expresses, so nothing is lost visually, and a mode 3 record the user never
- * touches is copied byte for byte at save time regardless -- the editor's view
- * of it only has to be *equal* to the file's, not identical in encoding.
- */
+/** Recover the authoring form without changing the record's persistence mode. */
 export function actorFromRecord(record: ActorRecord, params: readonly number[] = []): EditorActor {
   const rotation = quaternionToUeRotation(record.quaternion as Quaternion);
   const location = sceneToUeLocation(record.position);
@@ -124,6 +149,9 @@ export function actorFromRecord(record: ActorRecord, params: readonly number[] =
   };
   if (record.transformMode === 1) {
     return { ...base, transform: { mode: 1, cell: cellFromLocation(location), rotationIndex: compactRotationIndex(rotation) ?? 0 } };
+  }
+  if (record.transformMode === 3) {
+    return { ...base, transform: { mode: 3, location, scale: mode3Scale(swapScaleAxes(record.scale)) } };
   }
   return { ...base, transform: { mode: 2, location, scale: swapScaleAxes(record.scale), rotation } };
 }
@@ -146,6 +174,13 @@ export function scenePlacement(transform: EditorTransform): ScenePlacement {
       scale: [1, 1, 1],
     };
   }
+  if (transform.mode === 3) {
+    return {
+      position: ueLocationToScene(transform.location),
+      quaternion: ueRotationToQuaternion([0, 0, 0]),
+      scale: swapScaleAxes(transform.scale),
+    };
+  }
   return {
     position: ueLocationToScene(transform.location),
     quaternion: ueRotationToQuaternion(transform.rotation),
@@ -163,7 +198,8 @@ export function actorCell(transform: EditorTransform): Cell {
 }
 
 export function actorRotation(transform: EditorTransform): Vector3 {
-  return transform.mode === 1 ? [...COMPACT_ROTATIONS[transform.rotationIndex & 3]] : [...transform.rotation];
+  if (transform.mode === 1) return [...COMPACT_ROTATIONS[transform.rotationIndex & 3]];
+  return transform.mode === 2 ? [...transform.rotation] : [0, 0, 0];
 }
 
 /** Where an actor sits in Unreal centimetres, whichever transform it uses. */
@@ -175,32 +211,78 @@ export function actorScale(transform: EditorTransform): Vector3 {
   return transform.mode === 1 ? [1, 1, 1] : [...transform.scale];
 }
 
+/** The exact integer scale range encoded by mode 3's three uint8 fields. */
+export function mode3Scale(scale: readonly number[]): Vector3 {
+  return [0, 1, 2].map((axis) => {
+    const input = scale[axis];
+    if (!Number.isFinite(input)) return 0;
+    // A target divided by its starting scale and multiplied back can land one
+    // ULP below the same integer. Preserve truncation for real fractions while
+    // keeping a gizmo's exact integer target exact through that round trip.
+    const nearest = Math.round(input);
+    const stable = Math.abs(input - nearest) <= Number.EPSILON * Math.max(1, Math.abs(input)) * 8
+      ? nearest
+      : input;
+    const value = Math.trunc(stable);
+    return Math.max(0, Math.min(255, value));
+  }) as Vector3;
+}
+
+/** The starting transform the game will persist for a newly placed item. */
+export function placedTransform(mode: PersistentTransformMode, cell: Cell, rotationIndex: number): EditorTransform {
+  if (mode === 1) return { mode: 1, cell: [...cell], rotationIndex: rotationIndex & 3 };
+  const location = cellLocation(cell);
+  return mode === 2
+    ? { mode: 2, location, scale: [1, 1, 1], rotation: [...COMPACT_ROTATIONS[rotationIndex & 3]] }
+    : { mode: 3, location, scale: [1, 1, 1] };
+}
+
 /**
- * Collapse a free transform back to the compact one where it fits.
- *
- * Worth doing on every edit rather than only at save: 38 bytes against 67 is
- * most of a map's size, and the compact record is what the game itself writes
- * for a plain placed block, so a map built here stays shaped like a map built
- * in the game.
+ * Apply the constraints of the record mode selected by the actor's native
+ * class. A mode is never promoted by editing: the game chooses it again while
+ * saving, so displaying a mode-2-only value on a mode-1 actor would promise a
+ * transform that disappears on the next load.
  */
 export function normalizeTransform(transform: EditorTransform): EditorTransform {
-  if (transform.mode === 1) return transform;
-  const { location, scale, rotation } = transform;
-  if (scale[0] !== 1 || scale[1] !== 1 || scale[2] !== 1) return transform;
-  const rotationIndex = compactRotationIndex(rotation);
-  if (rotationIndex === null || !isCellAligned(location)) return transform;
-  const cell = cellFromLocation(location);
-  return cell.every((axis) => axis >= 0 && axis <= 0xffff) ? { mode: 1, cell, rotationIndex } : transform;
+  if (transform.mode === 1) {
+    return {
+      mode: 1,
+      cell: transform.cell.map((axis) => Math.round(axis)) as Cell,
+      rotationIndex: transform.rotationIndex & 3,
+    };
+  }
+  if (transform.mode === 3) return { ...transform, scale: mode3Scale(transform.scale) };
+  return transform;
 }
 
 /** The free form of a transform, so scale and free rotation have somewhere to go. */
 export function promoteTransform(transform: EditorTransform): Extract<EditorTransform, { mode: 2 }> {
   if (transform.mode === 2) return transform;
+  if (transform.mode === 3) {
+    return { mode: 2, location: [...transform.location], scale: [...transform.scale], rotation: [0, 0, 0] };
+  }
   return {
     mode: 2,
     location: cellLocation(transform.cell),
     scale: [1, 1, 1],
     rotation: [...COMPACT_ROTATIONS[transform.rotationIndex & 3]],
+  };
+}
+
+/** Re-express a transform in the persistence mode selected by its native item. */
+export function transformForMode(transform: EditorTransform, mode: PersistentTransformMode): EditorTransform {
+  if (mode === 2) return promoteTransform(transform);
+  if (mode === 3) {
+    return {
+      mode: 3,
+      location: actorLocation(transform),
+      scale: mode3Scale(actorScale(transform)),
+    };
+  }
+  return {
+    mode: 1,
+    cell: cellFromLocation(actorLocation(transform)),
+    rotationIndex: compactRotationIndex(actorRotation(transform)) ?? 0,
   };
 }
 
@@ -223,6 +305,55 @@ export function moveTransformTo(transform: EditorTransform, cell: Cell): EditorT
 }
 
 /**
+ * Move an actor to the cell reflected across one axis of a selection's bounds.
+ *
+ * This is deliberately a layout flip rather than a negative scale. Compact
+ * transforms have no scale, mode 3 stores only unsigned scale, and the batched
+ * renderer cannot draw a negative determinant reliably. Moving by whole cells
+ * keeps a free actor's offset within its cell, rotation and scale untouched.
+ */
+export function flipTransformInCells(
+  transform: EditorTransform,
+  axis: TransformAxis,
+  axisSum: number,
+): EditorTransform {
+  const source = actorCell(transform);
+  const target: Cell = [...source];
+  target[axis] = axisSum - source[axis];
+  return moveTransformTo(transform, target);
+}
+
+/**
+ * Mirror Item 7 across Unreal's world X axis without introducing a negative scale.
+ *
+ * Its plate mesh is symmetric across local Y, so `Fx * R * Fy` is the reflected
+ * placement and remains a proper rotation. In FRotator terms that is exactly
+ * `(pitch, 180 - yaw, -roll)`, including for an arbitrarily tilted plate.
+ */
+export function mirrorSlopeHorizontalTransform(transform: EditorTransform): EditorTransform {
+  if (transform.mode !== 2) return transform;
+  const paired = slopeHorizontalMirrorPairs.get(transform);
+  if (paired) return paired;
+  const [pitch, sourceYaw, roll] = transform.rotation;
+  // Loaded/editor-authored mode-2 transforms already keep yaw in [0, 360).
+  // Avoid folding that common case again: `% 360` can change its final bit,
+  // which would make two mirrors look dirty despite returning to the same pose.
+  const yaw = Number.isFinite(sourceYaw) && sourceYaw >= 0 && sourceYaw < 360
+    ? sourceYaw
+    : normalizeAngle(sourceYaw);
+  // Keep the reflected yaw canonical. IEEE subtraction is not bit-involutive,
+  // so the pair cache above handles the exact second toggle.
+  const mirroredYaw = yaw <= 180 ? 180 - yaw : 540 - yaw;
+  const mirrored: FreeEditorTransform = {
+    ...transform,
+    rotation: [pitch, mirroredYaw, signedAngle(-roll)],
+  };
+  slopeHorizontalMirrorPairs.set(transform, mirrored);
+  slopeHorizontalMirrorPairs.set(mirrored, transform);
+  return mirrored;
+}
+
+/**
  * Turn an actor a quarter at a time, about a pivot cell.
  *
  * Unreal's yaw runs from +X towards +Y, so one step sends an offset `(dx, dy)`
@@ -238,19 +369,27 @@ export function rotateTransform(transform: EditorTransform, quarterTurns: number
   for (let step = 0; step < steps; step += 1) [dx, dy] = [-dy, dx];
   const moved = moveTransformTo(transform, [pivot[0] + dx, pivot[1] + dy, cell[2]]);
   if (moved.mode === 1) return { ...moved, rotationIndex: (moved.rotationIndex + steps) & 3 };
+  if (moved.mode === 3) return moved;
   const rotation = moved.rotation;
-  return normalizeTransform({ ...moved, rotation: [rotation[0], normalizeAngle(rotation[1] + steps * 90), rotation[2]] });
+  return { ...moved, rotation: [rotation[0], normalizeAngle(rotation[1] + steps * 90), rotation[2]] };
 }
 
 export function withScale(transform: EditorTransform, scale: Vector3): EditorTransform {
-  return normalizeTransform({ ...promoteTransform(transform), scale });
+  if (transform.mode === 1) return transform;
+  if (transform.mode === 3) return { ...transform, scale: mode3Scale(scale) };
+  return { ...transform, scale: [...scale] };
 }
 
 export function withRotation(transform: EditorTransform, rotation: Vector3): EditorTransform {
-  return normalizeTransform({
-    ...promoteTransform(transform),
-    rotation: [signedAngle(rotation[0]), normalizeAngle(rotation[1]), signedAngle(rotation[2])],
-  });
+  if (transform.mode === 3) return transform;
+  if (transform.mode === 1) {
+    // The native writer accepts only an exact yaw-only quarter turn. It does
+    // not choose the nearest direction for an arbitrary rotator, so retaining
+    // the previous value is the only preview that survives a game resave.
+    const rotationIndex = compactRotationIndex(rotation);
+    return rotationIndex === null ? transform : { ...transform, rotationIndex };
+  }
+  return { ...transform, rotation: [signedAngle(rotation[0]), normalizeAngle(rotation[1]), signedAngle(rotation[2])] };
 }
 
 /* -------------------------------------------------------------------------- *
@@ -258,25 +397,22 @@ export function withRotation(transform: EditorTransform, rotation: Vector3): Edi
  *
  * `translateTransform` and `rotateTransform` above are the grid's versions of
  * these -- whole cells and quarter turns, which is what the arrow keys and R
- * produce and what keeps a block in a compact record. These three are what a
- * dragged handle produces instead: any distance, any angle, any factor. Each
- * promotes to the free transform to do its work and hands the result to
- * `normalizeTransform`, so a block nudged off the grid and back onto it goes
- * back to being a 38-byte record rather than staying a 67-byte one for ever.
+ * produce. These three are what a dragged handle produces instead. Each keeps
+ * the actor's native persistence mode and quantises anything that mode cannot
+ * store, so the viewport always matches the next saved-and-reloaded map.
  * -------------------------------------------------------------------------- */
 
 /** Shift by an Unreal centimetre delta, off the grid if it has to. */
 export function offsetTransform(transform: EditorTransform, delta: Vector3): EditorTransform {
   if (delta.every((axis) => axis === 0)) return transform;
-  const free = promoteTransform(transform);
-  return normalizeTransform({
-    ...free,
-    location: snapLocation([
-      free.location[0] + delta[0],
-      free.location[1] + delta[1],
-      free.location[2] + delta[2],
-    ]),
-  });
+  const location = actorLocation(transform);
+  const moved = snapLocation([
+    location[0] + delta[0],
+    location[1] + delta[1],
+    location[2] + delta[2],
+  ]);
+  if (transform.mode === 1) return { ...transform, cell: cellFromLocation(moved) };
+  return { ...transform, location: moved };
 }
 
 /**
@@ -291,20 +427,22 @@ export function offsetTransform(transform: EditorTransform, delta: Vector3): Edi
  * `actorFromRecord` reads a scene quaternion and `scenePlacement` writes one.
  */
 export function spinTransform(transform: EditorTransform, spin: Quaternion, pivot: Vector3): EditorTransform {
-  const free = promoteTransform(transform);
+  const location = actorLocation(transform);
   // `ueLocationToScene` is a pure basis change with no offset, so it carries a
   // difference of two locations as faithfully as it carries a point.
   const offset = ueLocationToScene([
-    free.location[0] - pivot[0],
-    free.location[1] - pivot[1],
-    free.location[2] - pivot[2],
+    location[0] - pivot[0],
+    location[1] - pivot[1],
+    location[2] - pivot[2],
   ]);
   const moved = sceneToUeLocation(rotateVector(spin, offset));
-  return normalizeTransform({
-    ...free,
-    location: snapLocation([pivot[0] + moved[0], pivot[1] + moved[1], pivot[2] + moved[2]]),
-    rotation: quaternionToUeRotation(multiplyQuaternions(spin, ueRotationToQuaternion(free.rotation))),
-  });
+  const nextLocation = snapLocation([pivot[0] + moved[0], pivot[1] + moved[1], pivot[2] + moved[2]]);
+  if (transform.mode === 3) return { ...transform, location: nextLocation };
+  const rotation = quaternionToUeRotation(multiplyQuaternions(spin, ueRotationToQuaternion(actorRotation(transform))));
+  if (transform.mode === 1) {
+    return withRotation({ ...transform, cell: cellFromLocation(nextLocation) }, rotation);
+  }
+  return { ...transform, location: nextLocation, rotation };
 }
 
 /**
@@ -319,14 +457,41 @@ export function spinTransform(transform: EditorTransform, spin: Quaternion, pivo
  * A factor of zero is allowed through: a flattened block is a thing a builder
  * can legitimately ask for, and the file has somewhere to put it.
  */
+export interface Mode3ScaleResult {
+  /** The exact uint8 scale that mode 3 will persist. */
+  scale: Vector3;
+  /** Per-axis factor that reaches that integer from the actor's own basis. */
+  factor: Vector3;
+}
+
+/** Resolve a raw scale gesture against one mode-3 actor's starting scale. */
+export function mode3ScaleResult(scale: readonly number[], factor: readonly number[]): Mode3ScaleResult {
+  const basis = mode3Scale(scale);
+  const rawFactor = [0, 1, 2].map((axis) => Number.isFinite(factor[axis]) ? factor[axis] : 0) as Vector3;
+  // Native mode 3 conversion truncates before writing each uint8. Reuse the
+  // same normalization as direct inspector input so drag and save agree.
+  const result = mode3Scale(basis.map((value, axis) => value * rawFactor[axis]));
+  const effective: Vector3 = [1, 1, 1];
+  for (const axis of [0, 1, 2] as const) {
+    // A zero-width axis cannot be grown by multiplication. It stays zero, but
+    // its actor still follows the raw group factor around the shared pivot.
+    effective[axis] = basis[axis] > 0 ? result[axis] / basis[axis] : rawFactor[axis];
+  }
+  return { scale: result, factor: effective };
+}
+
 export function scaleTransformAbout(transform: EditorTransform, factor: Vector3, pivot: Vector3): EditorTransform {
-  const free = promoteTransform(transform);
+  if (transform.mode === 1) return transform;
   const axes = [0, 1, 2] as const;
-  return normalizeTransform({
-    ...free,
-    location: snapLocation(axes.map((axis) => pivot[axis] + (free.location[axis] - pivot[axis]) * factor[axis]) as Vector3),
-    scale: axes.map((axis) => free.scale[axis] * factor[axis]) as Vector3,
-  });
+  if (transform.mode === 3) {
+    const resolved = mode3ScaleResult(transform.scale, factor);
+    const location = snapLocation(axes.map((axis) =>
+      pivot[axis] + (transform.location[axis] - pivot[axis]) * resolved.factor[axis]) as Vector3);
+    return { ...transform, location, scale: resolved.scale };
+  }
+  const location = snapLocation(axes.map((axis) => pivot[axis] + (transform.location[axis] - pivot[axis]) * factor[axis]) as Vector3);
+  const scale = axes.map((axis) => transform.scale[axis] * factor[axis]) as Vector3;
+  return { ...transform, location, scale };
 }
 
 /** Where a group turns and scales about, in Unreal centimetres. */
@@ -347,10 +512,13 @@ export function transformsEqual(a: EditorTransform, b: EditorTransform): boolean
   if (a.mode === 1 && b.mode === 1) {
     return a.rotationIndex === b.rotationIndex && a.cell.every((axis, index) => axis === b.cell[index]);
   }
+  if (a.mode === 3 && b.mode === 3) {
+    return (["location", "scale"] as const).every((field) =>
+      a[field].every((axis, index) => axis === b[field][index]));
+  }
   const free = b as Extract<EditorTransform, { mode: 2 }>;
   const self = a as Extract<EditorTransform, { mode: 2 }>;
-  return (["location", "scale", "rotation"] as const).every((field) =>
-    self[field].every((axis, index) => axis === free[field][index]));
+  return (["location", "scale", "rotation"] as const).every((field) => self[field].every((axis, index) => axis === free[field][index]));
 }
 
 export function colorsEqual(a: readonly number[] | null, b: readonly number[] | null): boolean {
@@ -383,9 +551,9 @@ export function clampToGrid(transform: EditorTransform, grid: MapGrid): EditorTr
  * -------------------------------------------------------------------------- */
 
 function transformSpec(transform: EditorTransform): TransformSpec {
-  return transform.mode === 1
-    ? { mode: 1, cell: [...transform.cell], rotationIndex: transform.rotationIndex & 3 }
-    : { mode: 2, location: [...transform.location], scale: [...transform.scale], rotation: [...transform.rotation] };
+  if (transform.mode === 1) return { mode: 1, cell: [...transform.cell], rotationIndex: transform.rotationIndex & 3 };
+  if (transform.mode === 3) return { mode: 3, location: [...transform.location], scale: mode3Scale(transform.scale) };
+  return { mode: 2, location: [...transform.location], scale: [...transform.scale], rotation: [...transform.rotation] };
 }
 
 /**

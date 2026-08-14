@@ -7,6 +7,7 @@ import { usePaintBlockStore, type PaintBaseSource } from "../../state/paintBlock
 import type { BuildTarget, GeneratorAction } from "../../tools/generatorOutput";
 import {
   DEFAULT_PAINT_ITEM_ID,
+  defaultAutoBlockItemIds,
   fallbackNameFor,
   gridForMapSize,
   isMeasured,
@@ -36,6 +37,7 @@ import {
 } from "../../tools/imageMap/planPlates";
 import { loadSourceImage, releaseSourceImage, sampleImage, type SourceImage } from "../../tools/imageMap/sampleImage";
 import { isPrimaryButton } from "../pointerGuards";
+import { FileDropSurface } from "./FileDropSurface";
 import { GeneratorFooter } from "./GeneratorFooter";
 
 /**
@@ -153,7 +155,7 @@ export function ImageToMapDialog(props: ImageToMapDialogProps) {
   const [mode, setMode] = useState<BuildMode>("grid");
   const [blockItemId, setBlockItemId] = useState(DEFAULT_PAINT_ITEM_ID);
   const [autoBlock, setAutoBlock] = useState(false);
-  const [pool, setPool] = useState<number[]>(() => recommendedItemIds());
+  const [pool, setPool] = useState<number[]>(() => defaultAutoBlockItemIds());
   const [size, setSize] = useState({ width: 64, height: 64 });
   const [pictureSize, setPictureSize] = useState({ width: 32, height: 32 });
   const [resolution, setResolution] = useState({ width: 128, height: 128 });
@@ -172,7 +174,7 @@ export function ImageToMapDialog(props: ImageToMapDialogProps) {
   const setBlankMapSize = props.onBlankMapSizeChange;
   const [plan, setPlan] = useState<AnyPlan | null>(null);
   const [planError, setPlanError] = useState<string | null>(null);
-  const [working, setWorking] = useState<null | "planning" | "building">(null);
+  const [working, setWorking] = useState<null | "loading" | "planning" | "building">(null);
 
   const full = mode === "full";
   // Full-size mode is the plate's mode: the placement maths encodes that one
@@ -296,6 +298,7 @@ export function ImageToMapDialog(props: ImageToMapDialogProps) {
   const pickFile = useCallback(async (file: File | undefined): Promise<void> => {
     if (!file) return;
     setPlanError(null);
+    setWorking("loading");
     try {
       const loaded = await loadSourceImage(file);
       setSource((previous) => {
@@ -310,6 +313,8 @@ export function ImageToMapDialog(props: ImageToMapDialogProps) {
       setResolution(resolutionForImage(loaded.width, loaded.height));
     } catch (error) {
       setPlanError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setWorking(null);
     }
   }, [room.height, room.width]);
 
@@ -402,7 +407,12 @@ export function ImageToMapDialog(props: ImageToMapDialogProps) {
       </header>
 
       <div className="tool-dialog-body">
-        <div className="tool-preview-pane">
+        <FileDropSurface
+          className="tool-preview-pane"
+          disabled={working !== null || props.busy}
+          dropLabel="松开以导入图片"
+          onFile={(file) => { void pickFile(file); }}
+        >
           {source
             ? <div className="image-preview-row">
               <figure className="image-preview">
@@ -411,9 +421,9 @@ export function ImageToMapDialog(props: ImageToMapDialogProps) {
               </figure>
               <PreviewCanvas plan={plan} label="预计成品" />
             </div>
-            : <button className="image-dropzone" type="button" onClick={() => fileInputRef.current?.click()}>
+            : <button className="image-dropzone" type="button" disabled={working !== null || props.busy} onClick={() => fileInputRef.current?.click()}>
               <ImageIcon size={30} aria-hidden="true" />
-              <strong>选择一张图片</strong>
+              <strong>拖放或选择一张图片</strong>
               <span>PNG / JPEG / WebP。透明像素默认留空不放方块。</span>
             </button>}
 
@@ -422,6 +432,7 @@ export function ImageToMapDialog(props: ImageToMapDialogProps) {
             className="visually-hidden"
             type="file"
             accept="image/*"
+            disabled={working !== null || props.busy}
             onChange={(event) => { void pickFile(event.target.files?.[0]); event.target.value = ""; }}
           />
 
@@ -450,7 +461,7 @@ export function ImageToMapDialog(props: ImageToMapDialogProps) {
               <dd>{entry.count.toLocaleString()}（{(entry.count / plan.stats.blocks * 100).toFixed(1)}%）</dd>
             </div>)}
           </dl> : null}
-        </div>
+        </FileDropSurface>
 
         <div className="tool-controls">
           <section className="settings-section">
@@ -458,7 +469,7 @@ export function ImageToMapDialog(props: ImageToMapDialogProps) {
             <div className="setting-row">
               <div className="setting-copy"><label htmlFor={`${fieldId}-file`}>来源</label><small>{source ? source.name : "尚未选择"}</small></div>
               <div className="setting-control">
-                <button id={`${fieldId}-file`} className="secondary-command" type="button" onClick={() => fileInputRef.current?.click()}><Upload size={14} />选择图片</button>
+                <button id={`${fieldId}-file`} className="secondary-command" type="button" disabled={working !== null || props.busy} onClick={() => fileInputRef.current?.click()}><Upload size={14} />选择图片</button>
               </div>
             </div>
             <div className="setting-row">
@@ -609,7 +620,7 @@ export function ImageToMapDialog(props: ImageToMapDialogProps) {
             </div>
             {overridden ? <div className="settings-actions">
               <button className="secondary-command" type="button" onClick={() => clearSurfaceOverride(itemId)}>
-                <RotateCcw size={14} />{baseColors[itemId] ? "还原为游戏里的参数" : "还原该方块的内置参数"}
+                <RotateCcw size={14} />{baseColors[itemId] ? "还原参数" : "还原该方块的内置参数"}
               </button>
             </div> : null}
           </section>

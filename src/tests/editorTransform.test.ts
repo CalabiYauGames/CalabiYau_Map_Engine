@@ -12,7 +12,20 @@ import {
   ueRotationToQuaternion,
   type Quaternion,
 } from "../editor/transform";
-import { actorFromRecord, normalizeTransform, promoteTransform, rotateTransform, scenePlacement } from "../editor/actors";
+import {
+  actorFromRecord,
+  actorRotation,
+  mirrorSlopeHorizontalTransform,
+  normalizeTransform,
+  promoteTransform,
+  rotateTransform,
+  scenePlacement,
+  transformForMode,
+  transformCapabilities,
+  withRotation,
+  withScale,
+  type EditorTransform,
+} from "../editor/actors";
 import type { ActorRecord } from "../api/contracts";
 
 const ROTATIONS: [number, number, number][] = [
@@ -168,21 +181,109 @@ describe("the actor's authoring form", () => {
     close(actor.transform.rotation, [0, 45, 0], 6);
   });
 
+  it("reads an integer-scale record without carrying rotation into the editor", () => {
+    const actor = actorFromRecord(record({
+      transformMode: 3,
+      position: ueLocationToScene([1234.5, -600.25, 250.75]),
+      quaternion: ueRotationToQuaternion([20, 45, -15]) as Quaternion,
+      scale: swapScaleAxes([2.9, 300.8, -4.2]),
+    }));
+    expect(actor.transform.mode).toBe(3);
+    if (actor.transform.mode !== 3) throw new Error("unreachable");
+    close(actor.transform.location, [1234.5, -600.25, 250.75], 9);
+    expect(actor.transform.scale).toEqual([2, 255, 0]);
+    expect(actorRotation(actor.transform)).toEqual([0, 0, 0]);
+
+    const placement = scenePlacement(actor.transform);
+    close(placement.quaternion, ueRotationToQuaternion([0, 0, 0]), 12);
+    expect(placement.scale).toEqual([2, 0, 255]);
+  });
+
   it("puts an authored actor back exactly where it was read from", () => {
     const cell: [number, number, number] = [7, 8, 9];
     const placement = scenePlacement({ mode: 1, cell, rotationIndex: 2 });
     expect(placement.position).toEqual(ueLocationToScene(cellLocation(cell)));
     close(placement.quaternion, ueRotationToQuaternion([0, 180, 0]), 12);
+    expect(placement.scale).toEqual([1, 1, 1]);
   });
 
-  it("collapses a free transform back to the compact one where it fits", () => {
+  it("keeps persistence modes explicit while enforcing their native limits", () => {
+    expect(normalizeTransform({ mode: 1, cell: [3.49, 4.51, 5.2], rotationIndex: 5 })).toEqual({
+      mode: 1,
+      cell: [3, 5, 5],
+      rotationIndex: 1,
+    });
+
     const free = promoteTransform({ mode: 1, cell: [3, 4, 5], rotationIndex: 1 });
-    expect(free.mode).toBe(2);
-    expect(normalizeTransform(free)).toEqual({ mode: 1, cell: [3, 4, 5], rotationIndex: 1 });
-    // Anything the compact record cannot say stays free.
-    expect(normalizeTransform({ ...free, scale: [1, 1, 2] }).mode).toBe(2);
-    expect(normalizeTransform({ ...free, rotation: [0, 45, 0] }).mode).toBe(2);
-    expect(normalizeTransform({ ...free, location: [12.5, 50, 0] }).mode).toBe(2);
+    expect(free).toEqual({ mode: 2, location: [350, 450, 500], scale: [1, 1, 1], rotation: [0, 90, 0] });
+    expect(normalizeTransform(free)).toBe(free);
+
+    expect(normalizeTransform({ mode: 3, location: [12.5, 50, 0], scale: [1.9, -2.4, 999] })).toEqual({
+      mode: 3,
+      location: [12.5, 50, 0],
+      scale: [1, 0, 255],
+    });
+  });
+
+  it("re-expresses transforms in the native item's persistence mode", () => {
+    const free: EditorTransform = {
+      mode: 2,
+      location: [349, 451, 525],
+      scale: [2.9, -2.4, 999],
+      rotation: [0, 90, 0],
+    };
+    expect(transformForMode(free, 1)).toEqual({ mode: 1, cell: [3, 4, 5], rotationIndex: 1 });
+    expect(transformForMode({ ...free, rotation: [10, 90, 0] }, 1)).toEqual({
+      mode: 1,
+      cell: [3, 4, 5],
+      rotationIndex: 0,
+    });
+    expect(transformForMode(free, 3)).toEqual({
+      mode: 3,
+      location: [349, 451, 525],
+      scale: [2, 0, 255],
+    });
+
+    const compact: EditorTransform = { mode: 1, cell: [3, 4, 5], rotationIndex: 3 };
+    expect(transformForMode(compact, 2)).toEqual({
+      mode: 2,
+      location: [350, 450, 500],
+      scale: [1, 1, 1],
+      rotation: [0, 270, 0],
+    });
+  });
+
+  it("allows only values the actor's native record mode can save", () => {
+    const compact: EditorTransform = { mode: 1, cell: [3, 4, 5], rotationIndex: 2 };
+    expect(withScale(compact, [8.5, 0, 3])).toBe(compact);
+    expect(withRotation(compact, [0, 270, 0])).toEqual({ ...compact, rotationIndex: 3 });
+    expect(withRotation(compact, [0, -90, 0])).toEqual({ ...compact, rotationIndex: 3 });
+    expect(withRotation(compact, [0, 450, 0])).toEqual({ ...compact, rotationIndex: 1 });
+    expect(withRotation(compact, [10, 90, 0])).toBe(compact);
+    expect(withRotation(compact, [0, 90, 5])).toBe(compact);
+    expect(withRotation(compact, [0, -45, 0])).toBe(compact);
+    expect(withRotation(compact, [0, 405, 0])).toBe(compact);
+    expect(withRotation(compact, [0, 719, 0])).toBe(compact);
+
+    const integerScale: EditorTransform = { mode: 3, location: [12.5, 50, 0], scale: [1, 2, 3] };
+    expect(withRotation(integerScale, [10, 45, 5])).toBe(integerScale);
+    expect(withScale(integerScale, [2.9, -1.2, 300.4])).toEqual({
+      ...integerScale,
+      scale: [2, 0, 255],
+    });
+  });
+
+  it("intersects transform capabilities across every selected record mode", () => {
+    const compact: EditorTransform = { mode: 1, cell: [0, 0, 0], rotationIndex: 0 };
+    const free: EditorTransform = { mode: 2, location: [50, 50, 0], scale: [1, 1, 1], rotation: [0, 0, 0] };
+    const integerScale: EditorTransform = { mode: 3, location: [50, 50, 0], scale: [1, 1, 1] };
+
+    expect(transformCapabilities([compact])).toEqual({ rotateAxes: [false, true, false], scale: false });
+    expect(transformCapabilities([free])).toEqual({ rotateAxes: [true, true, true], scale: true });
+    expect(transformCapabilities([integerScale])).toEqual({ rotateAxes: [false, false, false], scale: true });
+    expect(transformCapabilities([compact, free])).toEqual({ rotateAxes: [false, true, false], scale: false });
+    expect(transformCapabilities([free, integerScale])).toEqual({ rotateAxes: [false, false, false], scale: true });
+    expect(transformCapabilities([compact, integerScale])).toEqual({ rotateAxes: [false, false, false], scale: false });
   });
 
   it("turns a group about its pivot, not about each block", () => {
@@ -195,5 +296,37 @@ describe("the actor's authoring form", () => {
     expect(rotateTransform(start, 4, pivot)).toEqual(start);
     // A block turned about itself keeps its cell and only changes facing.
     expect(rotateTransform(start, 1, start.cell)).toEqual({ ...start, rotationIndex: 3 });
+  });
+
+  it("mirrors an arbitrarily tilted Item 7 placement across world X without negative scale", () => {
+    const source: EditorTransform = {
+      mode: 2,
+      location: [5050, 9950, 1408.1585],
+      scale: [1, 1, 3.2666],
+      rotation: [0.0932, 351.2779, 92.1474],
+    };
+    const mirrored = mirrorSlopeHorizontalTransform(source);
+    expect(mirrored.mode).toBe(2);
+    if (mirrored.mode !== 2) throw new Error("a mirrored slope must retain its free transform");
+    expect(mirrored.location).toEqual(source.location);
+    expect(mirrored.scale).toEqual(source.scale);
+    close(mirrored.rotation, [0.0932, 188.7221, -92.1474], 9);
+    expect(scenePlacement(mirrored).scale).toEqual([1, 3.2666, 1]);
+    expect(scenePlacement(mirrored).scale.every((axis) => axis > 0)).toBe(true);
+    expect(mirrorSlopeHorizontalTransform(mirrored)).toEqual(source);
+
+    // `% 360` and subtraction can move the last bit of a decoded FRotator.
+    // A toggle must still return the exact authored object and clean state.
+    const precisionSource: EditorTransform = {
+      mode: 2,
+      location: [10, 20, 30],
+      scale: [1, 2, 3],
+      rotation: [26.125, 217.75, -153.7325485286361],
+    };
+    const precisionMirror = mirrorSlopeHorizontalTransform(precisionSource);
+    expect(mirrorSlopeHorizontalTransform(precisionMirror)).toBe(precisionSource);
+
+    const compact: EditorTransform = { mode: 1, cell: [1, 2, 3], rotationIndex: 0 };
+    expect(mirrorSlopeHorizontalTransform(compact)).toBe(compact);
   });
 });

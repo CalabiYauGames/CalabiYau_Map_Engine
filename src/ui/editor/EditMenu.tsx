@@ -2,27 +2,46 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ClipboardCopy, ClipboardPaste, ClipboardX, RotateCcw, RotateCw, Scissors, X } from "lucide-react";
 import type { MapGrid } from "../../data/mapGrid";
 import { DEFAULT_DYE_COLOR, isDefaultDyeColor } from "../../editor/actors";
+import { brushLimitsForGrid, type BrushSettings, type PlaceBrushPolicy } from "../../editor/brush";
 import type { CellBox } from "../../editor/cells";
 import { boxSize } from "../../editor/cells";
 import type { FillMode } from "../../editor/model";
 import type { RegionAction, RegionFace } from "../../editor/region";
 import type { Stamp } from "../../editor/stamp";
+import type { BuildPlaneAxis } from "../../editor/buildPlane";
 import { FILL_MODES, type EditTool } from "../../state/editorStore";
 import { bytesOf, hexOf } from "./hex";
+import { BrushSettingsSection } from "./BrushSettingsSection";
+import { IntegerRangeInput } from "./IntegerRangeInput";
 import { PaintPreview } from "./PaintPreview";
 import { RegionSection } from "./RegionSection";
 
-interface EditMenuProps {
+interface MenuBaseProps {
   /** Viewport coordinates of the click that opened it. */
   x: number;
   y: number;
+  /** Details for the actor or editor selection under the pointer. */
+  details?: React.ReactNode;
+  onClose(): void;
+}
+
+interface ViewerMenuProps extends MenuBaseProps {
+  editing: false;
+}
+
+interface EditorMenuProps extends MenuBaseProps {
+  editing: true;
   tool: EditTool;
   itemId: number;
   color: [number, number, number];
   rotationIndex: number;
-  buildHeight: number;
-  buildHeightMax: number;
+  buildX: number;
+  buildZ: number;
   fillMode: FillMode;
+  brushSettings: BrushSettings;
+  placeBrushPolicy: PlaceBrushPolicy;
+  /** Paired kit items have a two-click flow and cannot be stamped in bulk. */
+  brushConstrained: boolean;
   /** The region box standing in the viewport, or null when there is none. */
   regionBox: CellBox | null;
   /** Which of its faces the wheel and Page Up are driving. */
@@ -36,8 +55,10 @@ interface EditMenuProps {
   pasting: boolean;
   onColor(color: [number, number, number]): void;
   onRotation(index: number): void;
-  onBuildHeight(height: number): void;
+  onBuildPlaneValue(axis: BuildPlaneAxis, value: number): void;
   onFillMode(mode: FillMode): void;
+  onBrushSettings(patch: Partial<BrushSettings>): void;
+  onPlaceBrushPolicy(policy: PlaceBrushPolicy): void;
   onRegionBox(box: CellBox | null, face?: RegionFace | null): void;
   onRegionApply(action: RegionAction): void;
   onCopy(): void;
@@ -46,11 +67,12 @@ interface EditMenuProps {
   onCancelPaste(): void;
   onRotatePaste(): void;
   onClearClipboard(): void;
-  onClose(): void;
 }
 
+type EditMenuProps = ViewerMenuProps | EditorMenuProps;
+
 /**
- * The editor's right-click panel.
+ * The viewport's right-click panel.
  *
  * What a builder is doing lives in the viewport, and the questions that come up
  * mid-build -- what colour, which way round, what to do with this box, what is
@@ -65,9 +87,10 @@ interface EditMenuProps {
  * that could move the map out from under it -- and only 粘贴 closes it, since
  * that hands the pointer a stamp to drop.
  *
- * 选区 is here rather than always drawn because a box is not always standing;
- * the other two groups always have something to offer, which is why a right
- * click over empty ground still opens this.
+ * Outside edit mode it is only the selected actor's read-only details. While
+ * editing, selection details sit above the original region, clipboard and
+ * placement controls. A right click over empty ground can therefore still
+ * open the editor controls without pretending that an actor was selected.
  */
 export function EditMenu(props: EditMenuProps) {
   const menuRef = useRef<HTMLDivElement>(null);
@@ -85,6 +108,7 @@ export function EditMenu(props: EditMenuProps) {
       left: Math.max(4, Math.min(props.x, window.innerWidth - width - 4)),
       top: Math.max(4, Math.min(props.y, window.innerHeight - height - 4)),
     });
+    menu.focus({ preventScroll: true });
   }, [props.x, props.y]);
 
   useEffect(() => {
@@ -116,10 +140,24 @@ export function EditMenu(props: EditMenuProps) {
   return <div
     className="edit-menu"
     role="dialog"
-    aria-label="编辑操作"
+    aria-label={props.editing ? "选中内容与编辑操作" : "Actor 检查详情"}
     ref={menuRef}
+    tabIndex={-1}
     style={{ left: placement.left, top: placement.top }}
   >
+    {props.details ?? (!props.editing ? <div className="inspector-empty">未选择 Actor。</div> : null)}
+    {!props.editing ? null : <>
+    {props.tool === "place" || props.tool === "paint" || props.tool === "erase" ? <BrushSettingsSection
+      tool={props.tool}
+      settings={props.brushSettings}
+      placePolicy={props.placeBrushPolicy}
+      maxSize={brushLimitsForGrid(props.grid).size}
+      maxSpacing={brushLimitsForGrid(props.grid).spacing}
+      constrained={props.tool === "place" && props.brushConstrained}
+      onSettings={props.onBrushSettings}
+      onPlacePolicy={props.onPlaceBrushPolicy}
+    /> : null}
+
     {props.regionBox ? <section className="workspace-section">
       <h3>选区 <span className="edit-menu-count">{boxSize(props.regionBox).join(" × ")}</span></h3>
       <RegionSection
@@ -188,7 +226,7 @@ export function EditMenu(props: EditMenuProps) {
       </div> : null}
     </section>
 
-    <section className="workspace-section">
+    {props.tool === "place" || props.tool === "paint" ? <section className="workspace-section">
       <h3>参数</h3>
       <div className="editor-fields">
         <div className="editor-field">
@@ -214,13 +252,13 @@ export function EditMenu(props: EditMenuProps) {
               className="icon-button"
               disabled={isDefaultDyeColor(props.color)}
               title="恢复默认方块颜色"
-              aria-label="恢复放置物品的默认颜色"
+              aria-label={props.tool === "place" ? "恢复放置物品的默认颜色" : "恢复涂装笔刷的默认颜色"}
               onClick={() => props.onColor([...DEFAULT_DYE_COLOR])}
             ><RotateCcw size={14} /></button>
-            <PaintPreview itemId={props.itemId} color={props.color} />
+            {props.tool === "place" ? <PaintPreview itemId={props.itemId} color={props.color} /> : null}
           </div>
         </div>
-        <div className="editor-field">
+        {props.tool === "place" ? <div className="editor-field">
           <label id="edit-menu-rotation-label">朝向</label>
           <div className="editor-field-control" role="group" aria-labelledby="edit-menu-rotation-label">
             {[0, 1, 2, 3].map((index) => <button
@@ -238,22 +276,42 @@ export function EditMenu(props: EditMenuProps) {
               onClick={() => props.onRotation((props.rotationIndex + 1) % 4)}
             ><RotateCw size={14} /></button>
           </div>
-        </div>
-        <div className="editor-field">
-          <label htmlFor="edit-menu-height">建造层</label>
-          <div className="editor-field-control">
-            <input
-              id="edit-menu-height"
-              type="range"
-              min={0}
-              max={Math.max(0, props.buildHeightMax - 1)}
-              step={1}
-              value={props.buildHeight}
-              onChange={(event) => props.onBuildHeight(Number(event.target.value))}
-            />
-            <span className="setting-value">{props.buildHeight}</span>
+        </div> : null}
+        {props.tool === "place" ? <div
+          className="build-limit-fields"
+          role="group"
+          aria-labelledby="edit-menu-build-limit-label"
+        >
+          <div className="build-limit-title" id="edit-menu-build-limit-label">建造限位</div>
+          <div className="editor-field">
+            <label htmlFor="edit-menu-build-x">X（YZ 面）</label>
+            <div className="editor-field-control">
+              <IntegerRangeInput
+                id="edit-menu-build-x"
+                ariaLabel="X 建造限位"
+                min={0}
+                max={Math.max(0, props.grid.x - 1)}
+                step={1}
+                value={Math.min(Math.max(0, props.grid.x - 1), props.buildX)}
+                onChange={(value) => props.onBuildPlaneValue(0, value)}
+              />
+            </div>
           </div>
-        </div>
+          <div className="editor-field">
+            <label htmlFor="edit-menu-build-z">Z（XY 面）</label>
+            <div className="editor-field-control">
+              <IntegerRangeInput
+                id="edit-menu-build-z"
+                ariaLabel="Z 建造限位"
+                min={0}
+                max={Math.max(0, props.grid.z - 1)}
+                step={1}
+                value={Math.min(Math.max(0, props.grid.z - 1), props.buildZ)}
+                onChange={(value) => props.onBuildPlaneValue(2, value)}
+              />
+            </div>
+          </div>
+        </div> : null}
         {props.tool === "place" ? <div className="editor-field">
           <label htmlFor="edit-menu-fill">区域填充</label>
           <div className="editor-field-control">
@@ -269,7 +327,7 @@ export function EditMenu(props: EditMenuProps) {
           </div>
         </div> : null}
       </div>
-      <p className="editor-note">点到空白处时，方块落在这一层的平面上；点到方块时贴着它的那一面。</p>
-    </section>
+    </section> : null}
+    </>}
   </div>;
 }

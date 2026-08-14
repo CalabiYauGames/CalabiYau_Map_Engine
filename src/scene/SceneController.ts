@@ -10,7 +10,6 @@ import {
   Matrix3,
   Matrix4,
   PerspectiveCamera,
-  Plane,
   Quaternion,
   Raycaster,
   Scene,
@@ -27,11 +26,11 @@ import type { ItemLookup } from "../api/loadItemCatalog";
 import type { MeshLibrary } from "../api/loadMeshLibrary";
 import type { TextureLibrary } from "../api/loadTextureLibrary";
 import type { LoadedScene } from "../data/loadScene";
-import type { MapGrid } from "../data/mapGrid";
+import { gridForMapSize, type MapGrid } from "../data/mapGrid";
+import type { BrushDimension, PlaneAxis } from "../editor/brush";
 import {
   boxBounds,
   boxesEqual,
-  cellAt,
   cellBox,
   cellCentre,
   cellFromHit,
@@ -45,6 +44,8 @@ import {
   Stroke,
   PlaneDrag,
   CELL_DIRECTION,
+  regionGestureArmed,
+  type EditCommit,
   type EditDrag,
   type EditDragMode,
 } from "../editor/drag";
@@ -67,16 +68,19 @@ import {
   type TransformMode,
 } from "../editor/gizmo";
 import type { OverlayArtifact } from "../editor/overlay";
+import { mode3ScaleResult, type TransformCapabilities } from "../editor/actors";
 import { partScaleResolver } from "./actors/partScale";
 import { DEFAULT_SETTINGS, type ViewerSettings } from "../state/settingsStore";
+import { shortcutMatches, useShortcutStore } from "../state/shortcutStore";
 import { decodeActors } from "../workers/decodeActors";
 import type { DecodeResult } from "../workers/sceneDecoder.types";
 import { ActorBatch, DEPTH_PREPASS_LAYER, SHADOW_CASTER_LAYER } from "./actors/ActorBatch";
 import { advanceActorTime, clearSceneDepth, setSceneDepth } from "./actors/ActorMaterial";
 import { FreeCameraController } from "./camera/FreeCameraController";
-import { fitClipPlanes, frameBounds, type CameraPose } from "./camera/frameBounds";
+import { fitClipPlanes, homeCameraPose, type CameraPose } from "./camera/frameBounds";
 import { createRenderer } from "./createRenderer";
 import { EditGizmos, type HoverTone, type PairLinkSegment } from "./edit/EditGizmos";
+import type { RoundBrushOutline, SceneAxis } from "./edit/roundBrushGeometry";
 import { ghostVisible } from "./edit/ghostVisibility";
 import { createEnvironment, createProbeEnvironment, measureProbeRadiance, type ProbeRadiance, type RadianceProbe } from "./environment";
 import { EnvironmentLayer } from "./EnvironmentLayer";
@@ -90,6 +94,13 @@ import { SceneDepth } from "./SceneDepth";
 import { SunShadow } from "./shadows/SunShadow";
 import { setReflectionsEnabled } from "./reflectionRange";
 import { AmbientOcclusion } from "./ssao/AmbientOcclusion";
+import { viewportKeyboardBlocked } from "../ui/keyboardGuards";
+import {
+  buildPlaneSceneNormal,
+  nearestBuildPlaneHit,
+  normalizeBuildPlaneValue,
+  type BuildPlaneAxis,
+} from "../editor/buildPlane";
 
 /** How solid the placement preview is drawn. */
 const GHOST_OPACITY = 0.55;
@@ -142,6 +153,18 @@ const NO_MODIFIERS: EditModifiers = { shift: false, ctrl: false, alt: false, rep
  * what a hand gives a click on the way down and up.
  */
 const MENU_SLOP_PIXELS = 4;
+/** A held right button belongs to camera control even when the pointer stays still. */
+const MENU_CLICK_LIMIT_MS = 500;
+
+/** Convert a scene-space face normal to the grid axis its brush plane pins. */
+function brushPlaneAxis(normal: { x: number; y: number; z: number }): 0 | 1 | 2 {
+  const x = Math.abs(normal.x);
+  const y = Math.abs(normal.y);
+  const z = Math.abs(normal.z);
+  if (x >= y && x >= z) return 0;
+  // Scene Y is grid height (axis 2); scene Z is the second horizontal axis.
+  return y >= z ? 2 : 1;
+}
 
 
 /**
@@ -171,8 +194,8 @@ export interface SceneControllerCallbacks {
   /** Edit mode only: how far a box or a move has been dragged, for the readout. */
   onEditDrag?(drag: EditDrag | null): void;
   /** Edit mode only: a drag that finished, to be applied in one go. */
-  onEditCommit?(drag: EditDrag, modifiers: EditModifiers): void;
-  /** Edit mode only: a right click that never became a camera turn. */
+  onEditCommit?(drag: EditCommit, modifiers: EditModifiers): void;
+  /** A right click that never became a camera turn. */
   onEditMenu?(point: { x: number; y: number }): void;
   /** Edit mode only: a transformer handle let go of, to be applied in one go. */
   onTransformCommit?(change: TransformChange): void;
@@ -188,6 +211,8 @@ export interface EditHit {
   hitCell: Cell;
   /** Whether the ray struck geometry rather than falling through to the plane. */
   onSurface: boolean;
+  /** The grid axis pinned by the surface, so a brush expands in the other two. */
+  planeAxis: 0 | 1 | 2;
 }
 
 export interface EditModifiers {
@@ -199,7 +224,7 @@ export interface EditModifiers {
 }
 
 /**
- * What the pointer means once the middle button has handed it to the lift.
+ * How screen motion stands in for movement along an axis that points at the eye.
  *
  * A gearing rather than a plane to cast against: the axis a lift runs along is
  * very often the one pointing at the eye -- it is the axis of the layer being
@@ -207,7 +232,7 @@ export interface EditModifiers {
  * containing that axis meets it at infinity.
  */
 interface LiftGear {
-  /** Where the pointer was when the button handed it over. */
+  /** Where the pointer was when the axis drag began. */
   fromX: number;
   fromY: number;
   /** The lift at that moment, so the first pixel of movement changes nothing. */
@@ -238,15 +263,12 @@ type Gesture =
     kind: "region";
     /** The two corners, the layer they are read on, and the lift off it. */
     drag: PlaneDrag;
-    /** Set while the pointer is driving the lift instead of the rectangle. */
-    lift: LiftGear | null;
     /** What the press was over, for a press that turns out not to be a drag. */
     hit: EditHit | null;
     /** Set once a crossed surface has taken the layer over, for the readout. */
     replanted: boolean;
     modifiers: EditModifiers;
     moved: boolean;
-    commitUnmoved: boolean;
   }
   | {
     kind: "face";
@@ -266,7 +288,6 @@ type Gesture =
     kind: "move";
     hit: EditHit;
     drag: PlaneDrag;
-    lift: LiftGear | null;
     /** The delta last published, so a frame that changes nothing costs nothing. */
     delta: Cell;
     modifiers: EditModifiers;
@@ -285,6 +306,16 @@ type Gesture =
     drag: GizmoDrag;
     modifiers: EditModifiers;
   };
+
+interface SelectionPreviewEntry {
+  box: Box3;
+  /** Mode-3 starting scale in scene axes; null means ordinary floating scale. */
+  integerScaleBasis: [number, number, number] | null;
+}
+
+type BrushOutline =
+  | { kind: "boxes"; boxes: Box3[] }
+  | { kind: "round"; outline: RoundBrushOutline };
 
 export class SceneController {
   private renderer: WebGLRenderer;
@@ -315,6 +346,8 @@ export class SceneController {
   private readonly resizeObserver: ResizeObserver;
   private actorBuffer: ArrayBuffer | null = null;
   private sceneBounds: Bounds | null = null;
+  /** The footprint Home faces, independent of whichever actors fill it. */
+  private homeGrid = gridForMapSize(2);
   private selectedIndex: number | null = null;
   private frameOnLoad = DEFAULT_SETTINGS.frameOnLoad;
   /** Whether the live context was created for the GPU or for the fallback. */
@@ -356,15 +389,17 @@ export class SceneController {
   private readonly ghost: ActorBatch;
   /** Number of leading kit actors that stay drawn without a valid hover cell. */
   private ghostPersistentCount = 0;
+  /** A locked stroke validates its own target instead of the live scene hover. */
+  private ghostTargetValid: boolean | null = null;
   private readonly gizmos: EditGizmos;
   private editing = false;
   private mapGrid: MapGrid | null = null;
-  private buildHeight = 0;
+  private readonly buildPlaneValues: Record<BuildPlaneAxis, number> = { 0: 0, 2: 0 };
   private hoverTone: HoverTone = "add";
   /** Overlay record index -> editor id, and back. */
   private overlayIds: number[] = [];
   private overlayIndexById = new Map<number, number>();
-  /** Overlay actor IDs, parallel to overlayIds, for stable link styling. */
+  /** Overlay actor IDs, parallel to `overlayIds`, for stable link styling. */
   private overlayActorIds: number[] = [];
   private overlayMeshes = new Set<BatchedMesh>();
   /** The libraries `load` was given, so the overlay can be rebuilt from them. */
@@ -397,8 +432,14 @@ export class SceneController {
   private pointerId: number | null = null;
   /** The selection, as a set, so a press can tell whether it landed on one. */
   private selectedIds = new Set<number>();
+  /** Original boxes plus each actor's persistence constraint for scale preview. */
+  private selectionPreviewEntries: SelectionPreviewEntry[] = [];
   /** The box currently outlined, since the hover outline stands down for one. */
   private regionOutline: CellBox | null = null;
+  /** Exact cell boxes or a fixed-cost round outline for a map-scale brush. */
+  private brushOutline: BrushOutline | null = null;
+  /** A locked placement stroke validates its own centre, not the live hover. */
+  private brushTargetValid: boolean | null = null;
   /** The standing region box, which outlives the drag that drew it. */
   private regionBox: CellBox | null = null;
   /** Which of its faces the wheel and Page Up are driving. */
@@ -409,24 +450,23 @@ export class SceneController {
   private transformOrigin: [number, number, number] | null = null;
   private transformMode: TransformMode = "translate";
   private transformSnap: GizmoSnap = { ...DEFAULT_SNAP };
-  /** Whether snapping is on at all; Alt turns it off for the drag in hand. */
+  /** Whether snapping is on at all; Ctrl turns it off for the drag in hand. */
   private transformSnapping = true;
+  /** Persistence steps that Ctrl cannot suspend. */
+  private transformForcedSnap: Partial<GizmoSnap> = {};
   /** The transformer handle under the pointer, which outranks even a face. */
   private hoveredHandle: GizmoHandle | null = null;
   /** Whether the pointer is inside the box at all; the wheel is gated on it. */
   private overRegion = false;
-  /** Where the right button went down, to tell a click from a camera turn. */
-  private menuPress: { x: number; y: number } | null = null;
+  /** Where the right button went down, and whether it ever became a turn. */
+  private menuPress: { x: number; y: number; at: number; moved: boolean } | null = null;
   /** Whether Ctrl is down, which pins a drag to the layer it already has. */
   private pointerLocked = false;
-  /** Whether Alt is down, which suspends the transformer's snapping. */
-  private pointerAlt = false;
   /** The cursor last written to the canvas, so it is not set every frame. */
   private cursorName = "";
   private readonly liftForward = new Vector3();
   private readonly liftFrom = new Vector3();
   private readonly liftTo = new Vector3();
-  private readonly buildPlane = new Plane(new Vector3(0, 1, 0), 0);
   private readonly normalMatrix = new Matrix3();
   private readonly scratchNormal = new Vector3();
   /** The surface normal of the newest hover, which is what locks a stroke. */
@@ -435,24 +475,52 @@ export class SceneController {
   private readonly scratchQuaternion = new Quaternion();
   private readonly hoverBox = new Box3();
   private readonly onPointerDown = (event: PointerEvent) => {
-    // The middle button belongs to a move that is already under way: it swaps
-    // the pointer between sliding the selection along its layer and lifting it
-    // off. Prevented for every middle press in the viewport, not only the ones
-    // that toggle something, because the browser's autoscroll would otherwise
-    // start and eat every mouse move that followed. A box no longer needs it --
-    // its faces are grabbed directly.
+    // Region selection is a middle-button gesture, independent of the armed
+    // tool. A click without movement deliberately does nothing, so it cannot
+    // accidentally fire either a tool or a single-item selection.
     if (event.button === 1) {
       if (!this.editing) return;
       event.preventDefault();
-      if (this.gesture?.kind !== "move") return;
-      this.toggleLift(event.clientX, event.clientY);
+      event.stopImmediatePropagation();
+      if (!regionGestureArmed(this.dragMode, event.button)) return;
+      if (this.gesture || this.pointerId !== null || this.controls.isDragging || !this.mapGrid) return;
+      this.pendingPointer = { x: event.clientX, y: event.clientY };
+      this.pointerLocked = event.ctrlKey || event.metaKey;
+      // The temporary region owns this press even when it starts over a handle.
+      // Clear the old hover now so neither its highlight nor its grab cursor
+      // survives until the next pointer move.
+      this.hoveredHandle = null;
+      this.hoveredFace = null;
+      this.overRegion = false;
+      this.gizmos.setTransformHighlight(null, null);
+      this.refreshRegionBox();
+      this.setCursor("cell");
+      const hit = this.resolveHover(true);
+      this.renderer.domElement.setPointerCapture?.(event.pointerId);
+      this.pointerId = event.pointerId;
+      const modifiers: EditModifiers = {
+        shift: event.shiftKey,
+        ctrl: event.ctrlKey || event.metaKey,
+        alt: event.altKey,
+        repeat: false,
+      };
+      this.gesture = this.beginRegion(hit, modifiers);
+      this.showRegion();
+      this.showHover(hit);
+      return;
+    }
+    if (this.gesture && event.button !== 0) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
       return;
     }
     if (event.button !== 0) {
       // The right button belongs to the camera, which turns the view for as
       // long as it is held. Where it went down is remembered so the way up can
       // tell a turn from a click, and only a click has a menu to open.
-      if (event.button === 2) this.menuPress = this.editing && !this.gesture ? { x: event.clientX, y: event.clientY } : null;
+      if (event.button === 2) this.menuPress = !this.gesture
+        ? { x: event.clientX, y: event.clientY, at: performance.now(), moved: false }
+        : null;
       return;
     }
     if (!this.editing) {
@@ -501,14 +569,9 @@ export class SceneController {
       this.refreshRegionBox();
       return;
     }
-    const boxed = this.dragMode !== "single"
-      && (this.dragMode === "region" || this.dragMode === "select" || modifiers.shift);
-    // A box may be started over nothing at all -- a ray aimed above the horizon
-    // meets no geometry and no build plane, and that is exactly where the far
-    // corner of a box around a tall thing has to go. A stroke and a single
-    // click need something to act on, and nothing can start before there is a
-    // map to act in.
-    if (!hit && (!boxed || !this.mapGrid)) return;
+    // Only a middle drag can begin a region. A left-button tool needs a real
+    // target, so a miss ends here even when Shift is held.
+    if (!hit) return;
     // Captured, so that a drag ends when the button does rather than when the
     // pointer happens to be over the canvas: a box dragged out past the edge of
     // the viewport is an ordinary thing to do, and without this it would either
@@ -530,43 +593,33 @@ export class SceneController {
           kind: "move",
           hit,
           drag: this.beginDrag(hit),
-          lift: null,
           delta: [0, 0, 0],
           modifiers,
         };
         return;
       }
-      // A press on nothing at all names no cell, so there is nothing to pick;
-      // the box the drag turns into will replace the selection on its own.
       if (hit) this.callbacks.onEditPick?.(hit, modifiers);
-      this.gesture = this.beginRegion(hit, modifiers, false);
-      return;
-    }
-    if (this.dragMode === "region" || modifiers.shift) {
-      const region = this.beginRegion(hit, modifiers, true);
-      this.gesture = region;
-      this.showRegion();
-      this.showHover(hit);
       return;
     }
     if (!hit) return;
     const anchor = this.targetCell(hit);
     const stroke = new Stroke(anchor, this.hitNormal, event.clientX, event.clientY);
-    if (this.hoverTone === "add") stroke.took({ kind: "cell", cell: anchor });
-    else if (hit.id !== null) stroke.took({ kind: "actor", id: hit.id });
     this.gesture = { kind: "stroke", stroke, modifiers: { ...modifiers, repeat: true } };
     // Announced before the first edit rather than after, so that everything the
     // stroke does lands inside the one undo step the app opens for it.
-    this.callbacks.onEditDrag?.({ kind: "stroke" });
+    this.callbacks.onEditDrag?.({ kind: "stroke", cell: [...anchor], planeAxis: stroke.axis });
     this.callbacks.onEditPick?.(hit, modifiers);
   };
   private readonly onPointerMove = (event: PointerEvent) => {
     this.pendingPointer = { x: event.clientX, y: event.clientY };
+    if (this.menuPress) {
+      this.menuPress.moved ||= Math.abs(event.clientX - this.menuPress.x) > MENU_SLOP_PIXELS
+        || Math.abs(event.clientY - this.menuPress.y) > MENU_SLOP_PIXELS;
+    }
     // Read live rather than off the press: it is a hold, not a chord. The
     // adoption it suppresses can only happen on a move, so the flag is always
     // as fresh as the decision that reads it.
     this.pointerLocked = event.ctrlKey || event.metaKey;
-    this.pointerAlt = event.altKey;
   };
   /**
    * The wheel, while the pointer is on the region box.
@@ -591,68 +644,72 @@ export class SceneController {
     this.applyRegionFace(resizeFace(this.regionBox, face, step, this.mapGrid));
   };
   private readonly onPointerUp = (event: PointerEvent) => {
+    // Pointer Events reports mouse release only when the last held button goes
+    // up. Once a gesture owns this pointer, that release ends it regardless of
+    // which button happened to be the last one in a multi-button chord.
+    if (this.gesture) {
+      if (this.pointerId !== null && event.pointerId !== this.pointerId) return;
+      this.releasePointer();
+      const gesture = this.gesture;
+      this.gesture = null;
+      // Adopted before the visuals are refreshed, so the box does not flash back
+      // to where it was for the frame it takes the app to echo this.
+      if (gesture.kind === "face") {
+        this.regionBox = gesture.box;
+        this.regionFace = gesture.face;
+      }
+      this.clearDragVisuals();
+      if (gesture.kind === "stroke") return;
+      if (gesture.kind === "transform") {
+        const change = this.transformChangeOf(gesture.drag);
+        // A press on a handle that never moved is not an operation: it should
+        // cost no undo step, and it must not be reported as a no-op edit either.
+        if (change) this.callbacks.onTransformCommit?.(change);
+        return;
+      }
+      if (gesture.kind === "face") {
+        // Committed even when nothing moved: a click on a handle is how a face is
+        // armed for the wheel and for Page Up.
+        this.callbacks.onEditCommit?.({ kind: "face", box: gesture.box, face: gesture.face }, gesture.modifiers);
+        return;
+      }
+      if (gesture.kind === "move") {
+        // A press that never left its own cell was a plain click after all, and
+        // on a block that is already selected that means "just this one".
+        if (gesture.delta.every((axis) => axis === 0)) this.callbacks.onEditPick?.(gesture.hit, gesture.modifiers);
+        else this.callbacks.onEditCommit?.({ kind: "move", delta: [...gesture.delta] }, gesture.modifiers);
+        return;
+      }
+      if (!gesture.moved) {
+        // A middle click is not a second route to single-item selection.
+        return;
+      }
+      const box = this.regionOf(gesture.drag);
+      if (!box) return;
+      const face = this.adoptRegion(box, gesture.drag.axis);
+      this.callbacks.onEditCommit?.({ kind: "region", box, face }, gesture.modifiers);
+      return;
+    }
     // A right click that never turned the camera is the menu's. Judged here
     // rather than off `contextmenu`, which fires for a turn as readily as for a
     // click and is taken away over the canvas anyway.
     if (event.button === 2) {
       const press = this.menuPress;
       this.menuPress = null;
-      if (!press || !this.editing || this.gesture) return;
-      const travelled = Math.abs(event.clientX - press.x) > MENU_SLOP_PIXELS
+      if (!press || this.gesture) return;
+      const travelled = press.moved
+        || Math.abs(event.clientX - press.x) > MENU_SLOP_PIXELS
         || Math.abs(event.clientY - press.y) > MENU_SLOP_PIXELS;
-      if (!travelled) this.callbacks.onEditMenu?.({ x: event.clientX, y: event.clientY });
+      const held = performance.now() - press.at > MENU_CLICK_LIMIT_MS;
+      if (!travelled && !held) this.callbacks.onEditMenu?.({ x: event.clientX, y: event.clientY });
       return;
     }
-    // Only the button that started the drag ends it: the middle one is busy
-    // switching what the pointer means while it is held down.
     if (event.button !== 0) return;
     if (this.pointerId !== null && event.pointerId !== this.pointerId) return;
     this.releasePointer();
-    const gesture = this.gesture;
-    if (!gesture) return;
-    this.gesture = null;
-    // Adopted before the visuals are refreshed, so the box does not flash back
-    // to where it was for the frame it takes the app to echo this.
-    if (gesture.kind === "face") {
-      this.regionBox = gesture.box;
-      this.regionFace = gesture.face;
-    }
-    this.clearDragVisuals();
-    if (gesture.kind === "stroke") return;
-    if (gesture.kind === "transform") {
-      const change = this.transformChangeOf(gesture.drag);
-      // A press on a handle that never moved is not an operation: it should
-      // cost no undo step, and it must not be reported as a no-op edit either.
-      if (change) this.callbacks.onTransformCommit?.(change);
-      return;
-    }
-    if (gesture.kind === "face") {
-      // Committed even when nothing moved: a click on a handle is how a face is
-      // armed for the wheel and for Page Up.
-      this.callbacks.onEditCommit?.({ kind: "face", box: gesture.box, face: gesture.face }, gesture.modifiers);
-      return;
-    }
-    if (gesture.kind === "move") {
-      // A press that never left its own cell was a plain click after all, and
-      // on a block that is already selected that means "just this one".
-      if (gesture.delta.every((axis) => axis === 0)) this.callbacks.onEditPick?.(gesture.hit, gesture.modifiers);
-      else this.callbacks.onEditCommit?.({ kind: "move", delta: [...gesture.delta] }, gesture.modifiers);
-      return;
-    }
-    if (!gesture.moved) {
-      // A press that never became a drag is a plain click, box mode or not:
-      // placing one block by clicking is far too common to spend on defining a
-      // one-cell region nobody asked for. The select tool has already picked on
-      // the way down, which is what `commitUnmoved` distinguishes.
-      if (gesture.commitUnmoved && gesture.hit) this.callbacks.onEditPick?.(gesture.hit, gesture.modifiers);
-      return;
-    }
-    const box = this.regionOf(gesture.drag);
-    if (!box) return;
-    this.adoptRegion(box, gesture.drag.axis);
-    this.callbacks.onEditCommit?.({ kind: "region", box, moved: true }, gesture.modifiers);
   };
   private readonly onPointerCancel = (event: PointerEvent) => {
+    this.menuPress = null;
     if (this.pointerId !== null && event.pointerId !== this.pointerId) return;
     this.releasePointer();
     if (!this.gesture) return;
@@ -663,27 +720,33 @@ export class SceneController {
     // A captured drag still raises this as the pointer crosses the canvas edge,
     // and a gesture that is under way is not over until the button says so.
     if (this.gesture) return;
+    if (this.menuPress) this.menuPress.moved = true;
     this.pendingPointer = null;
     if (!this.editing || this.lastHover === null) return;
     this.lastHover = null;
     this.gizmos.setHover(null, this.hoverTone);
-    this.ghost.showRecordPrefix(ghostVisible(false, this.ghostPersistentCount));
+    this.gizmos.setBrush([], this.hoverTone);
+    this.ghost.showRecordPrefix(ghostVisible(this.ghostTargetValid ?? false, this.ghostPersistentCount));
     this.callbacks.onEditHover?.(null);
   };
   private readonly onKeyDown = (event: KeyboardEvent) => {
+    if (viewportKeyboardBlocked(event.target)) return;
+    const bindings = useShortcutStore.getState().bindings;
     // While a box or a move is being dragged, these raise and lower its far
     // corner; the app leaves them alone for as long as a drag is in progress,
     // so there is no question of both happening at once.
-    if (this.gesture && this.gesture.kind !== "stroke" && (event.code === "PageUp" || event.code === "PageDown")) {
+    const lift = shortcutMatches(event, "editor-move-up", bindings) ? 1
+      : shortcutMatches(event, "editor-move-down", bindings) ? -1 : 0;
+    if (this.gesture && this.gesture.kind !== "stroke" && lift !== 0) {
       event.preventDefault();
-      this.liftGesture(event.code === "PageUp" ? 1 : -1);
+      this.liftGesture(lift);
       return;
     }
-    if (event.code === "Home") {
+    if (shortcutMatches(event, "home", bindings)) {
       event.preventDefault();
-      this.frame();
+      this.home();
     }
-    if (event.code === "KeyF" && this.selectedIndex !== null) {
+    if (shortcutMatches(event, "viewer-focus", bindings) && this.selectedIndex !== null) {
       event.preventDefault();
       this.focusSelection();
     }
@@ -710,8 +773,9 @@ export class SceneController {
     this.antialiased = this.accelerated && settings.antialiasing > 0;
     this.renderer = createRenderer(this.accelerated, this.antialiased);
     this.attachCanvas();
-    this.camera.position.set(122, 98, 122);
-    this.camera.lookAt(0, 0, 0);
+    const home = homeCameraPose(this.homeGrid);
+    this.camera.position.set(...home.position);
+    this.camera.lookAt(...home.target);
     this.scene.add(...this.lighting.lights);
     this.post = new ScenePost(this.renderer, this.scene, this.camera);
     // Before the radiance map: with no preset chosen it draws nothing, but it
@@ -791,6 +855,9 @@ export class SceneController {
    */
   private rebuildRenderer(accelerated: boolean, antialias: boolean): void {
     cancelAnimationFrame(this.animationFrame);
+    // Pointer capture belongs to the old canvas. End its gesture while that
+    // canvas still exists so the app can close a grouped brush transaction.
+    this.abortGesture();
     this.post.dispose();
     // The depth target and its texture belong to the context being dropped;
     // `updateDepthPass` builds the replacement against the new one.
@@ -836,7 +903,7 @@ export class SceneController {
     catalog: ItemLookup | null = null,
     dyeMasks: [number, number][] | null = null,
     /**
-     * Leave the camera where it is, whatever 载入后自动取景 says.
+     * Leave the camera where it is, whatever 载入后使用默认视角 says.
      *
      * For a reload of the map already on screen -- what a save does, to rebase
      * the edit session on the file that now exists. That is not a load anyone
@@ -847,6 +914,7 @@ export class SceneController {
   ): void {
     this.actorBuffer = loaded.actors;
     this.sceneBounds = loaded.manifest.bounds.scene;
+    this.homeGrid = gridForMapSize(loaded.manifest.mapSize);
     this.textures = textures;
     // Kept whole rather than only consumed: the overlay and the placement ghost
     // are rebuilt from the same libraries every time an edit lands, and asking
@@ -879,7 +947,7 @@ export class SceneController {
     else this.navmesh.dispose();
     this.updateDepthPass();
     this.clearSelection();
-    if (this.frameOnLoad && !keepCamera) this.frame();
+    if (this.frameOnLoad && !keepCamera) this.home();
   }
 
   /**
@@ -1082,11 +1150,12 @@ export class SceneController {
    * what a tool is -- the app owns that, and answers by calling back in.
    */
   setEditing(value: boolean, grid: MapGrid | null): void {
+    if (this.gesture?.kind === "stroke" && (!value || grid !== this.mapGrid)) this.abortGesture();
     this.editing = value;
     this.mapGrid = grid;
     this.gizmos.setVisible(value);
     this.gizmos.setVolume(value ? grid : null);
-    this.gizmos.setBuildPlane(value ? grid : null, this.buildHeight);
+    this.gizmos.setBuildPlanes(value ? grid : null, this.buildPlaneValues);
     this.setCursor(value ? "cell" : "");
     if (value) {
       // The read-only picker and editor use different selection renderers.
@@ -1100,6 +1169,9 @@ export class SceneController {
     this.pendingPointer = null;
     this.menuPress = null;
     this.lastHover = null;
+    this.brushOutline = null;
+    this.brushTargetValid = null;
+    this.gizmos.setBrush([], this.hoverTone);
     // The box belongs to a session of editing. The app clears its own copy at
     // the same moment; this makes sure nothing stale is left to be picked.
     this.regionBox = null;
@@ -1145,7 +1217,87 @@ export class SceneController {
     const bounds = boxBounds(box);
     this.hoverBox.min.set(bounds.min[0], bounds.min[1], bounds.min[2]);
     this.hoverBox.max.set(bounds.max[0], bounds.max[1], bounds.max[2]);
-    this.gizmos.setRegion(this.hoverBox, this.hoverTone);
+    this.gizmos.setRegion(this.hoverBox, this.toneFor(this.lastHover));
+  }
+
+  /** Draw the exact cells the active brush would touch. */
+  setBrushOutline(cells: readonly Cell[] | null, targetValid: boolean | null = null): void {
+    const boxes = cells?.map((cell) => {
+      const bounds = boxBounds(cellBox(cell, cell));
+      return new Box3(
+        new Vector3(bounds.min[0], bounds.min[1], bounds.min[2]),
+        new Vector3(bounds.max[0], bounds.max[1], bounds.max[2]),
+      );
+    }) ?? [];
+    this.setBrushBoxes(boxes, targetValid);
+  }
+
+  /** Draw one bounded extent when expanding every preview cell would be unsafe. */
+  setBrushBounds(box: CellBox | null, targetValid: boolean | null = null): void {
+    if (!box) {
+      this.setBrushBoxes([], targetValid);
+      return;
+    }
+    const bounds = boxBounds(box);
+    this.setBrushBoxes([new Box3(
+      new Vector3(bounds.min[0], bounds.min[1], bounds.min[2]),
+      new Vector3(bounds.max[0], bounds.max[1], bounds.max[2]),
+    )], targetValid);
+  }
+
+  /** Draw a clipped disk or sphere without expanding its full voxel footprint. */
+  setRoundBrushOutline(
+    centerCell: Cell,
+    planeAxis: PlaneAxis,
+    dimension: BrushDimension,
+    size: number,
+    box: CellBox | null,
+    targetValid: boolean | null = null,
+  ): void {
+    if (!box) {
+      this.setBrushBoxes([], targetValid);
+      return;
+    }
+    const bounds = boxBounds(box);
+    const center = cellCentre(centerCell);
+    const normalAxis: SceneAxis = planeAxis === 0 ? 0 : planeAxis === 1 ? 2 : 1;
+    this.brushOutline = {
+      kind: "round",
+      outline: {
+        center: new Vector3(center[0], center[1], center[2]),
+        radius: Math.max(0.5, size / 2),
+        dimension,
+        normalAxis,
+        clip: new Box3(
+          new Vector3(bounds.min[0], bounds.min[1], bounds.min[2]),
+          new Vector3(bounds.max[0], bounds.max[1], bounds.max[2]),
+        ),
+      },
+    };
+    this.brushTargetValid = targetValid;
+    this.drawBrushOutline();
+    this.showHover(this.lastHover);
+  }
+
+  private setBrushBoxes(boxes: readonly Box3[], targetValid: boolean | null): void {
+    this.brushOutline = boxes.length > 0
+      ? { kind: "boxes", boxes: boxes.map((box) => box.clone()) }
+      : null;
+    this.brushTargetValid = targetValid;
+    this.drawBrushOutline();
+    this.showHover(this.lastHover);
+  }
+
+  private drawBrushOutline(): void {
+    if (!this.brushOutline) {
+      this.gizmos.setBrush([], this.hoverTone);
+      return;
+    }
+    if (this.brushOutline.kind === "boxes") {
+      this.gizmos.setBrush(this.brushOutline.boxes, this.brushTone());
+      return;
+    }
+    this.gizmos.setRoundBrush(this.brushOutline.outline, this.brushTone());
   }
 
   /* ---------------------------------------------------------------------- *
@@ -1239,14 +1391,18 @@ export class SceneController {
    * and hands it over in the scene's metres -- the renderer has no idea what a
    * selection is, only where to draw the thing that acts on one.
    */
-  setTransformGizmo(origin: readonly [number, number, number] | null, mode: TransformMode): void {
+  setTransformGizmo(
+    origin: readonly [number, number, number] | null,
+    mode: TransformMode,
+    capabilities?: TransformCapabilities,
+  ): void {
     // A gesture in flight owns the gizmo's position: it is being previewed a
     // frame at a time, and an echo of the selection it has not yet moved would
     // snap it back to where it started on every frame.
     if (this.gesture?.kind === "transform") return;
     this.transformOrigin = origin ? [...origin] : null;
     this.transformMode = mode;
-    this.gizmos.setTransform(this.transformOrigin, mode);
+    this.gizmos.setTransform(this.transformOrigin, mode, capabilities);
     if (!origin) {
       this.hoveredHandle = null;
       this.gizmos.setTransformHighlight(null, null);
@@ -1254,9 +1410,10 @@ export class SceneController {
   }
 
   /** The steps a dragged handle rounds to, and whether it rounds at all. */
-  setTransformSnap(snap: GizmoSnap, snapping: boolean): void {
+  setTransformSnap(snap: GizmoSnap, snapping: boolean, forced: Partial<GizmoSnap> = {}): void {
     this.transformSnap = { ...snap };
     this.transformSnapping = snapping;
+    this.transformForcedSnap = { ...forced };
   }
 
   /**
@@ -1269,10 +1426,12 @@ export class SceneController {
    * undo stack.
    */
   private advanceTransform(gesture: Extract<Gesture, { kind: "transform" }>): void {
-    // Alt suspends snapping mid-drag, which is what "fine adjustment" means to
+    // Ctrl suspends snapping mid-drag, which is what "fine adjustment" means to
     // a hand that has already grabbed the handle.
-    const snapping = this.transformSnapping && !this.pointerAlt;
-    if (!gesture.drag.track(this.raycaster.ray, this.transformSnap, snapping)) return;
+    const forced = this.transformForcedSnap[gesture.drag.mode] ?? 0;
+    const snapping = forced > 0 || (this.transformSnapping && !this.pointerLocked);
+    const snap = forced > 0 ? { ...this.transformSnap, [gesture.drag.mode]: forced } : this.transformSnap;
+    if (!gesture.drag.track(this.raycaster.ray, snap, snapping)) return;
     this.previewTransform(gesture.drag);
   }
 
@@ -1294,8 +1453,25 @@ export class SceneController {
       return;
     }
     const factor = drag.scale;
+    const rawFactor: [number, number, number] = [factor.x, factor.y, factor.z];
+    if (this.selectionPreviewEntries.some((entry) => entry.integerScaleBasis !== null)) {
+      const boxes = this.selectionPreviewEntries.map((entry) => {
+        const effective = entry.integerScaleBasis
+          ? mode3ScaleResult(entry.integerScaleBasis, rawFactor).factor
+          : rawFactor;
+        const box = entry.box.clone();
+        for (const axis of [0, 1, 2] as const) {
+          box.min.setComponent(axis, origin[axis] + (box.min.getComponent(axis) - origin[axis]) * effective[axis]);
+          box.max.setComponent(axis, origin[axis] + (box.max.getComponent(axis) - origin[axis]) * effective[axis]);
+        }
+        return box;
+      });
+      this.gizmos.setSelectionOffset(0, 0, 0);
+      this.gizmos.setSelection(boxes);
+      return;
+    }
     this.scratchQuaternion.identity();
-    this.gizmos.setSelectionPreview(origin, this.scratchQuaternion, [factor.x, factor.y, factor.z]);
+    this.gizmos.setSelectionPreview(origin, this.scratchQuaternion, rawFactor);
   }
 
   /** What a finished handle drag asks the model for, or null when it asks nothing. */
@@ -1345,10 +1521,11 @@ export class SceneController {
    * is the one the wheel and Page Up should find under their hands. Which end
    * of it is the near one -- see `defaultFace`.
    */
-  private adoptRegion(box: CellBox, axis: 0 | 1 | 2 | null): void {
+  private adoptRegion(box: CellBox, axis: 0 | 1 | 2 | null): RegionFace {
     this.regionBox = box;
     this.regionFace = defaultFace(box, axis ?? 2, this.camera.position);
     this.refreshRegionBox();
+    return this.regionFace;
   }
 
   /** Take hold of one face, reading where along its axis the pointer is. */
@@ -1390,9 +1567,25 @@ export class SceneController {
     if (canvas.hasPointerCapture?.(pointerId)) canvas.releasePointerCapture(pointerId);
   }
 
+  /** Abandon a gesture whose canvas is about to disappear. */
+  private abortGesture(): void {
+    this.menuPress = null;
+    this.releasePointer();
+    if (!this.gesture) return;
+    this.gesture = null;
+    this.gizmos.setSelectionOffset(0, 0, 0);
+    this.gizmos.setSelection(this.selectionPreviewEntries.map((entry) => entry.box));
+    this.gizmos.setTransform(this.transformOrigin, this.transformMode);
+    this.gizmos.setTransformHighlight(this.hoveredHandle, null);
+    this.refreshRegionBox();
+    this.callbacks.onEditDrag?.(null);
+    this.showHover(this.lastHover);
+  }
+
   private clearDragVisuals(): void {
     this.setRegionOutline(null);
     this.gizmos.setSelectionOffset(0, 0, 0);
+    this.gizmos.setSelection(this.selectionPreviewEntries.map((entry) => entry.box));
     // The transformer goes back to where the selection actually is, rather than
     // wherever a preview had carried it. The app re-places it a moment later
     // from the model it has just changed; this is what stops it flashing back
@@ -1413,15 +1606,32 @@ export class SceneController {
     return this.hoverTone === "add" ? hit.cell : hit.hitCell;
   }
 
-  setBuildHeight(height: number): void {
-    if (this.buildHeight === height) return;
-    this.buildHeight = height;
-    this.buildPlane.constant = -height;
-    if (this.editing) this.gizmos.setBuildPlane(this.mapGrid, height);
+  setBuildPlanes(xValue: number, zValue: number): void {
+    const nextValues: Record<BuildPlaneAxis, number> = {
+      0: normalizeBuildPlaneValue(xValue),
+      2: normalizeBuildPlaneValue(zValue),
+    };
+    const valuesChanged = this.buildPlaneValues[0] !== nextValues[0]
+      || this.buildPlaneValues[2] !== nextValues[2];
+    if (!valuesChanged) return;
+    if (this.gesture?.kind === "stroke") this.abortGesture();
+    this.buildPlaneValues[0] = nextValues[0];
+    this.buildPlaneValues[2] = nextValues[2];
+    if (this.editing) this.gizmos.setBuildPlanes(this.mapGrid, this.buildPlaneValues);
+    this.invalidateHover();
   }
 
   /** Which colour the hovered outline is drawn in, i.e. what a click would do. */
-  setHoverTone(tone: HoverTone): void { this.hoverTone = tone; }
+  setHoverTone(tone: HoverTone): void {
+    if (this.hoverTone === tone) return;
+    this.hoverTone = tone;
+    // A stationary pointer does not run the raycaster again, so every preview
+    // owned by the old tool must be recoloured here. `showHover` also moves the
+    // target between the adjacent placement cell and the hit actor's bounds.
+    if (this.regionOutline) this.setRegionOutline(this.regionOutline);
+    this.drawBrushOutline();
+    this.showHover(this.lastHover);
+  }
 
   /** Whether the pointer currently offers a legal target for a following ghost. */
   private canShowGhostAt(hit: EditHit | null): boolean {
@@ -1433,6 +1643,7 @@ export class SceneController {
   /** Stop drawing these records from the compiled map; the overlay has them now. */
   setHiddenRecords(records: Iterable<number>): void {
     this.actors.setHiddenRecords(records);
+    this.invalidateHover();
   }
 
   private buildInto(batch: ActorBatch, artifact: OverlayArtifact | null): boolean {
@@ -1459,13 +1670,21 @@ export class SceneController {
     this.overlayActorIds = artifact?.ids.map((_, index) => readActorRecord(artifact.buffer, index).actorId) ?? [];
     this.overlayIndexById = new Map(this.overlayIds.map((id, index) => [id, index]));
     this.overlayMeshes = new Set(this.overlay.meshes);
+    this.invalidateHover();
+  }
+
+  /** Scene geometry changed under a still pointer, so its cached raycast is stale. */
+  private invalidateHover(): void {
+    this.hoverPointerX = Number.NaN;
+    this.hoverPointerY = Number.NaN;
   }
 
   /** Draw the actor the place tool would write, faded, at the hovered cell. */
-  setGhost(artifact: OverlayArtifact | null, persistentCount = 0): void {
+  setGhost(artifact: OverlayArtifact | null, persistentCount = 0, targetValid: boolean | null = null): void {
     this.ghostPersistentCount = Math.min(persistentCount, artifact?.ids.length ?? 0);
+    this.ghostTargetValid = targetValid;
     if (this.buildInto(this.ghost, artifact)) this.ghost.makePreview(GHOST_OPACITY);
-    this.ghost.showRecordPrefix(ghostVisible(this.canShowGhostAt(this.lastHover), this.ghostPersistentCount));
+    this.ghost.showRecordPrefix(ghostVisible(targetValid ?? this.canShowGhostAt(this.lastHover), this.ghostPersistentCount));
   }
 
   /**
@@ -1509,17 +1728,24 @@ export class SceneController {
   }
 
   /** Outline these actors, wherever they are currently drawn. */
-  setEditSelection(ids: readonly number[]): void {    this.selectedIds = new Set(ids);
+  setEditSelection(
+    ids: readonly number[],
+    integerScaleBases: readonly (readonly [number, number, number] | null)[] = [],
+  ): void {
+    this.selectedIds = new Set(ids);
     // Whatever a drag had shifted the outline by is spent: the actors it
     // described have either moved or they have not, and either way this is
     // where they are now.
     this.gizmos.setSelectionOffset(0, 0, 0);
-    const boxes: Box3[] = [];
-    for (const id of ids) {
+    const entries: SelectionPreviewEntry[] = [];
+    ids.forEach((id, index) => {
       const box = new Box3();
-      if (this.boundsOf(id, box)) boxes.push(box);
-    }
-    this.gizmos.setSelection(boxes);
+      if (!this.boundsOf(id, box)) return;
+      const basis = integerScaleBases[index];
+      entries.push({ box, integerScaleBasis: basis ? [...basis] : null });
+    });
+    this.selectionPreviewEntries = entries;
+    this.gizmos.setSelection(entries.map((entry) => entry.box));
   }
 
   /** An actor's world box, from whichever batch is currently drawing it. */
@@ -1551,10 +1777,11 @@ export class SceneController {
    * A ray that hits nothing still has to produce a cell, or building in open
    * air would be impossible; it falls through to the build plane.
    *
-   * The region box is tested first and answers `null` for a handle: a handle is
-   * not a cell, and while the pointer is on one the tools have nothing to say.
+   * Unless a temporary region asks to ignore them, handles answer `null`: a
+   * handle is not a cell, and while the pointer is on one the tools have
+   * nothing to say.
    */
-  private resolveHover(): EditHit | null {
+  private resolveHover(ignoreHandles = false): EditHit | null {
     if (!this.pendingPointer) return null;
     const rect = this.renderer.domElement.getBoundingClientRect();
     if (rect.width === 0 || rect.height === 0) return null;
@@ -1570,9 +1797,9 @@ export class SceneController {
     // A face being dragged owns the box and the highlight both; re-testing the
     // handles under a pointer that is already holding one could only take it
     // away from itself.
-    if (this.gesture?.kind === "face") return null;
-    if (!this.resolveTransformHover()) return null;
-    if (!this.resolveRegionHover()) return null;
+    if (!ignoreHandles && this.gesture?.kind === "face") return null;
+    if (!ignoreHandles && !this.resolveTransformHover()) return null;
+    if (!ignoreHandles && !this.resolveRegionHover()) return null;
     // Not `meshes`: 防御塔's range ball is a readout about the actor at its
     // centre, and one big enough to matter covers every cell a builder would
     // want to click. A click has to reach the ground through it.
@@ -1592,15 +1819,21 @@ export class SceneController {
           cell: cellFromHit(this.scratchPoint, this.scratchNormal, "adjacent"),
           hitCell: cellFromHit(this.scratchPoint, this.scratchNormal, "hit"),
           onSurface: true,
+          planeAxis: brushPlaneAxis(this.scratchNormal),
         };
       }
     }
-    if (!this.raycaster.ray.intersectPlane(this.buildPlane, this.scratchPoint)) return null;
-    const cell = cellAt(this.scratchPoint);
-    const onPlane: Cell = [cell[0], cell[1], this.buildHeight];
-    // The build plane is flat, so a stroke that starts here locks to that layer.
-    this.hitNormal.set(0, 1, 0);
-    return { id: null, cell: onPlane, hitCell: onPlane, onSurface: false };
+    const planeHit = nearestBuildPlaneHit(this.raycaster.ray, this.mapGrid, this.buildPlaneValues);
+    if (!planeHit) return null;
+    // The stroke inherits the first limiter reached by the press, then locks there.
+    this.hitNormal.set(...buildPlaneSceneNormal(planeHit.axis));
+    return {
+      id: null,
+      cell: planeHit.cell,
+      hitCell: [...planeHit.cell],
+      onSurface: false,
+      planeAxis: planeHit.axis,
+    };
   }
 
   /**
@@ -1635,10 +1868,14 @@ export class SceneController {
       this.hoverView.copy(this.camera.matrixWorld);
       this.hoverProjection.copy(this.camera.projectionMatrix);
     }
-    const hit = pointer ? this.resolveHover() : null;
+    const hit = pointer ? this.resolveHover(this.gesture?.kind === "region") : null;
     const moved = hit === null || this.lastHover === null
       ? hit !== this.lastHover
-      : hit.id !== this.lastHover.id || !cellsEqual(hit.cell, this.lastHover.cell);
+      : hit.id !== this.lastHover.id
+        || !cellsEqual(hit.cell, this.lastHover.cell)
+        || !cellsEqual(hit.hitCell, this.lastHover.hitCell)
+        || hit.planeAxis !== this.lastHover.planeAxis
+        || hit.onSurface !== this.lastHover.onSurface;
     if (moved) {
       this.lastHover = hit;
       this.showHover(hit);
@@ -1661,15 +1898,6 @@ export class SceneController {
     }
     if (gesture.kind === "transform") {
       this.advanceTransform(gesture);
-      return;
-    }
-    // While the middle button has handed the pointer to the lift, the rectangle
-    // is finished: what moves is how far off its layer the far corner stands.
-    if (gesture.lift) {
-      const gear = gesture.lift;
-      const cells = gear.base + gear.x * (pointerX - gear.fromX) + gear.y * (pointerY - gear.fromY);
-      if (!gesture.drag.setLift(cells, this.liftLimit(gesture.drag.axis))) return;
-      this.refreshGesture(gesture);
       return;
     }
     // Both corners are read on the drag's own layer, never off the scene: what
@@ -1763,45 +1991,6 @@ export class SceneController {
     return axis === 0 ? this.mapGrid.x : axis === 1 ? this.mapGrid.y : this.mapGrid.z;
   }
 
-  /**
-   * Hand the pointer to the third axis of a move, or give it back.
-   *
-   * A selection is dragged along the layer it was picked up on, so by the time
-   * the pointer has slid it about it has said everything it can about two of
-   * the three axes. The middle button is what lets the same hand say the third
-   * without letting go of the first two. A *box* no longer needs this: it
-   * stands there afterwards with a handle on each face.
-   */
-  private toggleLift(pointerX: number, pointerY: number): void {
-    const gesture = this.gesture;
-    if (gesture?.kind !== "move") return;
-    if (gesture.lift) {
-      gesture.lift = null;
-      return;
-    }
-    const gear = this.liftGearing(gesture.drag);
-    if (!gear) return;
-    gesture.lift = { fromX: pointerX, fromY: pointerY, base: gesture.drag.lift, x: gear.x, y: gear.y };
-  }
-
-  /**
-   * How much of a lift one pixel of pointer movement is worth.
-   *
-   * The honest answer is the layer's own axis as it appears on screen: drag the
-   * way that axis points and the corner follows the hand, a cell for a cell,
-   * whichever way round the camera happens to be. It runs out when the axis
-   * points at the eye, which is not a corner case -- a picture is looked at
-   * square on, and its layer's axis is the one running towards the viewer --
-   * and there it falls back to the one convention nobody has to be taught: up
-   * is further away, at the scale a cell is being drawn at.
-   */
-  private liftGearing(drag: PlaneDrag): { x: number; y: number } | null {
-    const axis = drag.axis;
-    const corner = drag.corner;
-    if (axis === null || !corner) return null;
-    return this.axisGearing(axis, cellCentre(corner));
-  }
-
   /** The same gearing for any cell axis, about any point in the scene. */
   private axisGearing(axis: 0 | 1 | 2, at: readonly [number, number, number]): { x: number; y: number } | null {
     if (this.viewportHeight === 0) return null;
@@ -1827,16 +2016,14 @@ export class SceneController {
     return { x: 0, y: -Math.sign(facing || 1) / Math.max(perCell, MIN_LIFT_PIXELS) };
   }
 
-  private beginRegion(hit: EditHit | null, modifiers: EditModifiers, commitUnmoved: boolean): Extract<Gesture, { kind: "region" }> {
+  private beginRegion(hit: EditHit | null, modifiers: EditModifiers): Extract<Gesture, { kind: "region" }> {
     return {
       kind: "region",
       drag: this.beginDrag(hit),
-      lift: null,
       hit,
       replanted: false,
       modifiers,
       moved: false,
-      commitUnmoved,
     };
   }
 
@@ -1866,7 +2053,8 @@ export class SceneController {
    * down cannot decide where the next one goes; erasing and painting still need
    * a real actor under the ray, but only one on the layer the stroke started
    * from, so a drag cannot tunnel into what it has just uncovered. `Stroke`
-   * itself refuses a pointer that has not moved and a target already taken.
+   * itself refuses a pointer that has not moved or entered another raw cell;
+   * the app's sampler reconstructs and deduplicates the full brush path.
    */
   private advanceStroke(
     stroke: Stroke,
@@ -1875,26 +2063,43 @@ export class SceneController {
     pointerX: number,
     pointerY: number,
   ): void {
+    const cell = stroke.cellFor(this.raycaster.ray);
+    if (!cell || !stroke.sample(pointerX, pointerY, cell)) return;
+    // Published even when the downstream sampler has already emitted this
+    // cell. Its interpolation endpoint must still follow a reversal or turn,
+    // and the live preview must remain on the plane fixed by the press.
+    this.callbacks.onEditDrag?.({ kind: "stroke", cell: [...cell], planeAxis: stroke.axis });
     if (this.hoverTone === "add") {
-      const cell = stroke.cellFor(this.raycaster.ray);
-      if (!cell || !stroke.claim(pointerX, pointerY, { kind: "cell", cell })) return;
-      this.callbacks.onEditPick?.({ id: null, cell, hitCell: cell, onSurface: true }, modifiers);
+      this.callbacks.onEditPick?.({
+        id: null,
+        cell,
+        hitCell: cell,
+        onSurface: true,
+        planeAxis: stroke.axis,
+      }, modifiers);
       return;
     }
-    if (!hit || hit.id === null || !stroke.holds(hit.hitCell)) return;
-    if (!stroke.claim(pointerX, pointerY, { kind: "actor", id: hit.id })) return;
-    this.callbacks.onEditPick?.(hit, modifiers);
+    // Paint and erase resolve actors from this locked cell in the model. The
+    // real hit remains useful for the exact actor under the pointer, but it can
+    // disappear after the preceding sample without letting the stroke tunnel.
+    this.callbacks.onEditPick?.({
+      id: hit && stroke.holds(hit.hitCell) ? hit.id : null,
+      cell,
+      hitCell: cell,
+      onSurface: true,
+      planeAxis: stroke.axis,
+    }, modifiers);
   }
 
   private showRegion(): void {
     const gesture = this.gesture;
     if (gesture?.kind !== "region") return;
-    this.refreshRegionBox();
+    if (gesture.moved) this.refreshRegionBox();
     // Reported even with no box in it: a drag that has not found its layer yet
     // is still a drag, and Page Up and Page Down belong to it either way.
     this.callbacks.onEditDrag?.({
       kind: "region",
-      box: this.regionOf(gesture.drag),
+      box: gesture.moved ? this.regionOf(gesture.drag) : null,
       moved: gesture.moved,
       replanted: gesture.replanted,
     });
@@ -1917,15 +2122,27 @@ export class SceneController {
   private showHover(hit: EditHit | null): void {
     if (!hit) {
       this.gizmos.setHover(null, this.hoverTone);
-      this.ghost.showRecordPrefix(ghostVisible(false, this.ghostPersistentCount));
+      this.ghost.showRecordPrefix(ghostVisible(this.ghostTargetValid ?? false, this.ghostPersistentCount));
       return;
     }
     // A face on the edge of the map has an adjacent cell outside it, and the
     // game will not build there. Saying so with the outline is the whole
     // feedback a builder gets: the alternative is a click that does nothing.
-    const illegal = this.hoverTone === "add" && this.mapGrid !== null && !withinGrid(hit.cell, this.mapGrid);
-    const tone = illegal ? "remove" : this.hoverTone;
-    this.ghost.showRecordPrefix(ghostVisible(this.canShowGhostAt(hit), this.ghostPersistentCount));
+    const tone = this.toneFor(hit);
+    this.ghost.showRecordPrefix(ghostVisible(this.ghostTargetValid ?? this.canShowGhostAt(hit), this.ghostPersistentCount));
+    // A stroke is locked to the plane chosen on pointer-down. Its brush outline
+    // is the authoritative preview; a live raycast may already be on another
+    // layer and must not advertise an Actor the stroke will not edit.
+    if (this.gesture?.kind === "stroke") {
+      this.gizmos.setHover(null, tone);
+      return;
+    }
+    // Paint and erase may act on an exact raycast Actor in addition to the cell
+    // footprint, so keep its full bounds visible beside a multi-cell outline.
+    if (this.brushOutline && (this.hoverTone === "add" || hit.id === null)) {
+      this.gizmos.setHover(null, tone);
+      return;
+    }
     // While a box is being dragged out it already says what is about to happen,
     // and a second outline nested inside it only competes with it. A drag still
     // looking for its layer has no box, and the hover is all there is to see.
@@ -1950,6 +2167,19 @@ export class SceneController {
     }
   }
 
+  /** Illegal placement previews are removals visually, even for broad brushes. */
+  private toneFor(hit: EditHit | null): HoverTone {
+    return this.hoverTone === "add" && hit && this.mapGrid !== null && !withinGrid(hit.cell, this.mapGrid)
+      ? "remove"
+      : this.hoverTone;
+  }
+
+  /** A locked place stroke owns its validity even if the live ray moves layers. */
+  private brushTone(): HoverTone {
+    if (this.hoverTone !== "add" || this.brushTargetValid === null) return this.toneFor(this.lastHover);
+    return this.brushTargetValid ? "add" : "remove";
+  }
+
   /** Where the ghost has to stand right now, for the app to encode one. */
   get hoveredCell(): Cell | null { return this.lastHover?.cell ?? null; }
 
@@ -1964,7 +2194,10 @@ export class SceneController {
    * buildable area whether or not anything is being edited, and it is the
    * clearest thing on screen saying how big the map actually is.
    */
-  setMapGrid(grid: MapGrid): void { this.grid.setGrid(grid); }
+  setMapGrid(grid: MapGrid): void {
+    this.homeGrid = grid;
+    this.grid.setGrid(grid);
+  }
   setNavmeshVisible(value: boolean): void { this.navmesh.setVisible(value); }
   setActorsVisible(value: boolean): void {
     this.actors.setVisible(value);
@@ -2072,9 +2305,11 @@ export class SceneController {
     };
   }
 
-  frame(): void {
+  home(): void {
+    const pose = homeCameraPose(this.homeGrid);
+    this.placeCamera(pose.position, pose.target);
     const bounds = this.drawnBounds();
-    if (bounds) frameBounds(this.camera, bounds);
+    if (bounds) fitClipPlanes(this.camera, bounds);
   }
 
   /**
@@ -2213,7 +2448,7 @@ export class SceneController {
     if (this.disposed) return;
     this.animationFrame = requestAnimationFrame(this.animate);
     const delta = Math.min(this.clock.getDelta(), 0.05);
-    this.controls.update(delta);
+    this.controls.update(delta, this.gesture === null);
     // The renderer would settle these on its way into the frame, but the culler
     // has to see where the camera is *now*: culling against the matrices the
     // last frame left behind drops a chunk at the edge of the screen for as
@@ -2331,6 +2566,7 @@ export class SceneController {
     this.disposed = true;
     cancelAnimationFrame(this.animationFrame);
     this.resizeObserver.disconnect();
+    this.abortGesture();
     this.detachCanvas();
     window.removeEventListener("keydown", this.onKeyDown);
     this.controls.dispose();

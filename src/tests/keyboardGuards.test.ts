@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { installKeyboardGuards, suppressesBrowserDefault } from "../ui/keyboardGuards";
+import { installKeyboardGuards, suppressesBrowserDefault, viewportKeyboardBlocked } from "../ui/keyboardGuards";
 
 const uninstalls: (() => void)[] = [];
 
@@ -52,6 +52,24 @@ afterEach(() => {
 });
 
 describe("keyboard guards", () => {
+  it("blocks global viewport commands for controls, editing hosts and modal dialogs", () => {
+    const canvas = mount(document.createElement("canvas"));
+    const field = input("text");
+    expect(viewportKeyboardBlocked(field)).toBe(true);
+    field.focus();
+    expect(viewportKeyboardBlocked(canvas)).toBe(true);
+    field.blur();
+    expect(viewportKeyboardBlocked(canvas)).toBe(false);
+
+    const editable = mount(document.createElement("div"));
+    editable.setAttribute("contenteditable", "true");
+    expect(viewportKeyboardBlocked(editable.appendChild(document.createElement("span")))).toBe(true);
+
+    const modal = mount(document.createElement("section"));
+    modal.setAttribute("aria-modal", "true");
+    expect(viewportKeyboardBlocked(canvas)).toBe(true);
+  });
+
   it("takes the browser's commands away from the viewport", () => {
     install();
     const canvas = mount(document.createElement("canvas"));
@@ -83,12 +101,15 @@ describe("keyboard guards", () => {
     expect(press(canvas, "F11").defaultPrevented).toBe(false);
   });
 
-  it("never touches the keys the camera and the tools fly on", () => {
+  it("never touches ordinary letter keys used by the camera and tools", () => {
     install();
     const canvas = mount(document.createElement("canvas"));
     for (const [key, code] of [["w", "KeyW"], ["e", "KeyE"], ["q", "KeyQ"], ["1", "Digit1"], ["b", "KeyB"], ["r", "KeyR"]]) {
       expect(press(canvas, key, { code }).defaultPrevented).toBe(false);
     }
+    // Space belongs to the camera over the viewport, so the browser's scroll is
+    // cancelled even though the event continues to the camera listener.
+    expect(press(canvas, " ", { code: "Space" }).defaultPrevented).toBe(true);
   });
 
   it("keeps a field's own editing keys and takes only the chrome commands", () => {

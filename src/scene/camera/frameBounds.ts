@@ -1,5 +1,6 @@
 import { Box3, PerspectiveCamera, Vector3 } from "three";
 import type { Bounds } from "../../api/contracts";
+import { footprintOf, type MapGrid } from "../../data/mapGrid";
 
 /**
  * Where the camera stands and what it points at, in world units.
@@ -12,6 +13,24 @@ import type { Bounds } from "../../api/contracts";
 export interface CameraPose {
   position: [number, number, number];
   target: [number, number, number];
+}
+
+/** The default eye is anchored just above the map's world-space origin. */
+export const HOME_CAMERA_HEIGHT = 5;
+
+/**
+ * The shared Home and first-load view.
+ *
+ * A map starts at the origin and extends along negative X and Z. Keeping the
+ * eye over that corner makes Home stable across maps, while aiming at the
+ * footprint centre keeps every supported map size faced in the right direction.
+ */
+export function homeCameraPose(grid: MapGrid): CameraPose {
+  const footprint = footprintOf(grid);
+  return {
+    position: [0, HOME_CAMERA_HEIGHT, 0],
+    target: [footprint.centerX, 0, footprint.centerZ],
+  };
 }
 
 /**

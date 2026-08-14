@@ -13,7 +13,6 @@ import {
   Box3,
   Color,
   Float32BufferAttribute,
-  GridHelper,
   Group,
   LineBasicMaterial,
   LineDashedMaterial,
@@ -27,11 +26,14 @@ import {
   type PerspectiveCamera,
 } from "three";
 import type { MapGrid } from "../../data/mapGrid";
+import type { BuildPlaneAxis } from "../../editor/buildPlane";
 import type { CellBox } from "../../editor/cells";
 import type { GizmoHandle, TransformMode } from "../../editor/gizmo";
+import type { TransformCapabilities } from "../../editor/actors";
 import type { RegionFace } from "../../editor/region";
 import { edgeGeometry } from "./boxEdges";
 import { RegionGizmo } from "./RegionGizmo";
+import { roundBrushGeometry, type RoundBrushOutline } from "./roundBrushGeometry";
 import { TransformGizmo } from "./TransformGizmo";
 
 /** What the hovered outline is telling the user is about to happen. */
@@ -147,6 +149,7 @@ function pairStyle(key: number): number {
 export class EditGizmos {
   private readonly root = new Group();
   private readonly hover = outline(HOVER_COLORS.add);
+  private readonly brush = outline(HOVER_COLORS.add);
   private readonly region = outline(HOVER_COLORS.add);
   private readonly selection = outline(SELECTION_COLOR);
   private readonly volume = outline(VOLUME_COLOR, 0.45);
@@ -158,9 +161,9 @@ export class EditGizmos {
   private readonly regionBox: RegionGizmo;
   /** The transformer's handles, up whenever a selection is being transformed. */
   private readonly transform: TransformGizmo;
-  private plane: GridHelper | null = null;
-  private planeCells = 0;
-  private planeHeight = Number.NaN;
+  private readonly buildPlanes: Partial<Record<BuildPlaneAxis, LineSegments>> = {};
+  private readonly planeKeys: Partial<Record<BuildPlaneAxis, string>> = {};
+  private readonly planeValues: Partial<Record<BuildPlaneAxis, number>> = {};
   /** The viewer's grid switch owns both the ground and working-layer grids. */
   private gridVisible = false;
   private readonly scratch = new Box3();
@@ -171,6 +174,7 @@ export class EditGizmos {
     this.groupLinks.name = "edit-link-groups";
     this.root.add(
       this.hover,
+      this.brush,
       this.region,
       this.selection,
       this.volume,
@@ -301,6 +305,27 @@ export class EditGizmos {
     this.hover.visible = true;
   }
 
+  /** Outline every cell in a multi-cell brush footprint. */
+  setBrush(boxes: readonly Box3[], tone: HoverTone): void {
+    this.brush.geometry.dispose();
+    if (boxes.length === 0) {
+      this.brush.geometry = new BufferGeometry();
+      this.brush.visible = false;
+      return;
+    }
+    this.brush.geometry = edgeGeometry(boxes, OUTLINE_INFLATE * 2);
+    (this.brush.material as LineBasicMaterial).color.setHex(HOVER_COLORS[tone]);
+    this.brush.visible = true;
+  }
+
+  /** Draw a bounded disk or sphere when per-cell outlines would be too costly. */
+  setRoundBrush(outline: RoundBrushOutline, tone: HoverTone): void {
+    this.brush.geometry.dispose();
+    this.brush.geometry = roundBrushGeometry(outline);
+    (this.brush.material as LineBasicMaterial).color.setHex(HOVER_COLORS[tone]);
+    this.brush.visible = this.brush.geometry.getAttribute("position").count > 0;
+  }
+
   /**
    * Outline the box a drag has got to, or the one a paste would land in.
    *
@@ -383,8 +408,8 @@ export class EditGizmos {
   /* ---- the transformer --------------------------------------------------- */
 
   /** Stand the transformer at a point in the scene, or take it away. */
-  setTransform(origin: readonly [number, number, number] | null, mode: TransformMode): void {
-    this.transform.set(origin, mode);
+  setTransform(origin: readonly [number, number, number] | null, mode: TransformMode, capabilities?: TransformCapabilities): void {
+    this.transform.set(origin, mode, capabilities);
   }
 
   setTransformHighlight(hovered: GizmoHandle | null, held: GizmoHandle | null): void {
@@ -415,54 +440,87 @@ export class EditGizmos {
     this.volume.visible = true;
   }
 
-  setBuildPlane(grid: MapGrid | null, height: number): void {
+  setBuildPlanes(
+    grid: MapGrid | null,
+    values: Readonly<Record<BuildPlaneAxis, number>>,
+  ): void {
     if (!grid) {
-      if (this.plane) this.plane.visible = false;
+      for (const plane of Object.values(this.buildPlanes)) if (plane) plane.visible = false;
       return;
     }
-    const cells = Math.max(grid.x, grid.y);
-    if (!this.plane || this.planeCells !== cells) {
-      this.disposePlane();
-      // Two greys rather than the viewer's grid colours: this one has to read
-      // as a working surface hovering inside the map, not as the ground.
-      this.plane = new GridHelper(cells, cells, 0x4d8f88, 0x2c4a4d);
-      (this.plane.material as LineBasicMaterial).transparent = true;
-      (this.plane.material as LineBasicMaterial).opacity = 0.42;
-      this.plane.frustumCulled = false;
-      this.planeCells = cells;
-      this.root.add(this.plane);
-      this.planeHeight = Number.NaN;
+
+    for (const axis of [0, 2] as const) {
+      const key = axis === 0 ? `x:${grid.y}:${grid.z}` : `z:${grid.x}:${grid.y}`;
+      let plane = this.buildPlanes[axis];
+      if (!plane || this.planeKeys[axis] !== key) {
+        this.disposePlane(axis);
+        // Each limiter is an exact map-sized rectangle. Besides avoiding excess
+        // grid outside a non-square map, matching geometry makes the two
+        // simultaneously usable surfaces carry equal visual weight.
+        const positions: number[] = [];
+        if (axis === 0) {
+          for (let height = 0; height <= grid.z; height += 1) {
+            positions.push(0, height, -grid.y, 0, height, 0);
+          }
+          for (let depth = 0; depth <= grid.y; depth += 1) {
+            positions.push(0, 0, -depth, 0, grid.z, -depth);
+          }
+        } else {
+          for (let x = 0; x <= grid.x; x += 1) {
+            positions.push(-x, 0, -grid.y, -x, 0, 0);
+          }
+          for (let depth = 0; depth <= grid.y; depth += 1) {
+            positions.push(-grid.x, 0, -depth, 0, 0, -depth);
+          }
+        }
+        const geometry = new BufferGeometry();
+        geometry.setAttribute("position", new Float32BufferAttribute(positions, 3));
+        plane = new LineSegments(geometry, new LineBasicMaterial({ color: 0x3d7773 }));
+        plane.frustumCulled = false;
+        plane.name = axis === 0 ? "edit-build-plane-x" : "edit-build-plane-z";
+        this.buildPlanes[axis] = plane;
+        this.planeKeys[axis] = key;
+        this.root.add(plane);
+        this.planeValues[axis] = Number.NaN;
+      }
+      for (const material of Array.isArray(plane.material) ? plane.material : [plane.material]) {
+        material.transparent = true;
+        material.opacity = 0.32;
+      }
+      const value = values[axis];
+      if (this.planeValues[axis] !== value) {
+        if (axis === 0) plane.position.set(-value, 0, 0);
+        else plane.position.set(0, value, 0);
+        this.planeValues[axis] = value;
+      }
+      plane.visible = this.gridVisible;
     }
-    if (this.planeHeight !== height) {
-      this.plane.position.set(-grid.x / 2, height, -grid.y / 2);
-      this.planeHeight = height;
-    }
-    // Changing layer or rebuilding for another map must not override the
-    // viewer's grid switch. This used to force the plane back on, most visibly
-    // when the build layer returned to zero over a hidden ground grid.
-    this.plane.visible = this.gridVisible;
   }
 
   /** Match the editing plane to the same switch as the viewer's ground grid. */
   setGridVisible(value: boolean): void {
     this.gridVisible = value;
-    if (this.plane) this.plane.visible = value;
+    for (const plane of Object.values(this.buildPlanes)) if (plane) plane.visible = value;
   }
 
-  private disposePlane(): void {
-    if (!this.plane) return;
-    this.root.remove(this.plane);
-    this.plane.geometry.dispose();
-    const materials = Array.isArray(this.plane.material) ? this.plane.material : [this.plane.material];
+  private disposePlane(axis: BuildPlaneAxis): void {
+    const plane = this.buildPlanes[axis];
+    if (!plane) return;
+    this.root.remove(plane);
+    plane.geometry.dispose();
+    const materials = Array.isArray(plane.material) ? plane.material : [plane.material];
     for (const material of materials) material.dispose();
-    this.plane = null;
+    delete this.buildPlanes[axis];
+    delete this.planeKeys[axis];
+    delete this.planeValues[axis];
   }
 
   dispose(): void {
-    this.disposePlane();
+    this.disposePlane(0);
+    this.disposePlane(2);
     this.regionBox.dispose();
     this.transform.dispose();
-    for (const line of [this.hover, this.region, this.selection, this.volume, ...this.pairLinks, this.groupLinks]) {
+    for (const line of [this.hover, this.brush, this.region, this.selection, this.volume, ...this.pairLinks, this.groupLinks]) {
       line.geometry.dispose();
       (line.material as LineBasicMaterial).dispose();
     }

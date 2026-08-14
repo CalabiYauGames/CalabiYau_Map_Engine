@@ -33,7 +33,9 @@ import {
   Vector3,
   WebGLRenderer,
 } from "three";
+import { PLATE_ITEM_ID } from "../../tools/imageMap/plate";
 import type { ModelPlan } from "../../tools/modelVoxel/planModel";
+import { expandPreviewBounds, previewPrimitiveMatrix } from "./voxelPreviewTransform";
 
 interface VoxelPreviewProps {
   plan: ModelPlan | null;
@@ -64,8 +66,9 @@ const CAMERA_DISTANCE = 2.8;
  * that a plain `BoxGeometry` does not have, which WebGL supplies as zero.
  * Every instance then renders black, whatever colour it was given.
  */
-function colouredCube(): BoxGeometry {
-  const geometry = new BoxGeometry(1, 1, 1);
+function colouredBox(size: [number, number, number], offset: [number, number, number]): BoxGeometry {
+  const geometry = new BoxGeometry(...size);
+  geometry.translate(...offset);
   const white = new Float32Array(geometry.getAttribute("position").count * 3).fill(1);
   geometry.setAttribute("color", new BufferAttribute(white, 3));
   return geometry;
@@ -77,8 +80,9 @@ export function VoxelPreview({ plan, label, shaded }: VoxelPreviewProps) {
     renderer: WebGLRenderer;
     scene: Scene;
     camera: PerspectiveCamera;
-    geometry: BoxGeometry;
-    mesh: InstancedMesh | null;
+    geometries: { cube: BoxGeometry; plate: BoxGeometry };
+    meshes: InstancedMesh[];
+    material: MeshBasicMaterial | MeshLambertMaterial | null;
     radius: number;
     centre: Vector3;
     angle: number;
@@ -115,8 +119,14 @@ export function VoxelPreview({ plan, label, shaded }: VoxelPreviewProps) {
       renderer,
       scene,
       camera,
-      geometry: colouredCube(),
-      mesh: null as InstancedMesh | null,
+      geometries: {
+        // Geometry is already in the viewer basis. The cube grows up from its
+        // pivot; Item 7 grows along +scene X from its visible face pivot.
+        cube: colouredBox([1, 1, 1], [0, 0.5, 0]),
+        plate: colouredBox([0.25, 1, 1], [0.125, 0, 0]),
+      },
+      meshes: [] as InstancedMesh[],
+      material: null as MeshBasicMaterial | MeshLambertMaterial | null,
       radius: 1,
       centre: new Vector3(),
       angle: Math.PI * 0.25,
@@ -152,11 +162,10 @@ export function VoxelPreview({ plan, label, shaded }: VoxelPreviewProps) {
     return () => {
       cancelAnimationFrame(state.frame);
       observer.disconnect();
-      // The geometry is shared with the instanced mesh, so it is disposed once,
-      // here, rather than by whichever of the two happens to go first.
-      (state.mesh?.material as MeshBasicMaterial | undefined)?.dispose();
-      state.mesh?.dispose();
-      state.geometry.dispose();
+      state.material?.dispose();
+      for (const mesh of state.meshes) mesh.dispose();
+      state.geometries.cube.dispose();
+      state.geometries.plate.dispose();
       renderer.dispose();
       renderer.domElement.remove();
       stateRef.current = null;
@@ -167,56 +176,55 @@ export function VoxelPreview({ plan, label, shaded }: VoxelPreviewProps) {
   useEffect(() => {
     const state = stateRef.current;
     if (!state) return;
-    if (state.mesh) {
-      state.scene.remove(state.mesh);
-      (state.mesh.material as MeshBasicMaterial).dispose();
-      state.mesh.dispose();
-      state.mesh = null;
+    for (const mesh of state.meshes) {
+      state.scene.remove(mesh);
+      mesh.dispose();
     }
+    state.meshes = [];
+    state.material?.dispose();
+    state.material = null;
     if (!plan || plan.blocks === 0) return;
 
     const material = shaded
       ? new MeshLambertMaterial({ vertexColors: true })
       : new MeshBasicMaterial({ vertexColors: true });
-    const mesh = new InstancedMesh(state.geometry, material, plan.blocks);
+    state.material = material;
+    let plateCount = 0;
+    for (let primitive = 0; primitive < plan.blocks; primitive += 1) {
+      if (plan.itemIds[primitive] === PLATE_ITEM_ID) plateCount += 1;
+    }
+    const cubeCount = plan.blocks - plateCount;
+    const cubeMesh = cubeCount > 0 ? new InstancedMesh(state.geometries.cube, material, cubeCount) : null;
+    const plateMesh = plateCount > 0 ? new InstancedMesh(state.geometries.plate, material, plateCount) : null;
     const matrix = new Matrix4();
     const color = new Color();
     const low = [Infinity, Infinity, Infinity];
     const high = [-Infinity, -Infinity, -Infinity];
+    let cubeAt = 0;
+    let plateAt = 0;
 
-    for (let box = 0; box < plan.blocks; box += 1) {
-      // Cell space into the viewer's: the app's own basis, so the preview and
-      // the compiled scene agree on which way the figure faces. Cell (cx,cy,cz)
-      // is the scene box x in [-(cx+1),-cx], y in [cz,cz+1], z in [-(cy+1),-cy].
-      const sizeX = plan.sizes[box * 3];
-      const sizeY = plan.sizes[box * 3 + 1];
-      const sizeZ = plan.sizes[box * 3 + 2];
-      const centreX = -(plan.mins[box * 3] + sizeX / 2);
-      const centreY = plan.mins[box * 3 + 2] + sizeZ / 2;
-      const centreZ = -(plan.mins[box * 3 + 1] + sizeY / 2);
-      matrix.makeScale(sizeX, sizeZ, sizeY);
-      matrix.setPosition(centreX, centreY, centreZ);
-      mesh.setMatrixAt(box, matrix);
+    for (let primitive = 0; primitive < plan.blocks; primitive += 1) {
+      previewPrimitiveMatrix(plan, primitive, matrix);
+      const itemId = plan.itemIds[primitive];
+      const mesh = itemId === PLATE_ITEM_ID ? plateMesh : cubeMesh;
+      const instance = itemId === PLATE_ITEM_ID ? plateAt++ : cubeAt++;
+      mesh?.setMatrixAt(instance, matrix);
       color.setRGB(
-        plan.rendered[box * 3] / 255,
-        plan.rendered[box * 3 + 1] / 255,
-        plan.rendered[box * 3 + 2] / 255,
+        plan.rendered[primitive * 3] / 255,
+        plan.rendered[primitive * 3 + 1] / 255,
+        plan.rendered[primitive * 3 + 2] / 255,
         SRGBColorSpace,
       );
-      mesh.setColorAt(box, color);
-      // Scalar rather than a Vector3 pair: a merged figure is a hundred
-      // thousand boxes and this loop is the only thing that touches all of them.
-      const half = [sizeX / 2, sizeZ / 2, sizeY / 2];
-      const centre = [centreX, centreY, centreZ];
-      for (let axis = 0; axis < 3; axis += 1) {
-        if (centre[axis] - half[axis] < low[axis]) low[axis] = centre[axis] - half[axis];
-        if (centre[axis] + half[axis] > high[axis]) high[axis] = centre[axis] + half[axis];
-      }
+      mesh?.setColorAt(instance, color);
+      expandPreviewBounds(matrix, itemId, low, high);
     }
-    mesh.instanceMatrix.needsUpdate = true;
-    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-    state.scene.add(mesh);
-    state.mesh = mesh;
+    for (const mesh of [cubeMesh, plateMesh]) {
+      if (!mesh) continue;
+      mesh.instanceMatrix.needsUpdate = true;
+      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+      state.scene.add(mesh);
+      state.meshes.push(mesh);
+    }
     state.centre = new Vector3(
       (low[0] + high[0]) / 2,
       (low[1] + high[1]) / 2,

@@ -110,6 +110,8 @@ interface PaintBlockSectionProps {
   onMapping(mapping: ToneMapping): void;
   /** What one unit of output is called, for the auto-pick copy. */
   unitName: string;
+  /** Optional generator-specific geometry allow-list. */
+  allowedItemIds?: readonly number[];
   /** A caveat only one caller has, shown under the formula. */
   children?: ReactNode;
 }
@@ -121,7 +123,21 @@ export function PaintBlockSection(props: PaintBlockSectionProps) {
   const clearSurfaceOverride = usePaintBlockStore((state) => state.clearSurface);
   const baseSource = usePaintBlockStore((state) => state.baseSource);
   const surfaceOf = useSurfaceReader();
-  const paintableItems = usePaintableItems(props.itemCatalog);
+  const allPaintableItems = usePaintableItems(props.itemCatalog);
+  const paintableItems = props.allowedItemIds
+    ? [
+      ...allPaintableItems.filter((item) => props.allowedItemIds?.includes(item.id)),
+      ...props.allowedItemIds
+        .filter((id) => !allPaintableItems.some((item) => item.id === id))
+        .map((id) => ({
+          id,
+          name: props.itemCatalog?.byId.get(id)?.name || fallbackNameFor(id),
+          recommended: false,
+          measured: isMeasured(id),
+        })),
+    ]
+    : allPaintableItems;
+  const noSelectableItem = fixedItem === null && paintableItems.length === 0;
   const surface = surfaceOf(itemId);
   const overridden = overrides[itemId] !== undefined;
   const picking = props.autoBlock && fixedItem === null;
@@ -148,14 +164,16 @@ export function PaintBlockSection(props: PaintBlockSectionProps) {
         <div className="setting-row">
           <div className="setting-copy"><label htmlFor={`${fieldId}-auto`}>自动选块</label><small>逐{props.unitName}挑选最还原原色彩的方块。单块方块只能染出「底色×(1−M) 到 底色」之间的颜色，多种方块合起来的色域是它们的并集。</small></div>
           <div className="setting-control">
-            <input id={`${fieldId}-auto`} className="setting-checkbox" type="checkbox" checked={props.autoBlock} onChange={(event) => props.onAutoBlock(event.target.checked)} />
+            <input id={`${fieldId}-auto`} className="setting-checkbox" type="checkbox" checked={props.autoBlock} disabled={noSelectableItem} onChange={(event) => props.onAutoBlock(event.target.checked)} />
           </div>
         </div>
         {picking
           ? <div className="setting-row setting-row--stacked">
             <div className="setting-copy">
               <label>候选方块（{props.pool.length}）</label>
-              <small>勾选参与挑选的方块，点名称可编辑它的底色与遮罩。同样能还原时优先靠前的。★ 为遮罩已实测且确为整格方块；其余多为异形件，拿来堆模型会走形。</small>
+              <small>{props.allowedItemIds
+                ? "勾选参与逐体素选色的构件，点名称可编辑底色与遮罩；同样能还原时优先靠前。模型工具只列出已验证外形与枢轴的方块和斜坡。"
+                : "勾选参与挑选的方块，点名称可编辑它的底色与遮罩。同样能还原时优先靠前的；★ 表示遮罩已经实测。"}</small>
             </div>
             <ul className="block-pool">
               {paintableItems.map((item) => {
@@ -183,8 +201,8 @@ export function PaintBlockSection(props: PaintBlockSectionProps) {
           : <div className="setting-row">
             <div className="setting-copy"><label htmlFor={`${fieldId}-item`}>方块</label><small>{isMeasured(itemId) ? "遮罩已实测" : "遮罩未实测，按完全可染处理，请自行校准"}</small></div>
             <div className="setting-control">
-              <select id={`${fieldId}-item`} className="setting-select" value={itemId} onChange={(event) => props.onItemId(Number(event.target.value))}>
-                {paintableItems.map((item) => <option key={item.id} value={item.id}>
+              <select id={`${fieldId}-item`} className="setting-select" value={noSelectableItem ? "" : itemId} disabled={noSelectableItem} onChange={(event) => props.onItemId(Number(event.target.value))}>
+                {noSelectableItem ? <option value="">没有目录确认可用的模型方块</option> : paintableItems.map((item) => <option key={item.id} value={item.id}>
                   {item.measured ? "★ " : ""}{item.name}（{item.id}）
                 </option>)}
               </select>
@@ -222,7 +240,7 @@ export function PaintBlockSection(props: PaintBlockSectionProps) {
     </div>
     {overridden ? <div className="settings-actions">
       <button className="secondary-command" type="button" onClick={() => clearSurfaceOverride(itemId)}>
-        <RotateCcw size={14} />{measuredBase ? "还原为游戏里的参数" : "还原该方块的内置参数"}
+        <RotateCcw size={14} />{measuredBase ? "还原参数" : "还原该方块的内置参数"}
       </button>
     </div> : null}
   </section>;

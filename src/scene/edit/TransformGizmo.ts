@@ -46,6 +46,7 @@ import {
   type GizmoHandle,
   type TransformMode,
 } from "../../editor/gizmo";
+import type { TransformCapabilities } from "../../editor/actors";
 
 /** How large the whole gizmo is drawn, in pixels of viewport height. */
 const GIZMO_PIXELS = 92;
@@ -92,6 +93,7 @@ export class TransformGizmo {
   private hovered: GizmoHandle | null = null;
   private held: GizmoHandle | null = null;
   private placed = false;
+  private capabilities: TransformCapabilities = { rotateAxes: [true, true, true], scale: true };
 
   constructor(scene: Scene) {
     this.root.visible = false;
@@ -183,10 +185,11 @@ export class TransformGizmo {
    * The point is in scene metres -- the selection's own centre, which the app
    * works out from the file's centimetres.
    */
-  set(origin: readonly [number, number, number] | null, mode: TransformMode): void {
+  set(origin: readonly [number, number, number] | null, mode: TransformMode, capabilities?: TransformCapabilities): void {
     this.placed = origin !== null;
     this.root.visible = this.placed;
     if (!origin) return;
+    if (capabilities) this.capabilities = capabilities;
     this.root.position.set(origin[0], origin[1], origin[2]);
     if (mode !== this.mode) {
       this.mode = mode;
@@ -213,6 +216,7 @@ export class TransformGizmo {
 
   private paint(): void {
     for (const part of this.parts) {
+      part.mesh.visible = this.allowed(part.handle);
       const material = part.mesh.material as MeshBasicMaterial;
       const base = part.axis < 0 ? HANDLE_HOVER : AXIS_COLORS[part.axis];
       const active = part.axis < 0 ? HANDLE_HOVER : AXIS_ACTIVE[part.axis];
@@ -239,7 +243,13 @@ export class TransformGizmo {
    */
   get handleTargets(): Object3D[] {
     if (!this.placed || !this.root.visible) return [];
-    return this.parts.filter((part) => this.groups[this.mode].children.includes(part.mesh)).map((part) => part.mesh);
+    return this.parts.filter((part) => this.groups[this.mode].children.includes(part.mesh) && this.allowed(part.handle)).map((part) => part.mesh);
+  }
+
+  private allowed(handle: GizmoHandle): boolean {
+    if (this.mode === "translate") return true;
+    if (this.mode === "scale") return this.capabilities.scale;
+    return handle.kind === "ring" && this.capabilities.rotateAxes[handle.axis];
   }
 
   handleOf(object: Object3D | null | undefined): GizmoHandle | null {

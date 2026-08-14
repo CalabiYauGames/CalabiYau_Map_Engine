@@ -1,5 +1,5 @@
 /**
- * What the left and right mouse buttons are allowed to do to the page itself.
+ * What pointer presses are allowed to do to the page itself.
  *
  * The viewer is driven with the mouse: a right drag turns the camera, a left
  * drag on a panel edge resizes it, a left click in the viewport picks an actor.
@@ -13,6 +13,12 @@
  * is the only way to reach paste, and a live selection, which is the only way
  * to reach copy. `app.css` decides what can be selected at all, so the two
  * rules together put the menu exactly where it has something to offer.
+ *
+ * A pointer-activated button gives its focus back after the click as well. The
+ * app flies and edits with bare keys, so leaving a toolbar button focused turns
+ * a later Space into a second, accidental click. Keyboard activation carries a
+ * click detail of zero and deliberately keeps focus, preserving the Tab route
+ * and its visible focus ring.
  */
 
 /** `input` types holding text worth copying out of, or pasting into. */
@@ -68,6 +74,15 @@ export function installPointerGuards(): () => void {
   const onContextMenu = (event: MouseEvent) => {
     if (!allowsNativeMenu(event.target)) event.preventDefault();
   };
+  const onClick = (event: MouseEvent) => {
+    if (event.detail <= 0 || !(event.target instanceof Element)) return;
+    const button = event.target.closest("button");
+    if (button instanceof HTMLButtonElement) button.blur();
+  };
   window.addEventListener("contextmenu", onContextMenu, true);
-  return () => window.removeEventListener("contextmenu", onContextMenu, true);
+  window.addEventListener("click", onClick, true);
+  return () => {
+    window.removeEventListener("contextmenu", onContextMenu, true);
+    window.removeEventListener("click", onClick, true);
+  };
 }

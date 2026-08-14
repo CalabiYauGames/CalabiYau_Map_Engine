@@ -1,5 +1,6 @@
 import { useEffect, useId } from "react";
 import { Loader2, RotateCcw, TriangleAlert, X } from "lucide-react";
+import type { ImportedMap } from "../api/contracts";
 import { cellsForMapSize } from "../tools/imageMap/paintBlocks";
 import { isPrimaryButton } from "./pointerGuards";
 import {
@@ -22,6 +23,8 @@ interface MapSettingsDialogProps {
   settings: MapSettings;
   /** The open map's own settings, or null when no map is open. */
   current: MapSettings | null;
+  /** Read-only identity of the open map; it is not part of the editable header. */
+  map: Pick<ImportedMap, "revision" | "sceneKey"> | null;
   /** Whether a header change is waiting in the pending edit. */
   staged: boolean;
   /** Whether the form says anything other than what it started from. */
@@ -224,6 +227,10 @@ export function MapSettingsDialog(props: MapSettingsDialogProps) {
               当前地图：<strong>{current.mapName}</strong>
               <br />文件里是 {gameModeLabel(current.gameMode)} · {cellsForMapSize(current.mapSize)}×{cellsForMapSize(current.mapSize)} · {groundLabel(current.groundNameIndex)} · {skyLabel(current.skyLevelNameIndex)}
             </p>
+            {props.map ? <dl className="settings-facts">
+              <div><dt>版本</dt><dd>r{props.map.revision}</dd></div>
+              <div><dt>Scene</dt><dd className="mono" title={props.map.sceneKey} style={{ overflowWrap: "anywhere" }}>{props.map.sceneKey}</dd></div>
+            </dl> : null}
             {shrinking
               ? <p className="map-settings-warning"><TriangleAlert size={12} aria-hidden="true" />改小尺寸后，超出新范围的方块仍在文件里，但游戏内可能无法编辑。</p>
               : null}

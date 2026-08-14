@@ -36,7 +36,7 @@ export function RegionSection(props: RegionSectionProps) {
   const { box, grid } = props;
   if (!box) {
     return <p className="editor-note">
-      按住 B（或 Shift）拖拽拉出一个区域。松手后框会留在场景里，可以拖它的面手柄、滚滚轮、按 PageUp/PageDown 继续调整，最后按 Enter 生效。
+      按住中键拖动创建选区。松手后选区会留在场景里，可以拖动面手柄、滚动滚轮或按 PageUp/PageDown 继续调整，最后按 Enter 生效。
     </p>;
   }
 

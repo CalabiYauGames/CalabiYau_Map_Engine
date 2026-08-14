@@ -82,41 +82,35 @@ describe("a layer as the answer for a pointer over nothing", () => {
   });
 });
 
-describe("what a stroke is allowed to repeat", () => {  it("refuses to act twice without the pointer moving", () => {
+describe("what a stroke is allowed to repeat", () => {  it("refuses to sample twice without the pointer moving", () => {
     const stroke = new Stroke([0, 0, 0], { x: 0, y: 1, z: 0 }, 100, 100);
     // The very thing a held click used to do: the scene changed under a still
     // cursor, so every frame offered a different cell.
-    expect(stroke.claim(100, 100, { kind: "cell", cell: [1, 0, 0] })).toBe(false);
-    expect(stroke.claim(100, 100, { kind: "cell", cell: [2, 0, 0] })).toBe(false);
-    expect(stroke.claim(100, 100, { kind: "actor", id: 7 })).toBe(false);
-    expect(stroke.claim(101, 100, { kind: "cell", cell: [1, 0, 0] })).toBe(true);
+    expect(stroke.sample(100, 100, [1, 0, 0])).toBe(false);
+    expect(stroke.sample(100, 100, [2, 0, 0])).toBe(false);
+    expect(stroke.sample(101, 100, [1, 0, 0])).toBe(true);
   });
 
-  it("takes each target once, however often the pointer crosses it", () => {
+  it("reports a reversal through an old cell so interpolation follows the turn", () => {
     const stroke = new Stroke([0, 0, 0], { x: 0, y: 1, z: 0 }, 0, 0);
-    expect(stroke.claim(1, 0, { kind: "cell", cell: [1, 0, 0] })).toBe(true);
-    expect(stroke.claim(2, 0, { kind: "cell", cell: [2, 0, 0] })).toBe(true);
-    expect(stroke.claim(3, 0, { kind: "cell", cell: [1, 0, 0] })).toBe(false);
-    expect(stroke.claim(4, 0, { kind: "actor", id: 5 })).toBe(true);
-    expect(stroke.claim(5, 0, { kind: "actor", id: 5 })).toBe(false);
+    expect(stroke.sample(1, 0, [1, 0, 0])).toBe(true);
+    expect(stroke.sample(2, 0, [2, 0, 0])).toBe(true);
+    expect(stroke.sample(3, 0, [1, 0, 0])).toBe(true);
+    expect(stroke.sample(4, 0, [1, 0, 0])).toBe(false);
+    expect(stroke.sample(5, 0, [1, 1, 0])).toBe(true);
   });
 
-  it("counts what the press itself did", () => {
+  it("starts from the press cell", () => {
     const stroke = new Stroke([3, 3, 0], { x: 0, y: 1, z: 0 }, 0, 0);
-    stroke.took({ kind: "cell", cell: [3, 3, 0] });
-    expect(stroke.claim(9, 9, { kind: "cell", cell: [3, 3, 0] })).toBe(false);
-    expect(stroke.claim(9, 9, { kind: "cell", cell: [3, 4, 0] })).toBe(true);
+    expect(stroke.sample(9, 9, [3, 3, 0])).toBe(false);
+    expect(stroke.sample(10, 9, [3, 4, 0])).toBe(true);
   });
 
-  /**
-   * A refused claim leaves the pointer mark where it was, so the test is always
-   * "has the pointer moved since the last thing that actually happened".
-   */
-  it("measures movement from the last edit, not from the last frame", () => {
+  it("tracks raw movement within a cell before entering the next one", () => {
     const stroke = new Stroke([0, 0, 0], { x: 0, y: 1, z: 0 }, 0, 0);
-    expect(stroke.claim(10, 0, { kind: "cell", cell: [1, 0, 0] })).toBe(true);
-    expect(stroke.claim(11, 0, { kind: "cell", cell: [1, 0, 0] })).toBe(false);
-    expect(stroke.claim(11, 0, { kind: "cell", cell: [2, 0, 0] })).toBe(true);
+    expect(stroke.sample(10, 0, [0, 0, 0])).toBe(false);
+    expect(stroke.sample(11, 0, [1, 0, 0])).toBe(true);
+    expect(stroke.sample(11, 0, [2, 0, 0])).toBe(false);
   });
 });
 
@@ -311,9 +305,9 @@ describe("what may still take a drag's layer over", () => {
 });
 
 /**
- * The third dimension, which the middle button hands the pointer in the
- * viewport: the rectangle drawn on the layer stays where it is, and what moves
- * is how far off that layer the far corner stands.
+ * The third dimension used by Page Up and Page Down while a gesture is active:
+ * the rectangle drawn on the layer stays where it is, and what moves is how far
+ * off that layer the far corner stands.
  */describe("a box pulled off its layer into a solid", () => {
   const press = () => rayThrough([0, 10, 20], [-9.5, 5.5, -4.5]);
   const wallFace = { x: 0, y: 0, z: 1 };

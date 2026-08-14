@@ -32,6 +32,7 @@ import {
 } from "../fs/mapRoots";
 import { useMapSettingsStore } from "../state/mapSettingsStore";
 import { askConfirm } from "../state/confirmStore";
+import { shortcutLabel, shortcutMatches, useShortcutStore } from "../state/shortcutStore";
 import { mapNameError, settingsSummary } from "../tools/mapSettings";
 import { PanelResizer } from "./PanelResizer";
 import { requiresRootRefresh } from "./sourceBrowser";
@@ -249,6 +250,7 @@ function DirectoryBranch({ node, detail, depth, tree }: {
 export function WorkspacePanel(props: WorkspacePanelProps) {
   const { busy, expandedPaths, onError, onImportSource, onOpenProject, onPathsChanged, onPathsRemoved, onToggleExpanded, onWidthChange } = props;
   const mapSettings = useMapSettingsStore((state) => state.settings);
+  const shortcutBindings = useShortcutStore((state) => state.bindings);
   const [roots, setRoots] = useState<SourceRoot[] | null>(null);
   const [nodes, setNodes] = useState<ReadonlyMap<string, TreeNode>>(() => new Map());
   const [selection, setSelection] = useState<TreeSelection>(EMPTY_SELECTION);
@@ -532,49 +534,49 @@ export function WorkspacePanel(props: WorkspacePanelProps) {
 
   const onTreeKeyDown = useCallback((event: React.KeyboardEvent) => {
     if (working) return;
-    const control = event.ctrlKey || event.metaKey;
+    const bindings = useShortcutStore.getState().bindings;
+    const matches = (command: Parameters<typeof shortcutMatches>[1]): boolean => shortcutMatches(event.nativeEvent, command, bindings);
     const movable = selectedNodes.filter((node) => !node.isRoot);
     const single = selectedNodes.length === 1 ? selectedNodes[0] : null;
     // Every branch that acts stops the event: the editor's own Delete, copy and
     // paste live on `window`, and a file tree that also deletes blocks from the
     // open map would be a surprising place to press Delete.
-    if (event.key === "F2" && single && !single.isRoot) {
+    if (matches("tree-rename") && single && !single.isRoot) {
       event.preventDefault();
       event.stopPropagation();
       setDialog({ kind: "rename", node: single });
       return;
     }
-    if (event.key === "Enter" && single?.kind === "file") {
+    if (matches("tree-open") && single?.kind === "file") {
       event.preventDefault();
       event.stopPropagation();
       openNode(single);
       return;
     }
-    if (event.key === "Delete" && movable.length) {
+    if (matches("tree-delete") && movable.length) {
       event.preventDefault();
       event.stopPropagation();
       void deleteNodes(movable);
       return;
     }
-    if (event.key === "Escape" && selection.ids.length) {
+    if (matches("tree-clear") && selection.ids.length) {
       event.stopPropagation();
       setSelection(EMPTY_SELECTION);
       return;
     }
-    if (!control) return;
-    if ((event.key === "x" || event.key === "c") && movable.length) {
+    if ((matches("tree-cut") || matches("tree-copy")) && movable.length) {
       event.preventDefault();
       event.stopPropagation();
-      setClipboard({ mode: event.key === "x" ? "cut" : "copy", refs: movable });
+      setClipboard({ mode: matches("tree-cut") ? "cut" : "copy", refs: movable });
       return;
     }
-    if (event.key === "v" && clipboard && commandTarget) {
+    if (matches("tree-paste") && clipboard && commandTarget) {
       event.preventDefault();
       event.stopPropagation();
       void paste(commandTarget);
       return;
     }
-    if (event.key === "a" && order.length) {
+    if (matches("tree-all") && order.length) {
       event.preventDefault();
       event.stopPropagation();
       setSelection({ ids: [...order], anchorId: order[order.length - 1] });
@@ -616,7 +618,7 @@ export function WorkspacePanel(props: WorkspacePanelProps) {
         id: "cut",
         label: "剪切",
         icon: <Scissors size={14} />,
-        shortcut: "Ctrl+X",
+        shortcut: shortcutLabel("tree-cut", shortcutBindings),
         separated: true,
         disabled: disabled || !movable.length,
         run: () => setClipboard({ mode: "cut", refs: movable }),
@@ -625,7 +627,7 @@ export function WorkspacePanel(props: WorkspacePanelProps) {
         id: "copy",
         label: "复制",
         icon: <Copy size={14} />,
-        shortcut: "Ctrl+C",
+        shortcut: shortcutLabel("tree-copy", shortcutBindings),
         disabled: disabled || !movable.length,
         run: () => setClipboard({ mode: "copy", refs: movable }),
       },
@@ -633,7 +635,7 @@ export function WorkspacePanel(props: WorkspacePanelProps) {
         id: "paste",
         label: "粘贴",
         icon: <ClipboardPaste size={14} />,
-        shortcut: "Ctrl+V",
+        shortcut: shortcutLabel("tree-paste", shortcutBindings),
         disabled: disabled || !clipboard || !commandTarget,
         run: () => commandTarget && void paste(commandTarget),
       },
@@ -648,7 +650,7 @@ export function WorkspacePanel(props: WorkspacePanelProps) {
         id: "rename",
         label: "重命名",
         icon: <Pencil size={14} />,
-        shortcut: "F2",
+        shortcut: shortcutLabel("tree-rename", shortcutBindings),
         separated: true,
         disabled: disabled || !single || single.isRoot,
         run: () => single && setDialog({ kind: "rename", node: single }),
@@ -664,14 +666,14 @@ export function WorkspacePanel(props: WorkspacePanelProps) {
         id: "delete",
         label: "删除",
         icon: <Trash2 size={14} />,
-        shortcut: "Delete",
+        shortcut: shortcutLabel("tree-delete", shortcutBindings),
         danger: true,
         separated: true,
         disabled: disabled || !movable.length,
         run: () => void deleteNodes(movable),
       },
     ];
-  }, [clipboard, commandTarget, deleteNodes, duplicateNode, busy, openNode, paste, refreshDirectories, selectedNodes, working]);
+  }, [clipboard, commandTarget, deleteNodes, duplicateNode, busy, openNode, paste, refreshDirectories, selectedNodes, shortcutBindings, working]);
 
   const tree: TreeView = {
     nodes,

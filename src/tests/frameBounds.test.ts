@@ -1,7 +1,8 @@
 import { Frustum, Matrix4, PerspectiveCamera, Vector3 } from "three";
 import { describe, expect, it } from "vitest";
 import type { Bounds } from "../api/contracts";
-import { fitClipPlanes, frameBounds } from "../scene/camera/frameBounds";
+import { gridForMapSize } from "../data/mapGrid";
+import { fitClipPlanes, frameBounds, HOME_CAMERA_HEIGHT, homeCameraPose } from "../scene/camera/frameBounds";
 
 const bounds: Bounds = { min: [-80, -12, -96], max: [100, 64, 88] };
 
@@ -15,6 +16,15 @@ function corners(value: Bounds): Vector3[] {
     new Vector3(maxX, maxY, minZ), new Vector3(maxX, maxY, maxZ),
   ];
 }
+
+describe("homeCameraPose", () => {
+  it.each([[0, 64], [2, 128], [3, 256]])("anchors map size %p above the origin facing its footprint", (mapSize, cells) => {
+    expect(homeCameraPose(gridForMapSize(mapSize))).toEqual({
+      position: [0, HOME_CAMERA_HEIGHT, 0],
+      target: [-cells / 2, 0, -cells / 2],
+    });
+  });
+});
 
 describe("frameBounds", () => {
   it.each([16 / 9, 390 / 844])("keeps every scene corner inside the %p aspect frustum", (aspect) => {

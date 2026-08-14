@@ -1,4 +1,6 @@
 import { Euler, MathUtils, PerspectiveCamera, Vector3 } from "three";
+import { shortcutMatches, useShortcutStore, type ShortcutCommandId } from "../../state/shortcutStore";
+import { viewportKeyboardBlocked } from "../../ui/keyboardGuards";
 
 const UP = new Vector3(0, 1, 0);
 const POINTER_SPEED = 0.002 * 2.25;
@@ -6,15 +8,14 @@ const MIN_POLAR_ANGLE = 0.09;
 const MAX_POLAR_ANGLE = Math.PI - 0.09;
 const MIN_SPEED = 0.05;
 const MAX_SPEED = 500;
-const PRECISE_MULTIPLIER = 0.2;
-
-function isEditableTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  return target.isContentEditable || ["INPUT", "SELECT", "TEXTAREA"].includes(target.tagName);
-}
-
+type CameraMotion = "forward" | "left" | "backward" | "right" | "up" | "down" | "boost";
+const MOTION_COMMANDS: readonly [ShortcutCommandId, CameraMotion][] = [
+  ["camera-forward", "forward"], ["camera-left", "left"], ["camera-backward", "backward"],
+  ["camera-right", "right"], ["camera-up", "up"], ["camera-down", "down"], ["camera-boost", "boost"],
+];
 export class FreeCameraController {
-  private readonly keys = new Set<string>();
+  private readonly motions = new Set<CameraMotion>();
+  private readonly motionByCode = new Map<string, CameraMotion>();
   private readonly euler = new Euler(0, 0, 0, "YXZ");
   // Scratch for `update`, which runs on every animation frame: three vectors per
   // frame is three vectors per frame the collector has to walk, for arithmetic
@@ -29,10 +30,38 @@ export class FreeCameraController {
   private boostMultiplier = 4;
   private sensitivity = 1;
   private invertY = false;
+  private ctrlHeld = false;
+  private metaHeld = false;
   private readonly onKeyDown = (event: KeyboardEvent) => {
-    if (!isEditableTarget(event.target)) this.keys.add(event.code);
+    this.ctrlHeld = event.ctrlKey;
+    this.metaHeld = event.metaKey;
+    // Keep movement that was already held before the modifier, but never add
+    // the letter from a shortcut such as Ctrl+S to the movement set.
+    if (this.ctrlHeld || this.metaHeld) return;
+    if (viewportKeyboardBlocked(event.target)) return;
+    const bindings = useShortcutStore.getState().bindings;
+    const motion = MOTION_COMMANDS.find(([command]) => shortcutMatches(event, command, bindings, { ignoreModifiers: true }))?.[1];
+    if (!motion) return;
+    this.motionByCode.set(event.code, motion);
+    this.motions.add(motion);
   };
-  private readonly onKeyUp = (event: KeyboardEvent) => this.keys.delete(event.code);
+  private readonly onKeyUp = (event: KeyboardEvent) => {
+    this.ctrlHeld = event.ctrlKey;
+    this.metaHeld = event.metaKey;
+    const motion = this.motionByCode.get(event.code);
+    if (!motion) return;
+    this.motionByCode.delete(event.code);
+    if (![...this.motionByCode.values()].includes(motion)) this.motions.delete(motion);
+  };
+  private readonly clearKeys = () => {
+    this.motions.clear();
+    this.motionByCode.clear();
+    this.ctrlHeld = false;
+    this.metaHeld = false;
+  };
+  private readonly onVisibilityChange = () => {
+    if (document.hidden) this.clearKeys();
+  };
   private readonly onContextMenu = (event: MouseEvent) => event.preventDefault();
   private readonly onPointerDown = (event: PointerEvent) => {
     if (event.button !== 2 || this.pointerId !== null) return;
@@ -67,6 +96,8 @@ export class FreeCameraController {
   constructor(private readonly camera: PerspectiveCamera, private readonly element: HTMLElement) {
     window.addEventListener("keydown", this.onKeyDown);
     window.addEventListener("keyup", this.onKeyUp);
+    window.addEventListener("blur", this.clearKeys);
+    document.addEventListener("visibilitychange", this.onVisibilityChange);
     element.addEventListener("contextmenu", this.onContextMenu);
     element.addEventListener("pointerdown", this.onPointerDown);
     element.addEventListener("pointermove", this.onPointerMove);
@@ -116,29 +147,35 @@ export class FreeCameraController {
     this.camera.updateProjectionMatrix();
   }
 
-  update(deltaSeconds: number): void {
+  update(deltaSeconds: number, enabled = true): void {
+    if (!enabled || viewportKeyboardBlocked(null)) {
+      this.motions.clear();
+      this.motionByCode.clear();
+      return;
+    }
+    if (this.ctrlHeld || this.metaHeld) return;
     const forward = this.camera.getWorldDirection(this.forward).setY(0);
     if (forward.lengthSq() < Number.EPSILON) forward.set(0, 0, -1);
     else forward.normalize();
     const right = this.right.crossVectors(forward, UP).normalize();
     const motion = this.motion.set(0, 0, 0);
-    if (this.keys.has("KeyW")) motion.add(forward);
-    if (this.keys.has("KeyS")) motion.sub(forward);
-    if (this.keys.has("KeyD")) motion.add(right);
-    if (this.keys.has("KeyA")) motion.sub(right);
-    if (this.keys.has("KeyE")) motion.y += 1;
-    if (this.keys.has("KeyQ")) motion.y -= 1;
+    if (this.motions.has("forward")) motion.add(forward);
+    if (this.motions.has("backward")) motion.sub(forward);
+    if (this.motions.has("right")) motion.add(right);
+    if (this.motions.has("left")) motion.sub(right);
+    if (this.motions.has("up")) motion.y += 1;
+    if (this.motions.has("down")) motion.y -= 1;
     if (motion.lengthSq() === 0) return;
-    const fast = this.keys.has("ShiftLeft") || this.keys.has("ShiftRight");
-    const precise = this.keys.has("AltLeft") || this.keys.has("AltRight");
-    const multiplier = fast && precise ? 1 : fast ? this.boostMultiplier : precise ? PRECISE_MULTIPLIER : 1;
-    this.camera.position.addScaledVector(motion.normalize(), this.speed * multiplier * deltaSeconds);
+    const fast = this.motions.has("boost");
+    this.camera.position.addScaledVector(motion.normalize(), this.speed * (fast ? this.boostMultiplier : 1) * deltaSeconds);
   }
 
   dispose(): void {
     if (this.pointerId !== null) this.releasePointer(this.pointerId);
     window.removeEventListener("keydown", this.onKeyDown);
     window.removeEventListener("keyup", this.onKeyUp);
+    window.removeEventListener("blur", this.clearKeys);
+    document.removeEventListener("visibilitychange", this.onVisibilityChange);
     this.element.removeEventListener("contextmenu", this.onContextMenu);
     this.element.removeEventListener("pointerdown", this.onPointerDown);
     this.element.removeEventListener("pointermove", this.onPointerMove);

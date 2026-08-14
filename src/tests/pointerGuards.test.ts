@@ -24,6 +24,12 @@ function rightClick(target: Element): MouseEvent {
   return event;
 }
 
+function click(target: Element, detail = 1): MouseEvent {
+  const event = new MouseEvent("click", { bubbles: true, cancelable: true, button: 0, detail });
+  target.dispatchEvent(event);
+  return event;
+}
+
 /** Highlight the text of `element`, the way a drag or a double click would. */
 function select(element: Element): void {
   const range = document.createRange();
@@ -86,5 +92,38 @@ describe("pointer guards", () => {
     expect(isPrimaryButton({ button: 0 })).toBe(true);
     expect(isPrimaryButton({ button: 1 })).toBe(false);
     expect(isPrimaryButton({ button: 2 })).toBe(false);
+  });
+
+  it("releases a button after a pointer click, including through its icon", () => {
+    install();
+    const button = mount(document.createElement("button"));
+    const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    button.append(icon);
+    button.focus();
+    expect(document.activeElement).toBe(button);
+    click(icon);
+    expect(document.activeElement).not.toBe(button);
+  });
+
+  it("keeps focus for keyboard activation and non-button controls", () => {
+    install();
+    const button = mount(document.createElement("button"));
+    button.focus();
+    click(button, 0);
+    expect(document.activeElement).toBe(button);
+
+    const field = input("text");
+    field.focus();
+    click(field);
+    expect(document.activeElement).toBe(field);
+  });
+
+  it("stops releasing button focus once uninstalled", () => {
+    const uninstall = installPointerGuards();
+    const button = mount(document.createElement("button"));
+    uninstall();
+    button.focus();
+    click(button);
+    expect(document.activeElement).toBe(button);
   });
 });

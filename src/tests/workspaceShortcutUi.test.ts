@@ -5,6 +5,7 @@ import type { SourceDirectoryListing, SourceListResponse, SourceRoot } from "../
 import { listMapDirectory, listMaps } from "../api/listMaps";
 import { WorkspacePanel } from "../ui/WorkspacePanel";
 import { rootPathKey } from "../ui/workspace/sourceTree";
+import { useShortcutStore } from "../state/shortcutStore";
 
 vi.mock("../api/listMaps", () => ({
   listMaps: vi.fn(),
@@ -65,6 +66,8 @@ beforeEach(() => {
 afterEach(() => {
   while (mounted.length) act(() => mounted.pop()?.unmount());
   document.body.replaceChildren();
+  useShortcutStore.getState().resetAll();
+  localStorage.clear();
   vi.clearAllMocks();
 });
 
@@ -125,5 +128,23 @@ describe("workspace F2 routing", () => {
     expect(document.activeElement).toBe(input);
     expect([input.selectionStart, input.selectionEnd]).toEqual([0, 5]);
     window.removeEventListener("keydown", bubbled);
+  });
+
+  it("uses a customized file-tree rename chord", async () => {
+    useShortcutStore.getState().setBinding("tree-rename", { code: "KeyM", primary: true, alt: false, shift: false });
+    const holder = await mountPanel();
+    const row = holder.querySelector(".tree-row--file") as HTMLButtonElement;
+    act(() => { row.focus(); row.click(); });
+
+    const oldKey = new KeyboardEvent("keydown", { key: "F2", code: "F2", bubbles: true, cancelable: true });
+    act(() => row.dispatchEvent(oldKey));
+    expect(holder.querySelector(".name-dialog")).toBeNull();
+
+    const newKey = new KeyboardEvent("keydown", {
+      key: "m", code: "KeyM", ctrlKey: true, bubbles: true, cancelable: true,
+    });
+    act(() => row.dispatchEvent(newKey));
+    expect(newKey.defaultPrevented).toBe(true);
+    expect(holder.querySelector(".name-dialog input")).not.toBeNull();
   });
 });

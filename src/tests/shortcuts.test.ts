@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { EDIT_TOOLS, TRANSFORM_MODES, type EditTool } from "../state/editorStore";
+import { DEFAULT_SHORTCUT_BINDINGS } from "../state/shortcutStore";
 import {
   SHORTCUT_SECTIONS,
   contextualShortcuts,
@@ -63,7 +64,7 @@ describe("complete shortcut reference", () => {
     const ids = new Set(SHORTCUT_SECTIONS.flatMap((section) => section.entries.map((entry) => entry.id)));
     for (const id of [
       "help", "fullscreen", "close-overlay", "edit-mode", "home", "viewer-focus", "editor-undo", "editor-redo", "editor-save",
-      "editor-copy", "editor-cut", "editor-paste", "editor-delete", "region-mode", "region-draw", "region-resize",
+      "editor-copy", "editor-cut", "editor-paste", "editor-delete", "region-draw", "region-resize",
       "region-apply", "transform-snap", "tree-open", "tree-rename", "tree-delete", "tree-all",
     ]) expect(ids.has(id), id).toBe(true);
   });
@@ -79,7 +80,7 @@ describe("contextual shortcut hints", () => {
       "viewer-select", "camera-look", "camera-move", "edit-mode",
     ]);
     expect(ids({ editing: false, viewerSelection: true })).toEqual([
-      "viewer-select", "viewer-focus", "camera-look", "camera-move",
+      "viewer-select", "viewer-focus", "viewer-menu", "camera-look",
     ]);
   });
 
@@ -118,7 +119,7 @@ describe("contextual shortcut hints", () => {
     expect(ids()).not.toContain("editor-paste");
     expect(ids()).not.toContain("editor-undo");
     expect(ids({ hasClipboard: true, canUndo: true })).toEqual([
-      "tool-primary", "region-mode", "editor-paste", "editor-undo",
+      "tool-primary", "region-draw", "editor-paste", "editor-undo",
     ]);
     expect(ids({ canRedo: true })).toContain("editor-redo");
   });
@@ -179,6 +180,36 @@ describe("F2 help routing", () => {
     expect(shouldOpenShortcutHelp(keystroke({ shiftKey: true }))).toBe(false);
     expect(shouldOpenShortcutHelp(keystroke({ repeat: true }))).toBe(false);
     expect(shouldOpenShortcutHelp(keystroke({ key: "F3", code: "F3" }))).toBe(false);
+  });
+
+  it("uses the persisted binding instead of keeping F2 hard-coded", () => {
+    const bindings = { ...DEFAULT_SHORTCUT_BINDINGS, help: [{ code: "F3", primary: false, alt: false, shift: false }] };
+    expect(shouldOpenShortcutHelp(keystroke(), bindings)).toBe(false);
+    expect(shouldOpenShortcutHelp(keystroke({ key: "F3", code: "F3" }), bindings)).toBe(true);
+  });
+
+  it("does not turn a bare-letter help binding into text input", () => {
+    const bindings = { ...DEFAULT_SHORTCUT_BINDINGS, help: [{ code: "KeyH", primary: false, alt: false, shift: false }] };
+    const input = document.body.appendChild(document.createElement("input"));
+    const textarea = document.body.appendChild(document.createElement("textarea"));
+    const editable = document.body.appendChild(document.createElement("div"));
+    editable.setAttribute("contenteditable", "true");
+    const child = editable.appendChild(document.createElement("span"));
+    const letter = { key: "h", code: "KeyH" };
+
+    expect(shouldOpenShortcutHelp(keystroke({ ...letter, target: input }), bindings)).toBe(false);
+    expect(shouldOpenShortcutHelp(keystroke({ ...letter, target: textarea }), bindings)).toBe(false);
+    expect(shouldOpenShortcutHelp(keystroke({ ...letter, target: child }), bindings)).toBe(false);
+    expect(shouldOpenShortcutHelp(keystroke({ ...letter, target: document.body }), bindings)).toBe(true);
+  });
+
+  it("keeps function keys and modified letter bindings available from fields", () => {
+    const input = document.body.appendChild(document.createElement("input"));
+    expect(shouldOpenShortcutHelp(keystroke({ target: input }))).toBe(true);
+    const bindings = { ...DEFAULT_SHORTCUT_BINDINGS, help: [{ code: "KeyH", primary: true, alt: false, shift: false }] };
+    expect(shouldOpenShortcutHelp(keystroke({
+      key: "h", code: "KeyH", ctrlKey: true, target: input,
+    }), bindings)).toBe(true);
   });
 
   it("opens above another modal so help remains global", () => {

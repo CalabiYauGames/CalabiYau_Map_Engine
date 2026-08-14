@@ -33,6 +33,7 @@ import {
 import { sortRoots } from "./workspace/sourceTree";
 import { keyboardLockSupported } from "./keyboardGuards";
 import { isPrimaryButton } from "./pointerGuards";
+import { shortcutLabels, useShortcutStore, type ShortcutCommandId } from "../state/shortcutStore";
 
 type SettingsSection = "camera" | "display" | "quality" | "editing" | "roots" | "about";
 
@@ -184,7 +185,7 @@ function CameraPane({ settings, onPatch }: { settings: ViewerSettings; onPatch(v
     <h3>相机与操作</h3>
     <SliderRow
       label="基准移动速度"
-      hint="WASD 每秒移动的世界单位。滚轮可临时调整，改动此项会覆盖临时值。"
+      hint="键盘移动时每秒经过的世界单位。滚轮可临时调整，改动此项会覆盖临时值。"
       value={settings.moveSpeed}
       range={SETTING_RANGES.moveSpeed}
       format={(value) => `${value.toFixed(1)} u/s`}
@@ -192,7 +193,7 @@ function CameraPane({ settings, onPatch }: { settings: ViewerSettings; onPatch(v
     />
     <SliderRow
       label="加速倍率"
-      hint="按住 Shift 时的速度倍数。按住 Alt 微调固定为 0.2×。"
+      hint="按住 Shift 时的速度倍数。"
       value={settings.boostMultiplier}
       range={SETTING_RANGES.boostMultiplier}
       format={(value) => `${value.toFixed(1)}×`}
@@ -272,8 +273,8 @@ function DisplayPane({ settings, onPatch }: { settings: ViewerSettings; onPatch(
       onChange={(backgroundColor) => onPatch({ backgroundColor })}
     />
     <ToggleRow
-      label="载入后自动取景"
-      hint="首次载入一张地图时取景；切回本次会话看过的地图会回到离开时的视角。关闭后载入完全不移动相机，可用工具栏「全图取景」或 Home 键手动定位。"
+      label="载入后使用默认视角"
+      hint="首次载入一张地图时回到原点上方并面向地图；切回本次会话看过的地图会回到离开时的视角。关闭后载入完全不移动相机，可用工具栏 Home 按钮或 Home 键手动定位。"
       checked={settings.frameOnLoad}
       onChange={(frameOnLoad) => onPatch({ frameOnLoad })}
     />
@@ -418,13 +419,13 @@ function QualityPane({ settings, onPatch }: { settings: ViewerSettings; onPatch(
  * The hint spells out all three things it cannot do, because each of them is a
  * case where a ticked box would otherwise be doing nothing: a map with no file
  * of its own, a directory whose write permission was declined when it was asked
- * for, and a save that is the same save Ctrl+S makes -- edit session and undo
- * history restarted on the file that now exists.
+ * for. Autosave is a write-only checkpoint, so it does not replace the live
+ * edit session or its interaction history.
  */
 function EditingPane({ settings, onPatch }: { settings: ViewerSettings; onPatch(values: Partial<ViewerSettings>): void }) {
   return <section className="settings-section">
     <h3>编辑与保存</h3>
-    <p className="settings-note">自动保存只会写回地图自己的文件，等同于替你按下 Ctrl+S：写回后立即重新读回，撤销历史随之重置，相机停在原处。保存时不会打断视野，只在右下角提示一行。</p>
+    <p className="settings-note">自动保存只会把当前内容写回地图自己的文件。写入在后台完成，不会重新加载场景，也不会清除选择、框选或撤销历史；结果只在右下角提示一行。</p>
     <ToggleRow
       label="自动保存"
       hint="默认开启。每隔一段时间把未保存的改动写回地图自己的文件。仅对从「地图目录」打开的地图生效——生成后还没落盘的地图没有文件可写，浏览器也只允许由点击来选择新文件。写入权限在添加目录、以及每次重新打开地图的那一次点击里一并取得；若当时拒绝过，会提示而不会静默失败。"
@@ -547,6 +548,10 @@ function AboutPane({ fileSystemSupported, librariesMissing }: {
   fileSystemSupported: boolean | null;
   librariesMissing: string[] | null;
 }) {
+  const bindings = useShortcutStore((state) => state.bindings);
+  const keys = (...commands: ShortcutCommandId[]) => commands.flatMap((command) => (
+    shortcutLabels(command, bindings).map((label) => <kbd key={`${command}:${label}`}>{label}</kbd>)
+  ));
   const libraries = librariesMissing === null
     ? "尚未检测"
     : librariesMissing.length === 0 ? "已全部加载" : `未加载 ${librariesMissing.join("、")}`;
@@ -575,13 +580,16 @@ function AboutPane({ fileSystemSupported, librariesMissing }: {
       <h3>操作说明</h3>
       <ul className="settings-keys">
         <li><span><kbd>右键</kbd>拖动</span><span>转动视角</span></li>
-        <li><span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></span><span>水平移动</span></li>
-        <li><span><kbd>E</kbd><kbd>Q</kbd></span><span>升高 / 降低</span></li>
-        <li><span><kbd>Shift</kbd> / <kbd>Alt</kbd></span><span>加速 / 微调移动</span></li>
+        <li><span>{keys("camera-forward", "camera-left", "camera-backward", "camera-right")}</span><span>水平移动</span></li>
+        <li><span>{keys("camera-up")} / {keys("camera-down")}</span><span>升高 / 降低</span></li>
+        <li><span>{keys("camera-boost")}</span><span>加速移动</span></li>
         <li><span>滚轮</span><span>临时调整移动速度</span></li>
-        <li><span><kbd>左键</kbd></span><span>选中 Actor</span></li>
-        <li><span><kbd>F</kbd></span><span>聚焦选中的 Actor</span></li>
-        <li><span><kbd>Home</kbd></span><span>全图取景</span></li>
+        <li><span><kbd>左键</kbd>单击 / <kbd>中键</kbd>拖动</span><span>选择单个 Actor / 区域选择</span></li>
+        <li><span>{keys("transform-translate")} / {keys("transform-rotate")} / {keys("transform-scale")}</span><span>变换器移动 / 旋转 / 缩放</span></li>
+        <li><span><kbd>Ctrl</kbd> + <kbd>左键</kbd></span><span>涂装吸色；拖动变换器时临时关闭吸附</span></li>
+        <li><span>{keys("viewer-focus")}</span><span>聚焦选中的 Actor</span></li>
+        <li><span>{keys("home")}</span><span>返回默认视角</span></li>
+        <li><span>{keys("help")}</span><span>查看和编辑键位</span></li>
         <li><span><kbd>Esc</kbd></span><span>关闭本页面</span></li>
       </ul>
     </section>

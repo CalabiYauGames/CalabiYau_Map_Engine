@@ -1,0 +1,28 @@
+import { describe, expect, it } from "vitest";
+import type { EditDrag } from "../editor/drag";
+import { historyAvailable, STROKE_BLOCKED_COMMANDS } from "../editor/history";
+
+describe("brush history guard", () => {
+  it("blocks history only while a stroke transaction is still open", () => {
+    expect(historyAvailable(null)).toBe(true);
+    expect(historyAvailable({ kind: "stroke", cell: [2, 3, 0], planeAxis: 2 })).toBe(false);
+    expect(historyAvailable({ kind: "move", delta: [1, 0, 0] } as EditDrag)).toBe(true);
+  });
+
+  it("blocks every editor command that could observe or change a partial stroke", () => {
+    expect(new Set(STROKE_BLOCKED_COMMANDS)).toEqual(new Set([
+      "edit-mode",
+      "tool-select", "tool-place", "tool-paint", "tool-erase", "tool-transform", "tool-connect",
+      "transform-translate", "transform-rotate", "transform-scale",
+      "editor-undo", "editor-redo", "editor-save",
+      "editor-copy", "editor-cut", "editor-paste", "editor-duplicate", "editor-delete", "editor-cancel",
+      "editor-rotate-clockwise", "editor-rotate-counterclockwise",
+      "editor-move-left", "editor-move-right", "editor-move-forward", "editor-move-backward",
+      "editor-move-up", "editor-move-down",
+      "region-apply",
+    ]));
+    expect(STROKE_BLOCKED_COMMANDS).not.toContain("help");
+    expect(STROKE_BLOCKED_COMMANDS).not.toContain("home");
+    expect(STROKE_BLOCKED_COMMANDS).not.toContain("camera-forward");
+  });
+});

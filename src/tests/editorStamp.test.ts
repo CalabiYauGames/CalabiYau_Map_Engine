@@ -105,6 +105,27 @@ describe("pasting it somewhere", () => {
     expect(model.counts()).toEqual({ added: 3, removed: 1, modified: 0, total: 3 });
     expect(model.actor(0)).toBeNull();
   });
+
+  it("preserves a mode 3 actor's fractional location and integer scale", () => {
+    const source: EditorActor = {
+      ...actor(0, [7, 8, 3]),
+      transform: { mode: 3, location: [745.5, 850.25, 300.75], scale: [2, 7, 255] },
+    };
+    const stamp = stampFrom([source], [], "整数缩放", 2000);
+    if (!stamp) throw new Error("the fixture did not produce a stamp");
+    expect(stamp.actors[0].transform).toEqual({
+      mode: 3,
+      location: [45.5, 50.25, 0.75],
+      scale: [2, 7, 255],
+    });
+
+    const placement = stampPlacements(stamp, [20, 30, 4])[0];
+    expect(placement.transform).toEqual({
+      mode: 3,
+      location: [2045.5, 3050.25, 400.75],
+      scale: [2, 7, 255],
+    });
+  });
 });
 
 describe("keeping a stamp between sessions", () => {
@@ -114,11 +135,32 @@ describe("keeping a stamp between sessions", () => {
     expect(restored).toEqual(stamp);
   });
 
+  it("restores mode 3 without rotation and clamps its byte scale", () => {
+    const restored = sanitizeStamp({
+      actors: [{
+        itemId: 1,
+        color: null,
+        transform: { mode: 3, location: [45.5, 50.25, 0.75], scale: [2.9, -4.2, 300.8], rotation: [10, 20, 30] },
+      }],
+    });
+    expect(restored?.actors[0].transform).toEqual({
+      mode: 3,
+      location: [45.5, 50.25, 0.75],
+      scale: [2, 0, 255],
+    });
+  });
+
   it("throws out anything it cannot read", () => {
     expect(sanitizeStamp(null)).toBeNull();
     expect(sanitizeStamp({ actors: [] })).toBeNull();
     expect(sanitizeStamp({ actors: [{ itemId: 1 }] })).toBeNull();
     expect(sanitizeStamp({ actors: [{ itemId: -1, transform: { mode: 1, cell: [0, 0, 0], rotationIndex: 0 } }] })).toBeNull();
+  });
+
+  it("does not impose the old 20,000-actor selection limit", () => {
+    const entry = { itemId: 1, color: null, transform: { mode: 1, cell: [0, 0, 0], rotationIndex: 0 } };
+    const restored = sanitizeStamp({ actors: Array.from({ length: 20_001 }, () => entry) });
+    expect(restored?.actors).toHaveLength(20_001);
   });
 
   /**

@@ -5,9 +5,9 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { readActorRecord } from "../data/ActorRecordReader";
 import type { SceneManifest } from "../api/contracts";
 import type { ActorSpec } from "../data/compileInWorker";
-import { actorFromRecord, transformsEqual, type EditorActor } from "../editor/actors";
+import { actorFromRecord, mirrorSlopeHorizontalTransform, transformsEqual, type EditorActor } from "../editor/actors";
 import type { Cell } from "../editor/cells";
-import { quaternionFromAxisAngle } from "../editor/transform";
+import { quaternionFromAxisAngle, ueRotationToQuaternion } from "../editor/transform";
 import { EditorModel } from "../editor/model";
 import { encodeOverlay } from "../editor/overlay";
 import { loadWasmPack, type WasmPack } from "./wasmPackHarness";
@@ -35,15 +35,17 @@ function block(cell: Cell, itemId = 1, color: [number, number, number] | null = 
  * as the fixture builder here -- which keeps most of these cases from paying
  * for an AES round trip they are not testing.
  */
-function modelOf(actors: Omit<EditorActor, "id">[]): EditorModel {
+function modelOf(actors: Omit<EditorActor, "id">[], paintableItemIds: readonly number[] | null = null): EditorModel {
   const { buffer } = encodeOverlay(actors.map((actor, id) => ({ ...actor, id })));
   // `UGCA/2` has no room for the custom tail, so it goes in the way the real
   // manifest carries it rather than being silently dropped by the fixture.
   const customParams = actors
     .map((actor, index) => ({ index, values: [...actor.params] }))
     .filter((entry) => entry.values.length > 0);
-  return new EditorModel(buffer, GRID, undefined, customParams);
+  return new EditorModel(buffer, GRID, undefined, customParams, paintableItemIds);
 }
+
+const NATIVE_MODES = new Map<number, 1 | 2 | 3>([[1, 1], [5, 3], [7, 2], [63, 3], [121, 1]]);
 
 function grid(cell: Cell, itemId = 1, color: [number, number, number] | null = [255, 255, 255]): Omit<EditorActor, "id"> {
   return { itemId, actorId: 0, color, params: [], transform: { mode: 1, cell, rotationIndex: 0 } };
@@ -149,6 +151,55 @@ describe("editing", () => {
     expect(model.overlayActors()).toHaveLength(1);
   });
 
+  it("does not clamp an untouched transform while editing another field", () => {
+    const { buffer } = encodeOverlay([{
+      id: 0,
+      itemId: 7,
+      actorId: 0,
+      color: [255, 255, 255] as [number, number, number],
+      params: [100],
+      transform: {
+        mode: 2 as const,
+        location: [50, 50, 20_000] as [number, number, number],
+        scale: [1.25, 2.5, 0.75] as [number, number, number],
+        rotation: [10, 20, 30] as [number, number, number],
+      },
+    }]);
+    const model = new EditorModel(buffer, GRID, undefined, [{ index: 0, values: [100] }], null, NATIVE_MODES);
+
+    expect(model.paint([0], [10, 20, 30])).toBe(true);
+    expect(model.setParams([0], [200])).toBe(true);
+    expect(model.plan().edited).toEqual([{ index: 0, color: [10, 20, 30], params: [200] }]);
+    expect(model.actor(0)?.transform).toEqual({
+      mode: 2,
+      location: [50, 50, 20_000],
+      scale: [1.25, 2.5, 0.75],
+      rotation: [10, 20, 30],
+    });
+  });
+
+  it("paints only items the cooked catalog marks as colorable", () => {
+    const model = modelOf([
+      grid([0, 0, 0], 1, [255, 255, 255]),
+      grid([1, 0, 0], 10, [255, 255, 255]),
+    ], [1]);
+
+    expect(model.paint([0, 1], [55, 12, 255])).toBe(true);
+    expect(model.actor(0)?.color).toEqual([55, 12, 255]);
+    expect(model.actor(1)?.color).toEqual([255, 255, 255]);
+    expect(model.plan().edited).toEqual([{ index: 0, color: [55, 12, 255] }]);
+  });
+
+  it("keeps an unavailable catalog permissive but makes a known fixed item a no-op", () => {
+    const compatible = modelOf([grid([0, 0, 0], 10)]);
+    expect(compatible.paint([0], [1, 2, 3])).toBe(true);
+
+    const catalogued = modelOf([grid([0, 0, 0], 10)], [1]);
+    expect(catalogued.paint([0], [1, 2, 3])).toBe(false);
+    expect(catalogued.dirty).toBe(false);
+    expect(catalogued.plan().edited).toEqual([]);
+  });
+
   it("drops an edit that puts an actor back where it started", () => {
     const model = modelOf([grid([4, 4, 4])]);
     model.move([0], [1, 0, 0]);
@@ -237,6 +288,78 @@ describe("undo", () => {
   });
 });
 
+describe("autosave checkpoints", () => {
+  it("marks content clean without changing selection, undo history, or render revision", () => {
+    const model = modelOf([grid([0, 0, 0])]);
+    model.move([0], [1, 0, 0]);
+    model.select([0]);
+    const checkpoint = model.contentRevision;
+    const renderRevision = model.revision;
+
+    expect(model.dirty).toBe(true);
+    expect(model.markSaved(checkpoint)).toBe(true);
+    expect(model.dirty).toBe(false);
+    expect(model.revision).toBe(renderRevision);
+    expect(model.canUndo).toBe(true);
+    expect(model.selection).toEqual([0]);
+
+    model.clearSelection();
+    expect(model.contentRevision).toBe(checkpoint);
+    expect(model.dirty).toBe(false);
+    expect(model.selection).toEqual([]);
+    expect(model.canUndo).toBe(true);
+  });
+
+  it("restores a checkpoint made after a grouped gesture through undo and redo", () => {
+    const model = modelOf([grid([0, 0, 0])]);
+    model.beginGroup("连续移动");
+    model.move([0], [1, 0, 0]);
+    model.move([0], [0, 1, 0]);
+    model.endGroup();
+    const checkpoint = model.contentRevision;
+
+    model.markSaved(checkpoint);
+    expect(model.dirty).toBe(false);
+    expect(model.undo()).toBe(true);
+    expect(model.dirty).toBe(true);
+    expect(model.redo()).toBe(true);
+    expect(model.contentRevision).toBe(checkpoint);
+    expect(model.dirty).toBe(false);
+  });
+
+  it("keeps edits made after an in-flight snapshot dirty", () => {
+    const model = modelOf([grid([0, 0, 0])]);
+    model.move([0], [1, 0, 0]);
+    const inFlight = model.contentRevision;
+    model.move([0], [0, 1, 0]);
+
+    model.markSaved(inFlight);
+    expect(model.dirty).toBe(true);
+    expect(model.actor(0)?.transform).toEqual({ mode: 1, cell: [1, 1, 0], rotationIndex: 0 });
+
+    expect(model.undo()).toBe(true);
+    expect(model.dirty).toBe(false);
+    expect(model.actor(0)?.transform).toEqual({ mode: 1, cell: [1, 0, 0], rotationIndex: 0 });
+
+    expect(model.redo()).toBe(true);
+    expect(model.dirty).toBe(true);
+  });
+
+  it("includes staged header values in the saved checkpoint", () => {
+    const model = modelOf([grid([0, 0, 0])]);
+    model.setHeader({ mapSize: 3, skyLevelNameIndex: 2 });
+    const checkpoint = model.contentRevision;
+
+    model.markSaved(checkpoint);
+    expect(model.dirty).toBe(false);
+
+    model.setHeader({ mapSize: 3, skyLevelNameIndex: 1 });
+    expect(model.dirty).toBe(true);
+    model.setHeader({ mapSize: 3, skyLevelNameIndex: 2 });
+    expect(model.dirty).toBe(false);
+  });
+});
+
 /**
  * The map's own settings, staged like any other pending edit.
  *
@@ -284,6 +407,26 @@ describe("staging the map settings", () => {
  * the editor draws is what the file gets.
  */
 describe("saving what the model shows", () => {
+  it("uses the item's native mode when an artificial record is transformed", () => {
+    const source = pack.build({ target: "blank", actors: [
+      { transform: { mode: 2, location: [150, 250, 300], scale: [4, 5, 6], rotation: [10, 40, 20] }, itemId: 1, color: null },
+      { transform: { mode: 1, cell: [4, 5, 6], rotationIndex: 1 }, itemId: 7, color: null },
+      { transform: { mode: 2, location: [750, 850, 900], scale: [2.9, 7.8, 300], rotation: [0, 90, 0] }, itemId: 63, color: null },
+    ] }).bytes;
+    const compiled = pack.compile(source, "artificial modes");
+    const model = new EditorModel(compiled.loadedScene.actors, GRID, undefined, undefined, null, NATIVE_MODES);
+
+    expect(model.rescale([0], [2, 2, 2])).toBe(false);
+    expect(model.actor(0)?.transform.mode).toBe(2);
+
+    expect(model.rescale([1], [2, 3, 4])).toBe(true);
+    expect(model.actor(1)?.transform).toMatchObject({ mode: 2, scale: [2, 3, 4], rotation: [0, 90, 0] });
+
+    expect(model.rotate([2], 1)).toBe(false);
+    expect(model.replaceTransform(2, model.actor(2)!.transform)).toBe(true);
+    expect(model.actor(2)?.transform).toEqual({ mode: 3, location: [750, 850, 900], scale: [2, 7, 255] });
+  });
+
   it("round-trips through the writer and the compiler", async () => {
     const source = pack.build({ target: "blank", actors: [
       block([0, 0, 0]),
@@ -334,6 +477,77 @@ describe("saving what the model shows", () => {
     model.undo();
     expect(pack.build({ target: "edit", sourceBytes: source, plan: model.plan() }).bytes).toEqual(source);
   });
+
+  it("round-trips edited mode-2 and mode-3 transform fields", () => {
+    const source = pack.build({ target: "blank", actors: [
+      { transform: { mode: 2, location: [10, 20, 30], scale: [1, 1, 1], rotation: [0, 0, 0] }, itemId: 7, color: null },
+      { transform: { mode: 3, location: [40, 50, 60], scale: [1, 1, 1] }, itemId: 63, color: null },
+    ] }).bytes;
+    const compiled = pack.compile(source, "transform source");
+    const model = new EditorModel(compiled.loadedScene.actors, GRID);
+    const free = { mode: 2 as const, location: [123.125, 456.5, 789.75] as [number, number, number], scale: [1.125, 2.5, 0.375] as [number, number, number], rotation: [12, 34, 56] as [number, number, number] };
+    const integer = { mode: 3 as const, location: [50.25, 75.5, 125.75] as [number, number, number], scale: [2, 7, 255] as [number, number, number] };
+
+    expect(model.replaceTransform(0, free)).toBe(true);
+    expect(model.replaceTransform(1, integer)).toBe(true);
+
+    const written = pack.build({ target: "edit", sourceBytes: source, plan: model.plan() });
+    const after = pack.compile(written.bytes, "transform result");
+    const actualFree = actorFromRecord(readActorRecord(after.loadedScene.actors, 0)).transform;
+    const actualInteger = actorFromRecord(readActorRecord(after.loadedScene.actors, 1)).transform;
+
+    expect(actualFree.mode).toBe(2);
+    if (actualFree.mode !== 2) throw new Error("mode-2 edit changed persistence mode");
+    for (const field of ["location", "scale", "rotation"] as const) {
+      actualFree[field].forEach((value, axis) => expect(value).toBeCloseTo(free[field][axis], 4));
+    }
+    expect(actualInteger.mode).toBe(3);
+    if (actualInteger.mode !== 3) throw new Error("mode-3 edit changed persistence mode");
+    actualInteger.location.forEach((value, axis) => expect(value).toBeCloseTo(integer.location[axis], 4));
+    expect(actualInteger.scale).toEqual(integer.scale);
+    expect("rotation" in actualInteger).toBe(false);
+  });
+
+  it("saves and reopens a slope mirrored through the editor plan", () => {
+    const source = pack.build({ target: "blank", actors: [{
+      transform: {
+        mode: 2,
+        location: [5050, 9950, 1408.1585],
+        scale: [1, 1, 3.2666],
+        rotation: [0.0932, 351.2779, 92.1474],
+      },
+      itemId: 7,
+      color: [12, 34, 56],
+      params: [4, 5],
+    }] }).bytes;
+    const compiled = pack.compile(source, "slope mirror source");
+    const manifest = compiled.loadedScene.manifest as SceneManifest;
+    const model = new EditorModel(
+      compiled.loadedScene.actors,
+      GRID,
+      manifest.links,
+      manifest.customParams,
+      null,
+      NATIVE_MODES,
+    );
+
+    expect(model.mirrorSlopeHorizontal([0])).toBe(true);
+    const mirrored = model.actor(0);
+    if (!mirrored || mirrored.transform.mode !== 2) throw new Error("mirrored slope changed persistence mode");
+    const mirroredTransform = mirrored.transform;
+    expect(model.plan().edited).toMatchObject([{ index: 0, transform: { mode: 2 } }]);
+
+    const written = pack.build({ target: "edit", sourceBytes: source, plan: model.plan() });
+    const reopened = pack.compile(written.bytes, "slope mirror result");
+    const record = readActorRecord(reopened.loadedScene.actors, 0);
+    const reopenedManifest = reopened.loadedScene.manifest as SceneManifest;
+
+    expect(record).toMatchObject({ itemId: 7, transformMode: 2, hasColor: true });
+    expect(record.scale.every((axis) => axis > 0)).toBe(true);
+    record.quaternion.forEach((value, axis) =>
+      expect(value).toBeCloseTo(ueRotationToQuaternion(mirroredTransform.rotation)[axis], 5));
+    expect(reopenedManifest.customParams).toEqual([{ index: 0, values: [4, 5] }]);
+  });
 });
 
 /**
@@ -345,26 +559,36 @@ describe("saving what the model shows", () => {
  * since the format has a float for it and nothing in between may round it away.
  */
 describe("transforming a selection", () => {
-  it("nudges a group off the grid and back onto it", () => {
+  it("snaps a compact group to whole cells without promoting it", () => {
     const model = modelOf([grid([0, 0, 0]), grid([1, 0, 0])]);
-    expect(model.nudge([0, 1], [25, 0, 0])).toBe(true);
-    expect(model.actor(0)?.transform.mode).toBe(2);
-    expect(model.actor(1)?.transform.mode).toBe(2);
-    expect(model.counts()).toEqual({ added: 0, removed: 0, modified: 2, total: 2 });
-    // Back onto the grid, and back into the 38-byte record with it.
     expect(model.nudge([0, 1], [75, 0, 0])).toBe(true);
     expect(model.actor(0)?.transform).toEqual({ mode: 1, cell: [1, 0, 0], rotationIndex: 0 });
     expect(model.actor(1)?.transform).toEqual({ mode: 1, cell: [2, 0, 0], rotationIndex: 0 });
+    expect(model.counts()).toEqual({ added: 0, removed: 0, modified: 2, total: 2 });
+  });
+
+  it("keeps a sub-cell nudge in mode 2", () => {
+    const free = (cell: Cell): Omit<EditorActor, "id"> => ({
+      ...grid(cell),
+      transform: { mode: 2, location: [cell[0] * 100 + 50, cell[1] * 100 + 50, cell[2] * 100], scale: [1, 1, 1], rotation: [0, 0, 0] },
+    });
+    const model = modelOf([free([0, 0, 0]), free([1, 0, 0])]);
+    expect(model.nudge([0, 1], [25, 0, 0])).toBe(true);
+    expect(model.actor(0)?.transform).toEqual({ mode: 2, location: [75, 50, 0], scale: [1, 1, 1], rotation: [0, 0, 0] });
+    expect(model.actor(1)?.transform).toEqual({ mode: 2, location: [175, 50, 0], scale: [1, 1, 1], rotation: [0, 0, 0] });
   });
 
   it("takes a whole gesture back in one press", () => {
-    const model = modelOf([grid([0, 0, 0]), grid([1, 0, 0])]);
+    const model = modelOf([
+      { ...grid([0, 0, 0]), transform: { mode: 2, location: [50, 50, 0], scale: [1, 1, 1], rotation: [0, 0, 0] } },
+      { ...grid([1, 0, 0]), transform: { mode: 2, location: [150, 50, 0], scale: [1, 1, 1], rotation: [0, 0, 0] } },
+    ]);
     model.beginGroup("微调");
     for (let step = 0; step < 5; step += 1) model.nudge([0, 1], [10, 0, 0]);
     model.endGroup();
     expect(model.undo()).toBe(true);
     expect(model.dirty).toBe(false);
-    expect(model.actor(0)?.transform).toEqual({ mode: 1, cell: [0, 0, 0], rotationIndex: 0 });
+    expect(model.actor(0)?.transform).toEqual({ mode: 2, location: [50, 50, 0], scale: [1, 1, 1], rotation: [0, 0, 0] });
   });
 
   it("turns a group about its own centre rather than each block's", () => {
@@ -380,7 +604,10 @@ describe("transforming a selection", () => {
   });
 
   it("scales a group about its own centre", () => {
-    const model = modelOf([grid([10, 10, 0]), grid([12, 10, 0])]);
+    const model = modelOf([
+      { ...grid([10, 10, 0]), transform: { mode: 2, location: [1050, 1050, 0], scale: [1, 1, 1], rotation: [0, 0, 0] } },
+      { ...grid([12, 10, 0]), transform: { mode: 2, location: [1250, 1050, 0], scale: [1, 1, 1], rotation: [0, 0, 0] } },
+    ]);
     expect(model.rescale([0, 1], [2, 1, 1])).toBe(true);
     // Each block doubles along X, and its distance from the shared centre
     // doubles with it -- so the pair ends up twice as far apart as well as
@@ -391,6 +618,118 @@ describe("transforming a selection", () => {
     expect(x).toEqual([950, 1350]);
   });
 
+  it("flips a skewed compact layout inside its cell bounds in one undo step", () => {
+    const model = modelOf([
+      { ...grid([1, 0, 0]), transform: { mode: 1, cell: [1, 0, 0], rotationIndex: 1 } },
+      { ...grid([2, 1, 0]), transform: { mode: 1, cell: [2, 1, 0], rotationIndex: 2 } },
+      { ...grid([5, 3, 2]), transform: { mode: 1, cell: [5, 3, 2], rotationIndex: 3 } },
+    ]);
+
+    expect(model.flip([0, 1, 2], 0)).toBe(true);
+    expect([0, 1, 2].map((id) => model.actor(id)?.transform)).toEqual([
+      { mode: 1, cell: [5, 0, 0], rotationIndex: 1 },
+      { mode: 1, cell: [4, 1, 0], rotationIndex: 2 },
+      { mode: 1, cell: [1, 3, 2], rotationIndex: 3 },
+    ]);
+    expect(model.undoLabel).toBe("左右翻转 3 个");
+
+    expect(model.undo()).toBe(true);
+    expect([0, 1, 2].map((id) => model.actor(id)?.transform)).toEqual([
+      { mode: 1, cell: [1, 0, 0], rotationIndex: 1 },
+      { mode: 1, cell: [2, 1, 0], rotationIndex: 2 },
+      { mode: 1, cell: [5, 3, 2], rotationIndex: 3 },
+    ]);
+    expect(model.redo()).toBe(true);
+  });
+
+  it("flips mixed transform modes without changing offsets, rotations, or scales", () => {
+    const model = modelOf([
+      { ...grid([1, 2, 1], 7), transform: { mode: 2, location: [125, 275, 50], scale: [1.25, 2.5, 0.75], rotation: [12, 34, 56] } },
+      { ...grid([4, 6, 3], 63), transform: { mode: 3, location: [425, 675, 250], scale: [2, 7, 255] } },
+      { ...grid([2, 4, 5]), transform: { mode: 1, cell: [2, 4, 5], rotationIndex: 3 } },
+    ]);
+
+    expect(model.flip([0, 1, 2], 1)).toBe(true);
+    expect(model.actor(0)?.transform).toEqual({
+      mode: 2,
+      location: [125, 675, 50],
+      scale: [1.25, 2.5, 0.75],
+      rotation: [12, 34, 56],
+    });
+    expect(model.actor(1)?.transform).toEqual({
+      mode: 3,
+      location: [425, 275, 250],
+      scale: [2, 7, 255],
+    });
+    expect(model.actor(2)?.transform).toEqual({ mode: 1, cell: [2, 4, 5], rotationIndex: 3 });
+
+    expect(model.flip([0, 1, 2], 1)).toBe(true);
+    expect(model.dirty).toBe(false);
+  });
+
+  it("horizontally mirrors one Item 7 slope in one undoable step", () => {
+    const source = {
+      ...grid([50, 99, 14], 7, [12, 34, 56]),
+      params: [4, 5],
+      transform: {
+        mode: 2 as const,
+        location: [5050, 9950, 1408.1585] as [number, number, number],
+        scale: [1, 1, 3.2666] as [number, number, number],
+        rotation: [0.0932, 351.2779, 92.1474] as [number, number, number],
+      },
+    };
+    const model = modelOf([source]);
+    const before = model.actor(0);
+    if (!before || before.transform.mode !== 2) throw new Error("slope fixture must decode as mode 2");
+    const mirroredTransform = mirrorSlopeHorizontalTransform(before.transform);
+
+    expect(model.mirrorSlopeHorizontal([0])).toBe(true);
+    expect(model.actor(0)).toEqual({ ...before, transform: mirroredTransform });
+    if (mirroredTransform.mode !== 2) throw new Error("mirrored slope changed persistence mode");
+    mirroredTransform.rotation.forEach((value, axis) =>
+      expect(value).toBeCloseTo([0.0932, 188.7221, -92.1474][axis], 5));
+    expect(model.undoLabel).toBe("水平翻转斜坡");
+
+    expect(model.undo()).toBe(true);
+    expect(model.actor(0)).toEqual(before);
+    expect(model.redo()).toBe(true);
+    expect(model.actor(0)?.transform).toEqual(mirroredTransform);
+
+    expect(model.mirrorSlopeHorizontal([0])).toBe(true);
+    expect(model.actor(0)).toEqual(before);
+    expect(model.dirty).toBe(false);
+  });
+
+  it("restores decoded high-precision angles exactly after two slope mirrors", () => {
+    const model = modelOf([{
+      ...grid([1, 2, 3], 7),
+      transform: {
+        mode: 2,
+        location: [150, 250, 350],
+        scale: [1, 2, 3],
+        // This quaternion round-trips through the overlay to a roll whose old
+        // double-mirror path retained a 2.8e-14 degree tail and stayed dirty.
+        rotation: [73.45740893444956, 28.065703456537427, -153.73255161759306],
+      },
+    }]);
+    const before = model.actor(0);
+    if (!before) throw new Error("slope fixture did not decode");
+
+    expect(model.mirrorSlopeHorizontal([0])).toBe(true);
+    expect(model.mirrorSlopeHorizontal([0])).toBe(true);
+    expect(model.actor(0)?.transform).toBe(before.transform);
+    expect(model.dirty).toBe(false);
+    expect(model.plan().edited).toEqual([]);
+  });
+
+  it("does not reinterpret ordinary or multiple actors as slope mirrors", () => {
+    const model = modelOf([grid([0, 0, 0]), grid([1, 0, 0], 7)]);
+    expect(model.mirrorSlopeHorizontal([0])).toBe(false);
+    expect(model.mirrorSlopeHorizontal([1])).toBe(false);
+    expect(model.mirrorSlopeHorizontal([0, 1])).toBe(false);
+    expect(model.canUndo).toBe(false);
+  });
+
   it("costs no undo step for a scale that changes nothing", () => {
     const model = modelOf([grid([0, 0, 0])]);
     expect(model.rescale([0], [1, 1, 1])).toBe(false);
@@ -399,13 +738,62 @@ describe("transforming a selection", () => {
   });
 
   it("carries a flattened block through to the plan", () => {
-    const model = modelOf([grid([0, 0, 0])]);
+    const model = modelOf([{
+      ...grid([0, 0, 0]),
+      transform: { mode: 2, location: [50, 50, 0], scale: [1, 1, 1], rotation: [12, 34, 56] },
+    }]);
     expect(model.rescale([0], [1, 0, 1])).toBe(true);
     const edited = model.plan().edited ?? [];
     expect(edited).toHaveLength(1);
     const transform = edited[0]?.transform;
     if (transform?.mode !== 2) throw new Error("a flattened block has to be written as a free transform");
     expect(transform.scale).toEqual([1, 0, 1]);
+    expect(transform.rotation).toEqual([12, 34, 56]);
+  });
+
+  it("writes mode 3 with integer scale and no rotation field", () => {
+    const model = modelOf([{
+      ...grid([0, 0, 0]),
+      transform: { mode: 3, location: [50.25, 50.75, 0.5], scale: [2, 3, 254] },
+    }]);
+    expect(model.rescale([0], [1.9, 0.5, 2])).toBe(true);
+    const transform = model.plan().edited?.[0]?.transform;
+    if (transform?.mode !== 3) throw new Error("integer scale must stay in mode 3");
+    transform.location.forEach((value, axis) => expect(value).toBeCloseTo([50.25, 50.75, 0.5][axis], 5));
+    expect(transform.scale).toEqual([3, 1, 255]);
+    expect("rotation" in transform).toBe(false);
+  });
+
+  it("scales each mode-3 actor from its own starting integers", () => {
+    const model = modelOf([
+      { ...grid([5, 0, 0]), transform: { mode: 3, location: [500, 0, 0], scale: [3, 5, 7] } },
+      { ...grid([7, 0, 0]), transform: { mode: 3, location: [700, 0, 0], scale: [8, 10, 12] } },
+    ]);
+
+    expect(model.rescale([0, 1], [1.34, 1.26, 1.18])).toBe(true);
+    expect(model.actor(0)?.transform).toMatchObject({ mode: 3, scale: [4, 6, 8] });
+    expect(model.actor(1)?.transform).toMatchObject({ mode: 3, scale: [10, 12, 14] });
+    expect(model.actor(0)?.transform).toMatchObject({ location: [1400 / 3, 0, 0] });
+    expect(model.actor(1)?.transform).toMatchObject({ location: [725, 0, 0] });
+  });
+
+  it("keeps mode-2 floats while integerising mode 3 in a mixed selection", () => {
+    const model = modelOf([
+      { ...grid([5, 0, 0]), transform: { mode: 2, location: [500, 0, 0], scale: [1.2, 2.3, 3.4], rotation: [12, 34, 56] } },
+      { ...grid([7, 0, 0]), transform: { mode: 3, location: [700, 0, 0], scale: [3, 5, 7] } },
+    ]);
+
+    expect(model.rescale([0, 1], [1.25, 1.34, 1.1])).toBe(true);
+    const free = model.actor(0)?.transform;
+    const integer = model.actor(1)?.transform;
+    expect(free?.mode).toBe(2);
+    if (free?.mode !== 2) throw new Error("free actor changed persistence mode");
+    free.scale.forEach((value, axis) => expect(value).toBeCloseTo([1.5, 3.082, 3.74][axis], 6));
+    expect(free.location[0]).toBeCloseTo(475, 6);
+    expect(free.rotation).toEqual([12, 34, 56]);
+    expect(integer).toMatchObject({ mode: 3, scale: [3, 6, 7] });
+    if (integer?.mode !== 3) throw new Error("integer actor changed persistence mode");
+    expect(integer.location[0]).toBeCloseTo(700, 6);
   });
 
   it("has nothing to do without a selection", () => {
@@ -413,6 +801,33 @@ describe("transforming a selection", () => {
     expect(model.spin([], quaternionFromAxisAngle([0, 1, 0], Math.PI / 2))).toBe(false);
     expect(model.rescale([], [2, 2, 2])).toBe(false);
     expect(model.nudge([], [10, 0, 0])).toBe(false);
+    expect(model.flip([], 0)).toBe(false);
+    expect(model.mirrorSlopeHorizontal([])).toBe(false);
+  });
+
+  it("does not record a layout flip without span on that axis", () => {
+    const model = modelOf([grid([2, 1, 0]), grid([2, 5, 0])]);
+    expect(model.flip([0, 1], 0)).toBe(false);
+    expect(model.canUndo).toBe(false);
+  });
+
+  it("rejects a flip that would overlap an unselected compact actor", () => {
+    const model = modelOf([
+      grid([0, 0, 0]),
+      grid([1, 0, 0]),
+      grid([2, 0, 0]),
+      grid([3, 0, 0]),
+    ]);
+
+    expect(model.flip([0, 1, 3], 0)).toBe(false);
+    expect([0, 1, 2, 3].map((id) => model.actor(id)?.transform)).toEqual([
+      { mode: 1, cell: [0, 0, 0], rotationIndex: 0 },
+      { mode: 1, cell: [1, 0, 0], rotationIndex: 0 },
+      { mode: 1, cell: [2, 0, 0], rotationIndex: 0 },
+      { mode: 1, cell: [3, 0, 0], rotationIndex: 0 },
+    ]);
+    expect(model.occupantAt([2, 0, 0])).toBe(2);
+    expect(model.canUndo).toBe(false);
   });
 });
 

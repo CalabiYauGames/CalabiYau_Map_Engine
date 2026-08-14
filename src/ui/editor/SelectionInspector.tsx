@@ -1,16 +1,22 @@
-import { ClipboardCopy, Copy, Crosshair, Link2, Link2Off, RotateCcw, RotateCw, Trash2, X } from "lucide-react";
+import { Axis3d, ClipboardCopy, Copy, Crosshair, FlipHorizontal2, FlipVertical2, Link2, Link2Off, RotateCcw, RotateCw, Trash2, X } from "lucide-react";
 import type { ItemAttribute, ItemCatalogEntry } from "../../api/contracts";
 import {
   actorLocation,
+  actorCell,
   actorRotation,
   actorScale,
   DEFAULT_DYE_COLOR,
+  HORIZONTALLY_MIRRORABLE_SLOPE_ITEM_ID,
   isDefaultDyeColor,
   offsetTransform,
+  transformCapabilities,
+  transformForMode,
   withRotation,
   withScale,
   type EditorActor,
   type EditorTransform,
+  type PersistentTransformMode,
+  type TransformAxis,
 } from "../../editor/actors";
 import type { Cell } from "../../editor/cells";
 import type { EditorLink } from "../../editor/links";
@@ -23,11 +29,15 @@ interface SelectionInspectorProps {
   /** The resolved selection, in id order. Empty when nothing is picked. */
   actors: EditorActor[];
   itemFor(itemId: number): ItemCatalogEntry | null;
+  /** The mode the item's native Actor will select when the game saves it. */
+  transformModeFor(actor: EditorActor): PersistentTransformMode;
   onPaint(color: [number, number, number]): void;
   onMoveTo(id: number, cell: Cell): void;
   onTransform(id: number, transform: EditorTransform): void;
   onMove(delta: Cell): void;
   onRotate(quarterTurns: number): void;
+  onFlip(axis: TransformAxis): void;
+  onMirrorSlopeHorizontal(): void;
   onDuplicate(): void;
   onCopy(): void;
   onDelete(): void;
@@ -46,6 +56,11 @@ interface SelectionInspectorProps {
 
 const AXIS_LABELS = ["X", "Y", "Z"] as const;
 const ROTATION_LABELS = ["俯仰", "偏航", "翻滚"] as const;
+const TRANSFORM_LABELS = {
+  1: "1（网格 / 单位缩放 / 仅偏航）",
+  2: "2（完整浮点变换）",
+  3: "3（轴对齐 / 整数缩放）",
+} as const;
 
 /**
  * What is selected, and the handful of things you can do to it from a form.
@@ -66,6 +81,15 @@ export function SelectionInspector(props: SelectionInspectorProps) {
     return <div className="inspector-empty">选择：左键单击方块，中键拖动选择区域；按住 Shift 可加选。</div>;
   }
 
+  const persistentTransforms = actors.map((actor) => transformForMode(actor.transform, props.transformModeFor(actor)));
+  const canRotateYaw = transformCapabilities(persistentTransforms).rotateAxes[1];
+  const cells = persistentTransforms.map(actorCell);
+  const canFlip = ([0, 1, 2] as const).map((axis) =>
+    cells.some((cell) => cell[axis] !== cells[0][axis])) as [boolean, boolean, boolean];
+  const canMirrorSlopeHorizontal = actors.length === 1
+    && actors[0].itemId === HORIZONTALLY_MIRRORABLE_SLOPE_ITEM_ID
+    && persistentTransforms[0].mode === 2;
+
   const bulk = <div className="editor-selection-actions">
     <button
       type="button"
@@ -74,11 +98,56 @@ export function SelectionInspector(props: SelectionInspectorProps) {
       aria-label="取消编辑选择"
       onClick={props.onClearSelection}
     ><X size={14} /></button>
-    <button type="button" className="secondary-command" title="向左旋转 90°" onClick={() => props.onRotate(-1)}><RotateCcw size={14} /></button>
-    <button type="button" className="secondary-command" title="向右旋转 90°（R）" onClick={() => props.onRotate(1)}><RotateCw size={14} /></button>
+    <button
+      type="button"
+      className="secondary-command"
+      title="向左旋转 90°"
+      aria-label="向左旋转 90°"
+      disabled={!canRotateYaw}
+      onClick={() => props.onRotate(-1)}
+    ><RotateCcw size={14} /></button>
+    <button
+      type="button"
+      className="secondary-command"
+      title="向右旋转 90°（R）"
+      aria-label="向右旋转 90°"
+      disabled={!canRotateYaw}
+      onClick={() => props.onRotate(1)}
+    ><RotateCw size={14} /></button>
     <button type="button" className="secondary-command" title="向上复制一格（Ctrl+D）" onClick={props.onDuplicate}><Copy size={14} /></button>
     <button type="button" className="secondary-command" title="复制到剪贴板（Ctrl+C），可粘贴到别的地图" onClick={props.onCopy}><ClipboardCopy size={14} /></button>
     <button type="button" className="secondary-command is-danger" title="删除（Delete）" onClick={props.onDelete}><Trash2 size={14} /></button>
+  </div>;
+
+  const flips = <div
+    className="editor-selection-actions editor-selection-flips"
+    role="group"
+    aria-label={canMirrorSlopeHorizontal ? "斜坡与布局翻转" : "布局翻转"}
+  >
+    <button
+      type="button"
+      className="secondary-command"
+      title={canMirrorSlopeHorizontal ? "水平翻转斜坡（X 轴）" : "左右翻转布局（X 轴）"}
+      aria-label={canMirrorSlopeHorizontal ? "水平翻转斜坡（X 轴）" : "左右翻转布局（X 轴）"}
+      disabled={!canFlip[0] && !canMirrorSlopeHorizontal}
+      onClick={() => canMirrorSlopeHorizontal ? props.onMirrorSlopeHorizontal() : props.onFlip(0)}
+    ><FlipHorizontal2 size={14} />{canMirrorSlopeHorizontal ? "水平翻转" : "左右翻转"}</button>
+    <button
+      type="button"
+      className="secondary-command"
+      title="前后翻转布局（Y 轴）"
+      aria-label="前后翻转布局（Y 轴）"
+      disabled={!canFlip[1]}
+      onClick={() => props.onFlip(1)}
+    ><Axis3d size={14} />前后翻转</button>
+    <button
+      type="button"
+      className="secondary-command"
+      title="上下翻转布局（Z 轴）"
+      aria-label="上下翻转布局（Z 轴）"
+      disabled={!canFlip[2]}
+      onClick={() => props.onFlip(2)}
+    ><FlipVertical2 size={14} />上下翻转</button>
   </div>;
 
   if (actors.length > 1) {
@@ -113,6 +182,7 @@ export function SelectionInspector(props: SelectionInspectorProps) {
         </div>
       </div>
       {bulk}
+      {flips}
       <p className="inspector-note">方向键移动整组，Page Up / Page Down 升降一层；也可以直接拖拽选中的方块整体移动。</p>
       {/* Only when the whole selection is one item: two items' parameter
           arrays mean different things slot for slot, and writing one over the
@@ -130,10 +200,11 @@ export function SelectionInspector(props: SelectionInspectorProps) {
 
   const actor = actors[0];
   const item = props.itemFor(actor.itemId);
-  const cell = actor.transform.mode === 1 ? actor.transform.cell : null;
-  const location = actorLocation(actor.transform);
-  const rotation = actorRotation(actor.transform);
-  const scale = actorScale(actor.transform);
+  const transform = persistentTransforms[0];
+  const cell = transform.mode === 1 ? transform.cell : null;
+  const location = actorLocation(transform);
+  const rotation = actorRotation(transform);
+  const scale = actorScale(transform);
   const flattened = scale.some((axis) => axis === 0);
 
   return <section className="inspector-section">
@@ -141,7 +212,7 @@ export function SelectionInspector(props: SelectionInspectorProps) {
     <dl>
       <div><dt>物件</dt><dd title={item?.blueprint}>{item?.name || `ItemID ${actor.itemId}`}</dd></div>
       <div><dt>itemId</dt><dd>{actor.itemId}</dd></div>
-      <div><dt>transform</dt><dd>{actor.transform.mode === 1 ? "1（格对齐）" : "2（自由）"}</dd></div>
+      <div><dt>transform</dt><dd>{TRANSFORM_LABELS[transform.mode]}</dd></div>
     </dl>
 
     <LinkRow actor={actor} {...props} />
@@ -164,11 +235,9 @@ export function SelectionInspector(props: SelectionInspectorProps) {
         props.onMoveTo(actor.id, next);
       }}
     /> : null}
-    {/* Always offered, grid-aligned or not: this is the microscope the cell row
-        cannot be. A block that is exactly at cell 64/64/12 is also exactly at
-        6450/6450/1200 cm, and typing 6455 into that is the whole of "微调" --
-        the transform is promoted to the free one to hold it, and drops back to
-        the compact record by itself if the number lands back on the grid. */}
+    {/* Always shown in the native record's own units. Mode 1 values snap back
+        to its compact grid because the game cannot persist an offset within a
+        cell; modes 2 and 3 retain their full floating-point location. */}
     <NumberRow
       label="位置 cm"
       labels={AXIS_LABELS}
@@ -177,19 +246,21 @@ export function SelectionInspector(props: SelectionInspectorProps) {
       onChange={(index, value) => {
         const delta: [number, number, number] = [0, 0, 0];
         delta[index] = value - location[index];
-        props.onTransform(actor.id, offsetTransform(actor.transform, delta));
+        props.onTransform(actor.id, offsetTransform(transform, delta));
       }}
     />
 
     <NumberRow
       label="旋转 °"
       labels={ROTATION_LABELS}
-      step={15}
+      step={transform.mode === 1 ? 90 : 15}
+      disabled={transform.mode === 3}
+      disabledAxes={transform.mode === 1 ? [true, false, true] : undefined}
       values={rotation}
       onChange={(index, value) => {
         const next: [number, number, number] = [...rotation];
         next[index] = value;
-        props.onTransform(actor.id, withRotation(actor.transform, next));
+        props.onTransform(actor.id, withRotation(transform, next));
       }}
     />
     {/* Zero is a legal scale and is passed straight through. The game draws
@@ -201,12 +272,15 @@ export function SelectionInspector(props: SelectionInspectorProps) {
     <NumberRow
       label="缩放"
       labels={AXIS_LABELS}
-      step={0.25}
+      step={transform.mode === 3 ? 1 : 0.25}
+      min={transform.mode === 3 ? 0 : undefined}
+      max={transform.mode === 3 ? 255 : undefined}
+      disabled={transform.mode === 1}
       values={scale}
       onChange={(index, value) => {
         const next: [number, number, number] = [...scale];
         next[index] = value;
-        props.onTransform(actor.id, withScale(actor.transform, next));
+        props.onTransform(actor.id, withScale(transform, next));
       }}
     />
     {flattened ? <p className="inspector-note">有一个轴的缩放为 0，这个方块在游戏里不会被画出来。</p> : null}
@@ -247,12 +321,27 @@ export function SelectionInspector(props: SelectionInspectorProps) {
         onClick={props.onClearSelection}
       ><X size={14} /></button>
       <button type="button" className="secondary-command" title="聚焦（F）" onClick={() => props.onFocus(actor.id)}><Crosshair size={14} /></button>
-      <button type="button" className="secondary-command" title="向左旋转 90°" onClick={() => props.onRotate(-1)}><RotateCcw size={14} /></button>
-      <button type="button" className="secondary-command" title="向右旋转 90°（R）" onClick={() => props.onRotate(1)}><RotateCw size={14} /></button>
+      <button
+        type="button"
+        className="secondary-command"
+        title="向左旋转 90°"
+        aria-label="向左旋转 90°"
+        disabled={!canRotateYaw}
+        onClick={() => props.onRotate(-1)}
+      ><RotateCcw size={14} /></button>
+      <button
+        type="button"
+        className="secondary-command"
+        title="向右旋转 90°（R）"
+        aria-label="向右旋转 90°"
+        disabled={!canRotateYaw}
+        onClick={() => props.onRotate(1)}
+      ><RotateCw size={14} /></button>
       <button type="button" className="secondary-command" title="向上复制一格（Ctrl+D）" onClick={props.onDuplicate}><Copy size={14} /></button>
       <button type="button" className="secondary-command" title="复制到剪贴板（Ctrl+C），可粘贴到别的地图" onClick={props.onCopy}><ClipboardCopy size={14} /></button>
       <button type="button" className="secondary-command is-danger" title="删除（Delete）" onClick={props.onDelete}><Trash2 size={14} /></button>
     </div>
+    {flips}
     {item?.description ? <p className="inspector-note">{item.description}</p> : null}
   </section>;
 }

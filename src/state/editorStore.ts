@@ -4,11 +4,22 @@ import type { MapGrid } from "../data/mapGrid";
 import type { ActorCustomParams, MapLinks } from "../api/contracts";
 import { DEFAULT_PAINT_ITEM_ID } from "../tools/imageMap/paintBlocks";
 import type { Cell, CellBox } from "../editor/cells";
-import { DEFAULT_DYE_COLOR } from "../editor/actors";
+import { DEFAULT_DYE_COLOR, type PersistentTransformMode } from "../editor/actors";
+import {
+  DEFAULT_PLACE_BRUSH_POLICY,
+  defaultBrushSettings,
+  normalizeBrushSettings,
+  normalizePlaceBrushPolicy,
+  transitionBrushSettings,
+  type BrushSettings,
+  type BrushTool,
+  type PlaceBrushPolicy,
+} from "../editor/brush";
 import type { EditDrag } from "../editor/drag";
 import type { RegionFace } from "../editor/region";
 import { DEFAULT_SNAP, type GizmoSnap, type TransformMode } from "../editor/gizmo";
 import { EditorModel, type FillMode } from "../editor/model";
+import { normalizeBuildPlaneValue } from "../editor/buildPlane";
 
 /**
  * What a click does.
@@ -38,7 +49,7 @@ export const EDIT_TOOLS: readonly { id: EditTool; label: string; key: string }[]
 
 /** What the transformer's handles do, and the key that arms each. */
 export const TRANSFORM_MODES: readonly { id: TransformMode; label: string; key: string; hint: string }[] = [
-  { id: "translate", label: "移动", key: "W", hint: "沿轴或平面拖动，微调位置" },
+  { id: "translate", label: "移动", key: "Q", hint: "沿轴或平面拖动，微调位置" },
   { id: "rotate", label: "旋转", key: "E", hint: "绕轴任意角度旋转" },
   { id: "scale", label: "缩放", key: "R", hint: "沿轴或整体缩放；拖到中心即为 0" },
 ];
@@ -71,7 +82,7 @@ export interface ConnectSession {
 /** How a region fill treats the cells it covers. */
 export const FILL_MODES: readonly { id: FillMode; label: string; hint: string }[] = [
   { id: "solid", label: "实心", hint: "框里每一格都放上方块" },
-  { id: "shell", label: "空心", hint: "只放六个面，内部留空——一次拉出一个房间" },
+  { id: "shell", label: "空心", hint: "只放边界：平面留下边框，立体留下外壳" },
   { id: "gaps", label: "只填空格", hint: "跳过已经有方块的格子，不覆盖原有内容" },
 ];
 
@@ -79,10 +90,14 @@ export const FILL_MODES: readonly { id: FillMode; label: string; hint: string }[
 export interface HoverState {
   /** The cell the armed tool would act on. */
   cell: Cell;
+  /** The cell containing the actor under the pointer. */
+  hitCell: Cell;
   /** The actor under the pointer, or null over empty space. */
   id: number | null;
   /** Whether `cell` came from a surface or from the build plane. */
   onSurface: boolean;
+  /** The axis a surface brush keeps fixed. */
+  planeAxis: 0 | 1 | 2;
 }
 
 interface EditorState {
@@ -91,22 +106,20 @@ interface EditorState {
   tool: EditTool;
   /** The item the place tool writes. */
   itemId: number;
-  /** Dye bytes the place and paint tools write. */
+  /** Linear dye quantised to bytes for the place and paint tools. */
   color: [number, number, number];
   /** Quarter turns for newly placed actors. */
   rotationIndex: number;
-  /** Which layer a click lands on when it misses every surface. */
+  /** The Z limit used by the horizontal empty-space working plane. */
   buildHeight: number;
-  /**
-   * Whether a drag draws a box instead of stroking along one layer.
-   *
-   * A switch rather than a fifth tool, because it does not change what a click
-   * *means* -- placing is still placing -- only how much of the map one gesture
-   * covers. Holding Shift turns it on for a single drag without touching it.
-   */
-  region: boolean;
+  /** The X limit used by the vertical empty-space working plane. */
+  buildX: number;
   /** How a region fill treats the cells it covers. */
   fillMode: FillMode;
+  /** Independent settings prevent a broad placement brush becoming an eraser. */
+  brushes: Record<BrushTool, BrushSettings>;
+  /** Whether placement replaces occupied cells or writes only into gaps. */
+  placeBrushPolicy: PlaceBrushPolicy;
   /** Which set of handles the transformer is showing. */
   transformMode: TransformMode;
   /**
@@ -114,7 +127,7 @@ interface EditorState {
    *
    * On by default, because a builder's blocks line up with each other far more
    * often than not, and a transformer that lands on 0.9873 by default would
-   * cost a trip to the panel every time. Alt suspends it for the drag in hand,
+   * cost a trip to the panel every time. Ctrl suspends it for the drag in hand,
    * which is the other half of the same bargain.
    */
   transformSnapping: boolean;
@@ -126,6 +139,8 @@ interface EditorState {
   model: EditorModel | null;
   /** Mirrors `model.revision`; the model is mutable, so views watch this. */
   revision: number;
+  /** Changes only when a disk checkpoint moves; it must not rebuild the overlay. */
+  checkpointRevision: number;
   hover: HoverState | null;
   /** The drag in progress, so the status bar can say how big it has got. */
   drag: EditDrag | null;
@@ -158,10 +173,19 @@ interface EditorState {
    */
   connecting: ConnectSession | null;
 
-  beginSession(actorBuffer: ArrayBuffer, grid: MapGrid, links?: MapLinks, customParams?: ActorCustomParams[]): EditorModel;
+  beginSession(
+    actorBuffer: ArrayBuffer,
+    grid: MapGrid,
+    links?: MapLinks,
+    customParams?: ActorCustomParams[],
+    paintableItemIds?: readonly number[] | null,
+    transformModes?: ReadonlyMap<number, PersistentTransformMode> | null,
+  ): EditorModel;
   endSession(): void;
   /** Run a mutation and republish, so every view re-reads exactly once. */
   mutate(run: (model: EditorModel) => unknown): void;
+  /** Publish a save checkpoint without replacing the live editing session. */
+  markSaved(model: EditorModel, contentRevision: string): boolean;
   setEnabled(value: boolean): void;
   setTool(tool: EditTool): void;
   setItemId(itemId: number): void;
@@ -169,8 +193,10 @@ interface EditorState {
   setRotationIndex(index: number): void;
   rotatePlacement(quarterTurns: number): void;
   setBuildHeight(height: number): void;
-  setRegion(value: boolean): void;
+  setBuildX(value: number): void;
   setFillMode(mode: FillMode): void;
+  setBrush(tool: BrushTool, patch: Partial<BrushSettings>): void;
+  setPlaceBrushPolicy(policy: PlaceBrushPolicy): void;
   setTransformMode(mode: TransformMode): void;
   setTransformSnapping(value: boolean): void;
   setTransformSnap(patch: Partial<GizmoSnap>): void;
@@ -183,6 +209,16 @@ interface EditorState {
 }
 
 const RECENT_LIMIT = 12;
+
+export const EDITOR_STORAGE_KEY = "map-engine.editor.v1";
+
+function defaultBrushes(): Record<BrushTool, BrushSettings> {
+  return {
+    place: defaultBrushSettings("place"),
+    paint: defaultBrushSettings("paint"),
+    erase: defaultBrushSettings("erase"),
+  };
+}
 
 function withRecent(recent: number[], itemId: number): number[] {
   return [itemId, ...recent.filter((id) => id !== itemId)].slice(0, RECENT_LIMIT);
@@ -210,14 +246,17 @@ export const useEditorStore = create<EditorState>()(
       color: [...DEFAULT_DYE_COLOR],
       rotationIndex: 0,
       buildHeight: 0,
-      region: false,
+      buildX: 0,
       fillMode: "solid",
+      brushes: defaultBrushes(),
+      placeBrushPolicy: DEFAULT_PLACE_BRUSH_POLICY,
       transformMode: "translate",
       transformSnapping: true,
       transformSnap: { ...DEFAULT_SNAP },
       recentItemIds: [],
       model: null,
       revision: 0,
+      checkpointRevision: 0,
       hover: null,
       drag: null,
       regionBox: null,
@@ -225,12 +264,22 @@ export const useEditorStore = create<EditorState>()(
       pendingPair: null,
       connecting: null,
 
-      beginSession: (actorBuffer, grid, links, customParams) => {
-        const model = new EditorModel(actorBuffer, grid, links, customParams);
-        set({ model, revision: 0, hover: null, drag: null, regionBox: null, regionFace: null, pendingPair: null, connecting: null });
+      beginSession: (actorBuffer, grid, links, customParams, paintableItemIds, transformModes) => {
+        const model = new EditorModel(actorBuffer, grid, links, customParams, paintableItemIds, transformModes);
+        set({
+          model,
+          revision: 0,
+          checkpointRevision: 0,
+          hover: null,
+          drag: null,
+          regionBox: null,
+          regionFace: null,
+          pendingPair: null,
+          connecting: null,
+        });
         return model;
       },
-      endSession: () => set({ model: null, revision: 0, hover: null, drag: null, regionBox: null, regionFace: null, pendingPair: null, connecting: null }),
+      endSession: () => set({ enabled: false, model: null, revision: 0, checkpointRevision: 0, hover: null, drag: null, regionBox: null, regionFace: null, pendingPair: null, connecting: null }),
       mutate: (run) => {
         const model = get().model;
         if (!model) return;
@@ -246,6 +295,13 @@ export const useEditorStore = create<EditorState>()(
             ...(selected && state.regionBox ? { regionBox: null, regionFace: null } : {}),
           });
         }
+      },
+      markSaved: (model, contentRevision) => {
+        if (get().model !== model) return false;
+        if (model.markSaved(contentRevision)) {
+          set((state) => ({ checkpointRevision: state.checkpointRevision + 1 }));
+        }
+        return true;
       },
       setEnabled: (enabled) => {
         const model = get().model;
@@ -271,9 +327,18 @@ export const useEditorStore = create<EditorState>()(
       setColor: (color) => set({ color }),
       setRotationIndex: (rotationIndex) => set({ rotationIndex: ((rotationIndex % 4) + 4) % 4 }),
       rotatePlacement: (quarterTurns) => set((state) => ({ rotationIndex: ((state.rotationIndex + quarterTurns) % 4 + 4) % 4 })),
-      setBuildHeight: (buildHeight) => set({ buildHeight: Math.max(0, Math.round(buildHeight)) }),
-      setRegion: (region) => set({ region }),
+      setBuildHeight: (buildHeight) => set({ buildHeight: normalizeBuildPlaneValue(buildHeight) }),
+      setBuildX: (buildX) => set({ buildX: normalizeBuildPlaneValue(buildX) }),
       setFillMode: (fillMode) => set({ fillMode }),
+      setBrush: (tool, patch) => set((state) => ({
+        brushes: {
+          ...state.brushes,
+          [tool]: transitionBrushSettings(state.brushes[tool], patch),
+        },
+      })),
+      setPlaceBrushPolicy: (placeBrushPolicy) => set({
+        placeBrushPolicy: normalizePlaceBrushPolicy(placeBrushPolicy),
+      }),
       setTransformMode: (transformMode) => set({ transformMode }),
       setTransformSnapping: (transformSnapping) => set({ transformSnapping }),
       // Rebuilt over the defaults rather than patched into what was stored, so
@@ -304,7 +369,7 @@ export const useEditorStore = create<EditorState>()(
       },
     }),
     {
-      name: "map-engine.editor.v1",
+      name: EDITOR_STORAGE_KEY,
       version: 1,
       partialize: (state) => ({
         tool: state.tool,
@@ -312,13 +377,49 @@ export const useEditorStore = create<EditorState>()(
         color: state.color,
         rotationIndex: state.rotationIndex,
         buildHeight: state.buildHeight,
-        region: state.region,
+        buildX: state.buildX,
         fillMode: state.fillMode,
+        brushes: state.brushes,
+        placeBrushPolicy: state.placeBrushPolicy,
         transformMode: state.transformMode,
         transformSnapping: state.transformSnapping,
         transformSnap: state.transformSnap,
         recentItemIds: state.recentItemIds,
       }),
+      merge: (persisted, current) => {
+        const saved = {
+          ...((persisted as (Partial<typeof current> & { buildPlaneAxis?: unknown }) | null) ?? {}),
+        };
+        // Version 1 briefly persisted a mutually exclusive plane selector.
+        // Both limiters are now live, so retaining that key would leave a
+        // hidden state property that no longer has a meaning.
+        delete saved.buildPlaneAxis;
+        return {
+          ...current,
+          ...saved,
+          buildHeight: normalizeBuildPlaneValue(saved.buildHeight),
+          buildX: normalizeBuildPlaneValue(saved.buildX),
+          brushes: {
+            place: normalizeBrushSettings(saved?.brushes?.place, "place"),
+            paint: normalizeBrushSettings(saved?.brushes?.paint, "paint"),
+            erase: normalizeBrushSettings(saved?.brushes?.erase, "erase"),
+          },
+          placeBrushPolicy: normalizePlaceBrushPolicy(saved?.placeBrushPolicy),
+          transformSnap: { ...DEFAULT_SNAP, ...(saved?.transformSnap ?? {}) },
+          // Session state is never durable, even if an old or hand-edited value
+          // happens to contain fields outside `partialize`.
+          model: null,
+          enabled: false,
+          revision: 0,
+          checkpointRevision: 0,
+          hover: null,
+          drag: null,
+          regionBox: null,
+          regionFace: null,
+          pendingPair: null,
+          connecting: null,
+        };
+      },
     },
   ),
 );

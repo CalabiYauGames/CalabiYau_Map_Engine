@@ -13,6 +13,7 @@ import {
 } from "../editor/cells";
 import { EditorModel } from "../editor/model";
 import { encodeOverlay } from "../editor/overlay";
+import { applyRegionAction } from "../editor/regionAction";
 
 const GRID = { x: 128, y: 128, z: 128 };
 
@@ -80,12 +81,41 @@ describe("filling a region", () => {
     expect(model.canUndo).toBe(false);
   });
 
+  it("fills regions larger than twenty thousand cells", () => {
+    const model = modelOf([]);
+    applyRegionAction(
+      model,
+      cellBox([0, 0, 0], [112, 58, 2]),
+      {
+        action: "fill",
+        placement: { itemId: 1, rotationIndex: 0, color: null },
+        mode: "solid",
+      },
+    );
+    expect(model.counts().total).toBe(20_001);
+  });
+
   it("leaves the inside empty when asked for a shell", () => {
     const model = modelOf([]);
     const placed = model.fill(cellBox([0, 0, 0], [2, 2, 2]), { itemId: 1, rotationIndex: 0, color: null }, "shell");
     expect(placed).toHaveLength(26);
     expect(model.occupantAt([1, 1, 1])).toBeNull();
     expect(model.occupantAt([1, 1, 0])).not.toBeNull();
+  });
+
+  it.each([
+    [[2, 2, 0], [1, 1, 0]],
+    [[0, 2, 2], [0, 1, 1]],
+    [[2, 0, 2], [1, 0, 1]],
+  ] as const)("leaves the centre of a flat %j shell empty", (maximum, centre) => {
+    const model = modelOf([]);
+    applyRegionAction(model, cellBox([0, 0, 0], [...maximum]), {
+      action: "fill",
+      placement: { itemId: 1, rotationIndex: 0, color: null },
+      mode: "shell",
+    });
+    expect(model.counts().total).toBe(8);
+    expect(model.occupantAt([...centre])).toBeNull();
   });
 
   it("keeps what is already there when asked to fill only the gaps", () => {

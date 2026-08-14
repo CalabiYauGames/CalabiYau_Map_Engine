@@ -6,6 +6,8 @@ import {
   actorLocation,
   actorRotation,
   actorScale,
+  actorSpec,
+  mode3ScaleResult,
   offsetTransform,
   scaleTransformAbout,
   spinTransform,
@@ -16,6 +18,12 @@ import { quaternionFromAxisAngle, snapLocation, multiplyQuaternions, rotateVecto
 import { GizmoDrag, axisParameter, snapTo, unwrapAngle, handlesEqual, DEFAULT_SNAP } from "../editor/gizmo";
 
 const GRID_BLOCK: EditorTransform = { mode: 1, cell: [10, 20, 3], rotationIndex: 0 };
+const FREE_BLOCK: EditorTransform = {
+  mode: 2,
+  location: cellLocation([10, 20, 3]),
+  scale: [1, 1, 1],
+  rotation: [0, 0, 0],
+};
 const NO_SNAP = { translate: 0, rotate: 0, scale: 0 };
 const VIEW = new Vector3(0, 0, -1);
 
@@ -30,24 +38,21 @@ function rayAt(target: readonly [number, number, number], from: readonly [number
   return new Ray(origin, new Vector3(...target).sub(origin).normalize());
 }
 
-describe("free moves off the grid", () => {
-  it("promotes a compact record only when it has to", () => {
-    // A whole cell along stays compact: the location is still one a cell decodes to.
-    const whole = offsetTransform(GRID_BLOCK, [100, 0, 0]);
-    expect(whole.mode).toBe(1);
-    expect(whole.mode === 1 && whole.cell).toEqual([11, 20, 3]);
-    // Half a cell cannot be said in six bytes, so it becomes a free transform.
-    const half = offsetTransform(GRID_BLOCK, [50, 0, 0]);
-    expect(half.mode).toBe(2);
-    close(actorLocation(half), [cellLocation([10, 20, 3])[0] + 50, 2050, 300]);
+describe("moves keep the record's native precision", () => {
+  it("snaps a compact record to a cell without promoting it", () => {
+    const belowHalf = offsetTransform(GRID_BLOCK, [49, 0, 0]);
+    expect(belowHalf).toEqual(GRID_BLOCK);
+    const aboveHalf = offsetTransform(GRID_BLOCK, [51, 0, 0]);
+    expect(aboveHalf).toEqual({ mode: 1, cell: [11, 20, 3], rotationIndex: 0 });
   });
 
-  it("drops back to the compact record when a nudge is undone", () => {
-    const nudged = offsetTransform(GRID_BLOCK, [5, -3, 0]);
+  it("keeps sub-cell movement in a free record", () => {
+    const nudged = offsetTransform(FREE_BLOCK, [5, -3, 0]);
     expect(nudged.mode).toBe(2);
+    close(actorLocation(nudged), [1055, 2047, 300]);
     const back = offsetTransform(nudged, [-5, 3, 0]);
-    expect(back.mode).toBe(1);
-    expect(back.mode === 1 && back.cell).toEqual([10, 20, 3]);
+    expect(back.mode).toBe(2);
+    close(actorLocation(back), cellLocation([10, 20, 3]));
   });
 
   it("costs nothing for a delta of zero", () => {
@@ -98,20 +103,32 @@ describe("free turns about a pivot", () => {
     close(actorRotation(spun), [0, 300, 0], 6);
   });
 
-  it("survives being turned back to where it started", () => {
+  it("does not persist a compact turn that is not a quarter yaw", () => {
     const eighth = quaternionFromAxisAngle([0, 1, 0], Math.PI / 4);
-    const back = quaternionFromAxisAngle([0, 1, 0], -Math.PI / 4);
-    const there = spinTransform(GRID_BLOCK, eighth, cellLocation([10, 20, 3]));
+    const turned = spinTransform(GRID_BLOCK, eighth, cellLocation([10, 20, 3]));
+    expect(turned).toEqual(GRID_BLOCK);
+  });
+
+  it("keeps an arbitrary three-axis turn in a free record", () => {
+    const start: EditorTransform = { ...FREE_BLOCK, rotation: [12, 34, 56] };
+    const turn = quaternionFromAxisAngle([1, 0, 0], Math.PI / 7);
+    const back = quaternionFromAxisAngle([1, 0, 0], -Math.PI / 7);
+    const there = spinTransform(start, turn, cellLocation([10, 20, 3]));
     expect(there.mode).toBe(2);
     const home = spinTransform(there, back, cellLocation([10, 20, 3]));
-    expect(home.mode).toBe(1);
-    expect(home.mode === 1 && home.cell).toEqual([10, 20, 3]);
+    expect(home.mode).toBe(2);
+    close(actorRotation(home), [12, 34, 56], 6);
   });
 });
 
 describe("scaling about a pivot", () => {
   it("multiplies the block's own scale and its distance from the pivot", () => {
-    const neighbour: EditorTransform = { mode: 1, cell: [11, 20, 3], rotationIndex: 0 };
+    const neighbour: EditorTransform = {
+      mode: 2,
+      location: cellLocation([11, 20, 3]),
+      scale: [1, 1, 1],
+      rotation: [0, 0, 0],
+    };
     const pivot = cellLocation([10, 20, 3]);
     const scaled = scaleTransformAbout(neighbour, [2, 1, 1], pivot);
     expect(actorScale(scaled)).toEqual([2, 1, 1]);
@@ -123,16 +140,41 @@ describe("scaling about a pivot", () => {
    * The whole point of the request: the format has a float for the scale, so a
    * flattened block is expressible, and nothing on the way to the file may
    * quietly refuse it or round it away.
-   */
+  */
   it("lets an axis reach exactly zero", () => {
-    const flat = scaleTransformAbout(GRID_BLOCK, [1, 0, 1], cellLocation([10, 20, 3]));
+    const flat = scaleTransformAbout(FREE_BLOCK, [1, 0, 1], cellLocation([10, 20, 3]));
     expect(flat.mode).toBe(2);
     expect(actorScale(flat)).toEqual([1, 0, 1]);
   });
 
-  it("stays compact when nothing actually changes", () => {
-    const same = scaleTransformAbout(GRID_BLOCK, [1, 1, 1], cellLocation([10, 20, 3]));
-    expect(same.mode).toBe(1);
+  it("keeps compact scale fixed at one", () => {
+    const same = scaleTransformAbout(GRID_BLOCK, [2, 0, 8], cellLocation([10, 20, 3]));
+    expect(same).toBe(GRID_BLOCK);
+    expect(actorScale(same)).toEqual([1, 1, 1]);
+  });
+
+  it("truncates and clamps each integer scale after scaling", () => {
+    const integerScale: EditorTransform = {
+      mode: 3,
+      location: cellLocation([10, 20, 3]),
+      scale: [2, 3, 254],
+    };
+    const scaled = scaleTransformAbout(integerScale, [1.9, 0.5, 2], cellLocation([10, 20, 3]));
+    expect(scaled).toEqual({ ...integerScale, scale: [3, 1, 255] });
+  });
+
+  it("keeps an exact integer target through factor division and multiplication", () => {
+    const integerScale: EditorTransform = {
+      mode: 3,
+      location: cellLocation([10, 20, 3]),
+      scale: [7, 11, 3],
+    };
+    const scaled = scaleTransformAbout(
+      integerScale,
+      [61 / 7, 30 / 11, 5 / 3],
+      cellLocation([10, 20, 3]),
+    );
+    expect(actorScale(scaled)).toEqual([61, 30, 5]);
   });
 });
 
@@ -224,6 +266,84 @@ describe("reading a handle drag off a ray", () => {
     const drag = new GizmoDrag({ kind: "axis", axis: 0 }, "scale", origin, rayAt([1, 0, 0], [1, 6, 0]), VIEW);
     drag.track(rayAt([-2, 0, 0], [-2, 6, 0]), NO_SNAP, false);
     expect(drag.scale.x).toBe(0);
+  });
+
+  it("snaps a mode-3 axis to consecutive final integer scales", () => {
+    const origin = new Vector3(0, 0, 0);
+    const drag = new GizmoDrag(
+      { kind: "axis", axis: 0 },
+      "scale",
+      origin,
+      rayAt([1, 0, 0], [1, 6, 0]),
+      VIEW,
+    );
+    const snap = { ...NO_SNAP, scale: 0.25 };
+
+    drag.track(rayAt([1.34, 0, 0], [1.34, 6, 0]), snap, true);
+    close(drag.scale.toArray(), [1.25, 1, 1]);
+    const four = scaleTransformAbout(
+      { mode: 3, location: [0, 0, 0], scale: [3, 3, 3] },
+      drag.scale.toArray(),
+      [0, 0, 0],
+    );
+    expect(actorScale(four)).toEqual([3, 3, 3]);
+    expect(actorSpec({ id: 1, itemId: 1, actorId: 1, color: null, params: [], transform: four }).transform)
+      .toEqual({ mode: 3, location: [0, 0, 0], scale: [3, 3, 3] });
+
+    drag.track(rayAt([1.68, 0, 0], [1.68, 6, 0]), snap, true);
+    close(drag.scale.toArray(), [1.75, 1, 1]);
+    const five = scaleTransformAbout(
+      { mode: 3, location: [0, 0, 0], scale: [3, 3, 3] },
+      drag.scale.toArray(),
+      [0, 0, 0],
+    );
+    expect(actorScale(five)).toEqual([5, 3, 3]);
+    expect(actorSpec({ id: 1, itemId: 1, actorId: 1, color: null, params: [], transform: five }).transform)
+      .toEqual({ mode: 3, location: [0, 0, 0], scale: [5, 3, 3] });
+  });
+
+  it("snaps every mode-3 uniform axis to its own integer result", () => {
+    const origin = new Vector3(0, 0, 0);
+    const drag = new GizmoDrag(
+      { kind: "uniform" },
+      "scale",
+      origin,
+      rayAt([1, 0, 0], [1, 0, 6]),
+      VIEW,
+    );
+    drag.track(rayAt([1.34, 0, 0], [1.34, 0, 6]), { ...NO_SNAP, scale: 0.25 }, true);
+
+    close(drag.scale.toArray(), [1.25, 1.25, 1.25]);
+    const scaled = scaleTransformAbout(
+      { mode: 3, location: [0, 0, 0], scale: [3, 5, 7] },
+      drag.scale.toArray(),
+      [0, 0, 0],
+    );
+    expect(actorScale(scaled)).toEqual([3, 6, 8]);
+  });
+
+  it("resolves one raw factor independently for different mode-3 bases", () => {
+    expect(mode3ScaleResult([3, 5, 7], [1.34, 1.34, 1.34])).toEqual({
+      scale: [4, 6, 9],
+      factor: [4 / 3, 6 / 5, 9 / 7],
+    });
+    expect(mode3ScaleResult([0, 5, 255], [2, 0.1, 2])).toEqual({
+      scale: [0, 0, 255],
+      factor: [2, 0, 1],
+    });
+  });
+
+  it("keeps ordinary scale-factor snapping without a mode-3 basis", () => {
+    const origin = new Vector3(0, 0, 0);
+    const drag = new GizmoDrag(
+      { kind: "axis", axis: 0 },
+      "scale",
+      origin,
+      rayAt([1, 0, 0], [1, 6, 0]),
+      VIEW,
+    );
+    drag.track(rayAt([1.34, 0, 0], [1.34, 6, 0]), { ...NO_SNAP, scale: 1 }, true);
+    close(drag.scale.toArray(), [1, 1, 1]);
   });
 
   it("turns a ring drag into an angle about its own axis", () => {

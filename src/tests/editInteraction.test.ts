@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { committedRegion, regionGestureArmed, type EditCommit } from "../editor/drag";
 import type { CellBox } from "../editor/cells";
 import { encodeOverlay } from "../editor/overlay";
 import type { RegionFace } from "../editor/region";
-import { useEditorStore } from "../state/editorStore";
+import { TRANSFORM_MODES, useEditorStore } from "../state/editorStore";
 
 const box: CellBox = { min: [2, 3, 0], max: [5, 8, 0] };
 const face: RegionFace = { axis: 2, side: 1 };
@@ -10,6 +11,31 @@ const face: RegionFace = { axis: 2, side: 1 };
 afterEach(() => {
   useEditorStore.getState().setEnabled(false);
   useEditorStore.getState().endSession();
+});
+
+describe("edit drag policy", () => {
+  it("uses only the middle button for region selection", () => {
+    expect(regionGestureArmed("stroke", 1)).toBe(true);
+    expect(regionGestureArmed("select", 1)).toBe(true);
+    expect(regionGestureArmed("select", 0)).toBe(false);
+    expect(regionGestureArmed("select", 2)).toBe(false);
+  });
+
+  it("does not let a pending single-click operation become a middle-button region", () => {
+    expect(regionGestureArmed("single", 1)).toBe(false);
+    expect(regionGestureArmed("single", 0)).toBe(false);
+  });
+});
+
+describe("finished region gestures", () => {
+  it.each(["region", "face"] as const)("persists a %s commit with its active face", (kind) => {
+    const commit: EditCommit = { kind, box, face };
+    expect(committedRegion(commit)).toEqual({ box, face });
+  });
+
+  it("does not mistake a selection move for a region", () => {
+    expect(committedRegion({ kind: "move", delta: [1, 0, -2] })).toBeNull();
+  });
 });
 
 describe("one selection concept", () => {
@@ -53,5 +79,80 @@ describe("one selection concept", () => {
 
     expect(model.selection).toEqual([]);
     expect(useEditorStore.getState().revision).toBe(model.revision);
+  });
+});
+
+describe("autosave interaction state", () => {
+  it("publishes a checkpoint without replacing the model or its live interaction state", () => {
+    const { buffer } = encodeOverlay([{
+      id: 0,
+      actorId: 0,
+      itemId: 1,
+      color: null,
+      params: [],
+      transform: { mode: 1 as const, cell: [0, 0, 0] as const, rotationIndex: 0 },
+    }]);
+    const editor = useEditorStore.getState();
+    const model = editor.beginSession(buffer, { x: 16, y: 16, z: 16 });
+    editor.mutate((current) => current.move([0], [1, 0, 0]));
+    editor.setRegionBox(box, face);
+    const drag = { kind: "face" as const, box, face };
+    editor.setDrag(drag);
+    const renderRevision = useEditorStore.getState().revision;
+    const checkpointRevision = useEditorStore.getState().checkpointRevision;
+
+    expect(editor.markSaved(model, model.contentRevision)).toBe(true);
+    const saved = useEditorStore.getState();
+    expect(saved.model).toBe(model);
+    expect(saved.revision).toBe(renderRevision);
+    expect(saved.checkpointRevision).toBe(checkpointRevision + 1);
+    expect(saved.drag).toBe(drag);
+    expect(saved.regionBox).toEqual(box);
+    expect(saved.regionFace).toEqual(face);
+    expect(model.dirty).toBe(false);
+    expect(model.canUndo).toBe(true);
+
+    saved.mutate((current) => current.undo());
+    expect(useEditorStore.getState().model).toBe(model);
+    expect(model.canRedo).toBe(true);
+    expect(model.dirty).toBe(true);
+  });
+
+  it("ignores a checkpoint that completes after a different session has begun", () => {
+    const { buffer } = encodeOverlay([{
+      id: 0,
+      actorId: 0,
+      itemId: 1,
+      color: null,
+      params: [],
+      transform: { mode: 1 as const, cell: [0, 0, 0] as const, rotationIndex: 0 },
+    }]);
+    const editor = useEditorStore.getState();
+    const previous = editor.beginSession(buffer.slice(0), { x: 16, y: 16, z: 16 });
+    editor.mutate((current) => current.move([0], [1, 0, 0]));
+    const staleRevision = previous.contentRevision;
+
+    const current = editor.beginSession(buffer.slice(0), { x: 16, y: 16, z: 16 });
+    editor.setRegionBox(box, face);
+    const checkpointRevision = useEditorStore.getState().checkpointRevision;
+
+    expect(editor.markSaved(previous, staleRevision)).toBe(false);
+    const state = useEditorStore.getState();
+    expect(state.model).toBe(current);
+    expect(state.checkpointRevision).toBe(checkpointRevision);
+    expect(state.regionBox).toEqual(box);
+    expect(state.regionFace).toEqual(face);
+    expect(previous.dirty).toBe(true);
+  });
+});
+
+describe("conflict-free transform shortcuts", () => {
+  it("uses Q/E/R and leaves W to camera movement", () => {
+    expect(TRANSFORM_MODES.map(({ id, key }) => [id, key])).toEqual([
+      ["translate", "Q"],
+      ["rotate", "E"],
+      ["scale", "R"],
+    ]);
+    expect(TRANSFORM_MODES.some(({ key }) => key === "W")).toBe(false);
   });
 });

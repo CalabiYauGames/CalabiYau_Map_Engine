@@ -45,7 +45,7 @@ export function ToolsPanel(props: ToolsPanelProps) {
     {
       id: "model-to-blocks",
       name: "模型转像素方块",
-      summary: "把 3D 模型体素化，用普通方块和可旋转缩放方块染色堆出来，导出为 .data。",
+      summary: "混合斜坡与普通块塑形，支持三轴尺寸、垂直旋转和全尺寸模式。",
       icon: <Boxes size={16} />,
       blocked: props.busy ? "正在读写地图，请稍候。" : null,
       onOpen: props.onOpenModelToBlocks,

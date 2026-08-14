@@ -4,8 +4,8 @@
  * A box wants three axes and a pointer on a layer can only ever supply two --
  * that is the whole difficulty of boxing a volume in, and `drag.ts` says why the
  * two it does supply have to come off a layer rather than off the scene. What
- * used to answer for the third was a hidden mode: the middle button handed the
- * pointer to the layer's own axis, and letting go applied the box immediately,
+ * used to answer for the third was a hidden lift mode inside the drag itself,
+ * and letting go applied the box immediately,
  * so all three had to be right inside one press.
  *
  * The box here outlives the drag instead. It is a thing on screen with six faces

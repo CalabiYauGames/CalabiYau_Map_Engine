@@ -31,7 +31,7 @@
 
 import { Plane, Ray, Vector3 } from "three";
 import type { MapGrid } from "../data/mapGrid";
-import { cellAt, cellBox, cellCentre, cellKey, cellsEqual, type Cell, type CellBox, type Vec3Like } from "./cells";
+import { cellAt, cellBox, cellCentre, cellsEqual, type Cell, type CellBox, type Vec3Like } from "./cells";
 // Type-only, and deliberately: `region.ts` imports `CELL_DIRECTION` from here,
 // so a value import back would be a cycle. A type is erased and is not.
 import type { RegionFace } from "./region";
@@ -53,8 +53,13 @@ const CELL_AXIS_OF_SCENE: readonly [0 | 1 | 2, 0 | 1 | 2, 0 | 1 | 2] = [0, 2, 1]
  */
 export const SAMPLE_REACH = 1e5;
 
-/** What a drag with the armed tool means. Set by the app, obeyed by the viewport. */
-export type EditDragMode = "stroke" | "region" | "select" | "single";
+/** What a left drag with the armed tool means. Set by the app, obeyed by the viewport. */
+export type EditDragMode = "stroke" | "select" | "single";
+
+/** Region selection is one temporary gesture: hold the middle mouse button. */
+export function regionGestureArmed(mode: EditDragMode, button: number): boolean {
+  return mode !== "single" && button === 1;
+}
 
 /**
  * A continuous stroke, which acts as it goes.
@@ -65,6 +70,10 @@ export type EditDragMode = "stroke" | "region" | "select" | "single";
  */
 export interface StrokeDrag {
   kind: "stroke";
+  /** The newest raw pointer cell on the plane fixed by the press. */
+  cell: Cell;
+  /** The fixed axis, used to keep the live brush preview on that same plane. */
+  planeAxis: 0 | 1 | 2;
 }
 
 /**
@@ -111,10 +120,22 @@ export interface MoveDrag {
 
 export type EditDrag = StrokeDrag | RegionDrag | HandleDrag | MoveDrag;
 
-/** What one repeat of a stroke would act on. */
-export type StrokeTarget =
-  | { kind: "cell"; cell: Cell }
-  | { kind: "actor"; id: number };
+/** A region gesture after release, once its adjustable face has been chosen. */
+export interface RegionCommit {
+  kind: "region";
+  box: CellBox;
+  face: RegionFace;
+}
+
+/** The three gestures that apply persistent editor state on release. */
+export type EditCommit = RegionCommit | HandleDrag | MoveDrag;
+
+/** The shared state produced by drawing a box or pushing one of its faces. */
+export function committedRegion(commit: EditCommit): { box: CellBox; face: RegionFace } | null {
+  return commit.kind === "region" || commit.kind === "face"
+    ? { box: commit.box, face: commit.face }
+    : null;
+}
 
 function dominantAxis(normal: Vec3Like): 0 | 1 | 2 {
   const x = Math.abs(normal.x);
@@ -251,9 +272,8 @@ function reachable(cell: Cell, grid: MapGrid): boolean {
  * - The lift pushes the far corner off the layer, along the one axis the
  *   pointer cannot reach -- height for a box on the ground, thickness for one
  *   drawn on a wall. That is the whole of the third dimension: two of the three
- *   axes come from the pointer on the layer, and this is the other one, whether
- *   it is driven by Page Up and Page Down or by the pointer itself once the
- *   middle button has handed it over.
+ *   axes come from the pointer on the layer, and this is the other one, driven
+ *   by Page Up and Page Down before release or by the standing box afterwards.
  */
 export class PlaneDrag {
   /** The ray the press was made along, so a layer found later can place the anchor. */
@@ -386,13 +406,13 @@ export class PlaneDrag {
 /** One press-drag-release with a repeating tool, and the rules it obeys. */
 export class Stroke {
   readonly layer: LayerPlane;
-  private readonly cells = new Set<number>();
-  private readonly ids = new Set<number>();
+  private lastCell: Cell;
   private x: number;
   private y: number;
 
   constructor(cell: Cell, normal: Vec3Like, pointerX: number, pointerY: number) {
     this.layer = new LayerPlane(cell, normal);
+    this.lastCell = [...cell];
     this.x = pointerX;
     this.y = pointerY;
   }
@@ -410,31 +430,20 @@ export class Stroke {
     return this.layer.holds(cell);
   }
 
-  /** Record what the press itself acted on; it needs no permission. */
-  took(target: StrokeTarget): void {
-    if (target.kind === "cell") this.cells.add(cellKey(target.cell));
-    else this.ids.add(target.id);
-  }
-
   /**
-   * Whether the stroke may act on `target` now, remembering it when it may.
+   * Whether the raw pointer entered another cell on the locked plane.
    *
-   * The pointer test is what turns a held click back into one edit: the block a
-   * press just placed is under the cursor a frame later, and without this the
-   * stroke would happily keep going while the hand stayed perfectly still.
+   * This deliberately remembers only the previous cell, not every cell in the
+   * gesture. A downstream brush sampler needs to see a reversal through an old
+   * cell so its interpolation endpoint follows the hand; it owns whole-stroke
+   * footprint deduplication after that path has been reconstructed.
    */
-  claim(pointerX: number, pointerY: number, target: StrokeTarget): boolean {
+  sample(pointerX: number, pointerY: number, cell: Cell): boolean {
     if (pointerX === this.x && pointerY === this.y) return false;
-    if (target.kind === "cell") {
-      const key = cellKey(target.cell);
-      if (this.cells.has(key)) return false;
-      this.cells.add(key);
-    } else {
-      if (this.ids.has(target.id)) return false;
-      this.ids.add(target.id);
-    }
     this.x = pointerX;
     this.y = pointerY;
+    if (cellsEqual(cell, this.lastCell)) return false;
+    this.lastCell = [...cell];
     return true;
   }
 }

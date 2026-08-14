@@ -1,5 +1,13 @@
 import type { EditDrag } from "../editor/drag";
 import { EDIT_TOOLS, TRANSFORM_MODES, type EditTool } from "../state/editorStore";
+import {
+  DEFAULT_SHORTCUT_BINDINGS,
+  shortcutLabels,
+  shortcutMatches,
+  type ShortcutBindings,
+  type ShortcutCommandId,
+} from "../state/shortcutStore";
+import { isTextEntryTarget } from "./keyboardGuards";
 
 /** One command as it appears in both the F2 reference and compact hints. */
 export interface ShortcutEntry {
@@ -8,6 +16,8 @@ export interface ShortcutEntry {
   keys: readonly string[];
   action: string;
   note?: string;
+  /** Present only when this row has a keyboard binding the user can replace. */
+  command?: ShortcutCommandId;
 }
 
 export interface ShortcutSection {
@@ -20,111 +30,122 @@ function shortcut(id: string, keys: readonly string[], action: string, note?: st
   return { id, keys, action, ...(note ? { note } : {}) };
 }
 
-const HELP = shortcut("help", ["F2"], "查看完整键位");
-const FULLSCREEN = shortcut("fullscreen", ["F11"], "进入或退出浏览器全屏");
-const CLOSE_OVERLAY = shortcut("close-overlay", ["Esc"], "关闭当前对话框或浮层");
-const EDIT_MODE = shortcut("edit-mode", ["Ctrl+E"], "进入或退出编辑模式");
-const HOME = shortcut("home", ["Home"], "返回默认视角");
-const CAMERA_MOVE = shortcut("camera-move", ["W", "A", "S", "D"], "水平移动相机");
-const CAMERA_VERTICAL = shortcut("camera-vertical", ["E", "Q"], "升高或降低相机");
-const CAMERA_BOOST = shortcut("camera-boost", ["Shift"], "加速移动相机");
-const CAMERA_PRECISE = shortcut("camera-precise", ["Alt"], "精细移动相机");
-const CAMERA_LOOK = shortcut("camera-look", ["右键拖动"], "转动视角");
-const CAMERA_SPEED = shortcut("camera-speed", ["滚轮"], "调整相机移动速度");
-const VIEWER_FOCUS = shortcut("viewer-focus", ["F"], "聚焦选中的 Actor", "仅浏览状态");
+function commandShortcut(
+  command: ShortcutCommandId,
+  action: string,
+  bindings: ShortcutBindings,
+  note?: string,
+  id = command,
+): ShortcutEntry {
+  return { id, command, keys: shortcutLabels(command, bindings), action, ...(note ? { note } : {}) };
+}
 
-const EDITOR_UNDO = shortcut("editor-undo", ["Ctrl+Z"], "撤销");
-const EDITOR_REDO = shortcut("editor-redo", ["Ctrl+Y", "Ctrl+Shift+Z"], "重做");
-const EDITOR_SAVE = shortcut("editor-save", ["Ctrl+S"], "保存修改");
-const EDITOR_COPY = shortcut("editor-copy", ["Ctrl+C"], "复制选中物件或区域");
-const EDITOR_CUT = shortcut("editor-cut", ["Ctrl+X"], "剪切选中物件");
-const EDITOR_PASTE = shortcut("editor-paste", ["Ctrl+V"], "开始粘贴");
-const EDITOR_DUPLICATE = shortcut("editor-duplicate", ["Ctrl+D"], "向上复制选中物件一格");
-const EDITOR_DELETE = shortcut("editor-delete", ["Delete", "Backspace"], "删除选中物件");
-const EDITOR_CANCEL = shortcut("editor-cancel", ["Esc"], "取消当前操作或清除选择");
-const EDITOR_ROTATE = shortcut("editor-rotate", ["R", "Shift+R"], "顺时针或逆时针旋转", "变换工具外");
-const EDITOR_MOVE = shortcut("editor-move", ["方向键", "PageUp", "PageDown"], "逐格移动选中物件");
-const REGION_MODE = shortcut("region-mode", ["B"], "切换区域模式");
-const REGION_DRAW = shortcut("region-draw", ["Shift+左键拖动"], "临时创建区域选框");
-const REGION_RESIZE = shortcut("region-resize", ["滚轮", "PageUp", "PageDown"], "调整区域选框当前面");
-const REGION_APPLY = shortcut("region-apply", ["Enter"], "用当前工具处理区域选框");
-const TRANSFORM_SNAP = shortcut("transform-snap", ["Alt+拖动"], "临时关闭变换吸附");
-const PASTE_PLACE = shortcut("paste-place", ["左键"], "放下当前粘贴内容");
-const PASTE_ROTATE = shortcut("paste-rotate", ["R", "Shift+R"], "旋转当前粘贴内容");
-const PAIR_PLACE = shortcut("pair-place", ["左键"], "放置功能套件的配对件");
-const CONNECT_PICK = shortcut("connect-pick", ["左键"], "选择子件；再次点击主件结束连接");
+const pointer = (id: string, keys: readonly string[], action: string, note?: string) => shortcut(id, keys, action, note);
 
-const EDIT_TOOL_SHORTCUTS: readonly ShortcutEntry[] = EDIT_TOOLS.map((tool) => shortcut(
-  `tool-${tool.id}`,
-  [tool.key],
-  `切换到${tool.label}工具`,
-));
+/** Build the full reference from the currently persisted bindings. */
+export function shortcutSections(bindings: ShortcutBindings): readonly ShortcutSection[] {
+  return [
+    {
+      id: "view",
+      title: "全局与视角",
+      entries: [
+        commandShortcut("help", "查看完整键位", bindings),
+        shortcut("fullscreen", ["F11"], "进入或退出浏览器全屏", "浏览器保留键位"),
+        shortcut("close-overlay", ["Esc"], "关闭当前对话框或浮层", "界面固定键位"),
+        commandShortcut("edit-mode", "进入或退出编辑模式", bindings),
+        commandShortcut("home", "返回默认视角", bindings),
+        commandShortcut("viewer-focus", "聚焦选中的 Actor", bindings, "仅浏览状态"),
+        pointer("camera-look", ["右键拖动"], "转动视角"),
+        commandShortcut("camera-forward", "相机前进", bindings),
+        commandShortcut("camera-left", "相机左移", bindings),
+        commandShortcut("camera-backward", "相机后退", bindings),
+        commandShortcut("camera-right", "相机右移", bindings),
+        commandShortcut("camera-up", "升高相机", bindings),
+        commandShortcut("camera-down", "降低相机", bindings),
+        commandShortcut("camera-boost", "加速移动相机", bindings),
+        pointer("camera-speed", ["滚轮"], "调整相机移动速度"),
+      ],
+    },
+    {
+      id: "tools",
+      title: "编辑工具",
+      entries: [
+        ...EDIT_TOOLS.map((tool) => commandShortcut(
+          `tool-${tool.id}` as ShortcutCommandId,
+          `切换到${tool.label}工具`,
+          bindings,
+        )),
+        pointer("tool-use", ["左键", "左键拖动"], "使用当前工具；放置、涂装和删除可连续操作"),
+        pointer("selection-add", ["Shift+左键"], "选择工具下加选物件"),
+        pointer("selection-toggle", ["Ctrl+左键"], "选择工具下切换物件"),
+        pointer("paint-pick", ["Ctrl+左键"], "涂装工具下吸取颜色"),
+        pointer("region-draw", ["中键拖动"], "创建区域选框"),
+        pointer("edit-menu", ["右键单击"], "打开当前物件或编辑操作面板"),
+      ],
+    },
+    {
+      id: "selection",
+      title: "选择与区域",
+      entries: [
+        commandShortcut("editor-move-left", "向左移动选中物件一格", bindings),
+        commandShortcut("editor-move-right", "向右移动选中物件一格", bindings),
+        commandShortcut("editor-move-forward", "向前移动选中物件一格", bindings),
+        commandShortcut("editor-move-backward", "向后移动选中物件一格", bindings),
+        commandShortcut("editor-move-up", "向上移动选中物件或区域面一格", bindings),
+        commandShortcut("editor-move-down", "向下移动选中物件或区域面一格", bindings),
+        commandShortcut("editor-rotate-clockwise", "顺时针旋转", bindings, "变换工具外"),
+        commandShortcut("editor-rotate-counterclockwise", "逆时针旋转", bindings, "变换工具外"),
+        commandShortcut("editor-delete", "删除选中物件", bindings),
+        pointer("region-resize", ["滚轮"], "调整区域选框当前面"),
+        commandShortcut("region-apply", "用当前工具处理区域选框", bindings),
+        commandShortcut("editor-cancel", "取消当前操作或清除选择", bindings),
+      ],
+    },
+    {
+      id: "transform-clipboard",
+      title: "变换与剪贴板",
+      entries: [
+        ...TRANSFORM_MODES.map((mode) => commandShortcut(
+          `transform-${mode.id}` as ShortcutCommandId,
+          `变换器切换到${mode.label}`,
+          bindings,
+        )),
+        pointer("transform-snap", ["Ctrl+拖动"], "临时关闭变换吸附"),
+        commandShortcut("editor-copy", "复制选中物件或区域", bindings),
+        commandShortcut("editor-cut", "剪切选中物件", bindings),
+        commandShortcut("editor-paste", "开始粘贴", bindings),
+        commandShortcut("editor-duplicate", "向上复制选中物件一格", bindings),
+        pointer("paste-place", ["左键"], "放下当前粘贴内容"),
+      ],
+    },
+    {
+      id: "history-file",
+      title: "历史与文件",
+      entries: [
+        commandShortcut("editor-undo", "撤销", bindings),
+        commandShortcut("editor-redo", "重做", bindings),
+        commandShortcut("editor-save", "保存修改", bindings),
+      ],
+    },
+    {
+      id: "workspace",
+      title: "地图目录（焦点位于文件树时）",
+      entries: [
+        commandShortcut("tree-open", "打开选中的地图", bindings),
+        commandShortcut("tree-rename", "重命名单个选中的文件或文件夹", bindings),
+        commandShortcut("tree-delete", "删除选中的文件或文件夹", bindings),
+        commandShortcut("tree-clear", "清除文件树选择", bindings),
+        commandShortcut("tree-cut", "剪切选中项", bindings),
+        commandShortcut("tree-copy", "复制选中项", bindings),
+        commandShortcut("tree-paste", "粘贴到当前文件夹", bindings),
+        commandShortcut("tree-all", "选择文件树中的全部可见项", bindings),
+      ],
+    },
+  ];
+}
 
-const TRANSFORM_MODE_SHORTCUTS: readonly ShortcutEntry[] = TRANSFORM_MODES.map((mode) => shortcut(
-  `transform-${mode.id}`,
-  [mode.key],
-  `变换器切换到${mode.label}`,
-));
-
-/** Complete reference, with tool and transformer keys derived from runtime tables. */
-export const SHORTCUT_SECTIONS: readonly ShortcutSection[] = [
-  {
-    id: "view",
-    title: "全局与视角",
-    entries: [HELP, FULLSCREEN, CLOSE_OVERLAY, EDIT_MODE, HOME, VIEWER_FOCUS, CAMERA_LOOK, CAMERA_MOVE, CAMERA_VERTICAL, CAMERA_BOOST, CAMERA_PRECISE, CAMERA_SPEED],
-  },
-  {
-    id: "tools",
-    title: "编辑工具",
-    entries: [
-      ...EDIT_TOOL_SHORTCUTS,
-      shortcut("tool-use", ["左键", "左键拖动"], "使用当前工具；放置、涂装和删除可连续操作"),
-      shortcut("selection-add", ["Shift+左键"], "选择工具下加选物件"),
-      shortcut("selection-toggle", ["Ctrl+左键"], "选择工具下切换物件"),
-      shortcut("paint-pick", ["Alt+左键"], "涂装工具下吸取颜色"),
-      REGION_MODE,
-      REGION_DRAW,
-      shortcut("edit-menu", ["右键单击"], "打开当前物件或编辑操作面板"),
-    ],
-  },
-  {
-    id: "selection",
-    title: "选择与区域",
-    entries: [EDITOR_MOVE, EDITOR_ROTATE, EDITOR_DELETE, REGION_RESIZE, REGION_APPLY, EDITOR_CANCEL],
-  },
-  {
-    id: "transform-clipboard",
-    title: "变换与剪贴板",
-    entries: [
-      ...TRANSFORM_MODE_SHORTCUTS,
-      TRANSFORM_SNAP,
-      EDITOR_COPY,
-      EDITOR_CUT,
-      EDITOR_PASTE,
-      EDITOR_DUPLICATE,
-      PASTE_ROTATE,
-    ],
-  },
-  {
-    id: "history-file",
-    title: "历史与文件",
-    entries: [EDITOR_UNDO, EDITOR_REDO, EDITOR_SAVE],
-  },
-  {
-    id: "workspace",
-    title: "地图目录（焦点位于文件树时）",
-    entries: [
-      shortcut("tree-open", ["Enter"], "打开选中的地图"),
-      shortcut("tree-rename", ["F2"], "重命名单个选中的文件或文件夹"),
-      shortcut("tree-delete", ["Delete"], "删除选中的文件或文件夹"),
-      shortcut("tree-clear", ["Esc"], "清除文件树选择"),
-      shortcut("tree-cut", ["Ctrl+X"], "剪切选中项"),
-      shortcut("tree-copy", ["Ctrl+C"], "复制选中项"),
-      shortcut("tree-paste", ["Ctrl+V"], "粘贴到当前文件夹"),
-      shortcut("tree-all", ["Ctrl+A"], "选择文件树中的全部可见项"),
-    ],
-  },
-];
+/** Default reference retained for callers that render a static document. */
+export const SHORTCUT_SECTIONS = shortcutSections(DEFAULT_SHORTCUT_BINDINGS);
 
 export interface ShortcutContext {
   hasScene: boolean;
@@ -145,59 +166,87 @@ export interface ShortcutContext {
 const TOOL_ACTION: Readonly<Record<EditTool, string>> = {
   select: "选择物件；拖动已选物件可移动",
   place: "放置物件；拖动可连续放置",
-  paint: "涂装物件；按 Alt 可吸取颜色",
+  paint: "涂装物件；按 Ctrl 可吸取颜色",
   erase: "删除物件；拖动可连续删除",
   transform: "选择物件或拖动变换手柄",
   connect: "选择要连接的主件",
 };
 
-/** Small, priority-ordered set for the viewport corner. */
-export function contextualShortcuts(context: ShortcutContext): readonly ShortcutEntry[] {
+function keysFor(commands: readonly ShortcutCommandId[], bindings: ShortcutBindings): string[] {
+  return commands.flatMap((command) => shortcutLabels(command, bindings));
+}
+
+/** A deliberately small, priority-ordered set for the viewport corner. */
+export function contextualShortcuts(
+  context: ShortcutContext,
+  bindings: ShortcutBindings = DEFAULT_SHORTCUT_BINDINGS,
+): readonly ShortcutEntry[] {
   if (!context.hasScene) return [];
+
+  const editMode = commandShortcut("edit-mode", "进入或退出编辑模式", bindings);
+  const viewerFocus = commandShortcut("viewer-focus", "聚焦选中的 Actor", bindings, "仅浏览状态");
+  const editorCancel = commandShortcut("editor-cancel", "取消当前操作或清除选择", bindings);
+  const editorCopy = commandShortcut("editor-copy", "复制选中物件或区域", bindings);
+  const editorDelete = commandShortcut("editor-delete", "删除选中物件", bindings);
+  const editorPaste = commandShortcut("editor-paste", "开始粘贴", bindings);
+  const editorSave = commandShortcut("editor-save", "保存修改", bindings);
+  const editorUndo = commandShortcut("editor-undo", "撤销", bindings);
+  const editorRedo = commandShortcut("editor-redo", "重做", bindings);
+  const editorMove = shortcut("editor-move", keysFor([
+    "editor-move-left", "editor-move-right", "editor-move-forward", "editor-move-backward", "editor-move-up", "editor-move-down",
+  ], bindings), "逐格移动选中物件");
+  const editorRotate = shortcut("editor-rotate", keysFor([
+    "editor-rotate-clockwise", "editor-rotate-counterclockwise",
+  ], bindings), "顺时针或逆时针旋转", "变换工具外");
+  const regionResize = shortcut("region-resize", ["滚轮", ...keysFor(["editor-move-up", "editor-move-down"], bindings)], "调整区域选框当前面");
+  const regionApply = commandShortcut("region-apply", "用当前工具处理区域选框", bindings);
 
   if (!context.editing) {
     const hints = [
-      shortcut("viewer-select", ["左键"], "选择 Actor"),
-      ...(context.viewerSelection ? [VIEWER_FOCUS] : []),
-      CAMERA_LOOK,
-      CAMERA_MOVE,
-      EDIT_MODE,
+      pointer("viewer-select", ["左键"], "选择 Actor"),
+      ...(context.viewerSelection ? [viewerFocus, pointer("viewer-menu", ["右键单击"], "查看选中 Actor 的详情")] : []),
+      pointer("camera-look", ["右键拖动"], "转动视角"),
+      shortcut("camera-move", keysFor([
+        "camera-forward", "camera-left", "camera-backward", "camera-right", "camera-up", "camera-down",
+      ], bindings), "移动相机"),
+      editMode,
     ];
     return hints.slice(0, 4);
   }
 
-  if (context.pasting) return [PASTE_PLACE, PASTE_ROTATE, EDITOR_CANCEL];
-  if (context.pendingPair) return [PAIR_PLACE, EDITOR_CANCEL];
-  if (context.connecting) return [CONNECT_PICK, EDITOR_CANCEL];
-
+  if (context.pasting) return [
+    pointer("paste-place", ["左键"], "放下当前粘贴内容"),
+    shortcut("paste-rotate", editorRotate.keys, "旋转当前粘贴内容"),
+    editorCancel,
+  ];
+  if (context.pendingPair) return [pointer("pair-place", ["左键"], "放置功能套件的配对件"), editorCancel];
+  if (context.connecting) return [pointer("connect-pick", ["左键"], "选择子件；再次点击主件结束连接"), editorCancel];
   if (context.dragKind === "region" || context.dragKind === "face") {
-    return [shortcut("region-drag-height", ["PageUp", "PageDown"], "升高或降低正在调整的区域面")];
+    return [shortcut("region-drag-height", keysFor(["editor-move-up", "editor-move-down"], bindings), "升高或降低正在调整的区域面")];
   }
-  if (context.dragKind === "move") return [shortcut("selection-drag", ["左键拖动"], "移动选中物件")];
-  if (context.dragKind === "stroke") return [shortcut("tool-stroke", ["左键拖动"], TOOL_ACTION[context.tool])];
-
-  if (context.hasRegion) return [REGION_APPLY, REGION_RESIZE, EDITOR_COPY, EDITOR_CANCEL];
-
+  if (context.dragKind === "move") return [pointer("selection-drag", ["左键拖动"], "移动选中物件")];
+  if (context.dragKind === "stroke") return [pointer("tool-stroke", ["左键拖动"], TOOL_ACTION[context.tool])];
+  if (context.hasRegion) return [regionApply, regionResize, editorCopy, editorCancel];
   if (context.tool === "transform" && context.selectionCount > 0) {
     return [
-      shortcut("transform-modes", TRANSFORM_MODES.map((mode) => mode.key), "切换移动、旋转或缩放"),
-      shortcut("transform-drag", ["左键拖动"], "拖动变换手柄"),
-      TRANSFORM_SNAP,
-      EDITOR_DELETE,
+      shortcut("transform-modes", keysFor(["transform-translate", "transform-rotate", "transform-scale"], bindings), "切换移动、旋转或缩放"),
+      pointer("transform-drag", ["左键拖动"], "拖动变换手柄"),
+      pointer("transform-snap", ["Ctrl+拖动"], "临时关闭变换吸附"),
+      editorDelete,
     ];
   }
-
-  if (context.selectionCount > 0) return [EDITOR_MOVE, EDITOR_ROTATE, EDITOR_COPY, EDITOR_DELETE];
+  if (context.selectionCount > 0) return [editorMove, editorRotate, editorCopy, editorDelete];
 
   return [
-    shortcut("tool-primary", ["左键", "左键拖动"], TOOL_ACTION[context.tool]),
-    REGION_MODE,
-    ...(context.hasClipboard ? [EDITOR_PASTE] : []),
-    ...(context.canUndo ? [EDITOR_UNDO] : context.canRedo ? [EDITOR_REDO] : [EDITOR_SAVE]),
-    EDIT_MODE,
+    pointer("tool-primary", ["左键", "左键拖动"], TOOL_ACTION[context.tool]),
+    pointer("region-draw", ["中键拖动"], "创建区域选框"),
+    ...(context.hasClipboard ? [editorPaste] : []),
+    ...(context.canUndo ? [editorUndo] : context.canRedo ? [editorRedo] : [editorSave]),
+    editMode,
   ].slice(0, 4);
 }
 
+/** The keyboard fields used by the global shortcut-help listener. */
 export interface ShortcutHelpKeystroke {
   key: string;
   code: string;
@@ -210,7 +259,10 @@ export interface ShortcutHelpKeystroke {
 }
 
 /** Whether an unclaimed key press should toggle the shortcut reference. */
-export function shouldOpenShortcutHelp(event: ShortcutHelpKeystroke): boolean {
-  return (event.key === "F2" || event.code === "F2")
-    && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.repeat;
+export function shouldOpenShortcutHelp(event: ShortcutHelpKeystroke, bindings?: ShortcutBindings): boolean {
+  if (event.repeat || !shortcutMatches(event, "help", bindings)) return false;
+  const barePrintable = event.key.length === 1
+    && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;
+  if (!barePrintable) return true;
+  return !isTextEntryTarget(event.target) && !isTextEntryTarget(document.activeElement);
 }

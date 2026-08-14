@@ -22,7 +22,6 @@ interface ViewerState {
   librariesMissing: string[] | null;
   navmeshVisible: boolean;
   actorsVisible: boolean;
-  inspectorOpen: boolean;
   error: string | null;
   setPhase(phase: ViewerPhase): void;
   setSources(data: SourceBrowserListing): void;
@@ -36,7 +35,6 @@ interface ViewerState {
   setLibrariesMissing(names: string[]): void;
   setNavmeshVisible(value: boolean): void;
   setActorsVisible(value: boolean): void;
-  setInspectorOpen(value: boolean): void;
   setError(message: string | null): void;
 }
 
@@ -58,7 +56,6 @@ export const useViewerStore = create<ViewerState>((set) => ({
   librariesMissing: null,
   navmeshVisible: false,
   actorsVisible: true,
-  inspectorOpen: true,
   error: null,
   setPhase: (phase) => set({ phase }),
   setSources: (sourceListing) => set({
@@ -77,6 +74,5 @@ export const useViewerStore = create<ViewerState>((set) => ({
   setLibrariesMissing: (librariesMissing) => set({ librariesMissing }),
   setNavmeshVisible: (navmeshVisible) => set({ navmeshVisible }),
   setActorsVisible: (actorsVisible) => set({ actorsVisible }),
-  setInspectorOpen: (inspectorOpen) => set({ inspectorOpen }),
   setError: (error) => set({ error }),
 }));

@@ -20,6 +20,7 @@ import { readActorHeader, readActorRecord, UGCA_HEADER_SIZE, UGCA_RECORD_STRIDE 
 import type { ActorEditSpec, EditPlan, ItemParamTable, MapHeaderPatch } from "../data/compileInWorker";
 import type { ActorCustomParams, MapLinks } from "../api/contracts";
 import type { MapGrid } from "../data/mapGrid";
+import type { PlaceBrushPolicy } from "./brush";
 import {
   fromMapLinks,
   linkOf,
@@ -49,17 +50,25 @@ import {
   actorSpec,
   actorsEqual,
   clampToGrid,
+  colorsEqual,
+  flipTransformInCells,
+  HORIZONTALLY_MIRRORABLE_SLOPE_ITEM_ID,
+  mirrorSlopeHorizontalTransform,
   paramsEqual,
+  placedTransform,
   moveTransformTo,
   offsetTransform,
   rotateTransform,
   scaleTransformAbout,
   spinTransform,
+  transformForMode,
   transformPivot,
   translateTransform,
   type EditorActor,
   type EditorTransform,
   type NewActor,
+  type PersistentTransformMode,
+  type TransformAxis,
 } from "./actors";
 import type { Quaternion, Vector3 } from "./transform";
 
@@ -159,6 +168,9 @@ interface EditCommand {
   changes: Snapshot[];
   selectionBefore: number[];
   selectionAfter: number[];
+  /** Actor/link states on either side, so undo can return to a saved checkpoint. */
+  actorContentBefore: number;
+  actorContentAfter: number;
   /**
    * The whole link set before and after, rather than a per-link diff.
    *
@@ -177,6 +189,7 @@ interface OpenGroup {
   changes: Map<number, Snapshot>;
   selectionBefore: number[];
   linksBefore: EditorLink[];
+  actorContentBefore: number;
 }
 
 /** The handle a transaction body uses; every write through it is undoable. */
@@ -204,6 +217,8 @@ export interface PlacementRequest {
   cell: Cell;
   itemId: number;
   rotationIndex: number;
+  /** The persistence format selected by the placed item's native actor class. */
+  transformMode?: PersistentTransformMode;
   color: [number, number, number] | null;
   /** The item's custom-property values; its defaults unless the caller knows better. */
   params?: readonly number[];
@@ -226,16 +241,6 @@ export type { NewActor };
  */
 export type FillMode = "solid" | "shell" | "gaps";
 
-/**
- * How many cells one region fill may write.
- *
- * Not a technical ceiling but a sanity one: the overlay batch is rebuilt whole
- * on every change, so a fill big enough to matter makes every later click worse
- * for the rest of the session. Twenty thousand covers a full floor of the
- * largest map and still rebuilds in a frame or two.
- */
-export const REGION_FILL_LIMIT = 20000;
-
 export class EditorModel {
   readonly source: SourceActors;
   private readonly overrides = new Map<number, EditorActor | null>();
@@ -251,6 +256,17 @@ export class EditorModel {
   private nextId = -1;
   /** Bumped by every mutation, so views can redraw on identity alone. */
   private version = 0;
+  /**
+   * Identity of the persistent content currently shown.
+   *
+   * Unlike `version`, selection changes do not move this value. Undo and redo
+   * restore an earlier identity, which lets a save checkpoint recognise the
+   * exact state that reached disk without rebasing the whole editor session.
+   */
+  private currentActorContentRevision = 0;
+  private nextActorContentRevision = 1;
+  /** Null means the session is still compared directly with its source file. */
+  private savedContentRevision: string | null = null;
   private headerPatch: MapHeaderPatch = {};
   /** What is attached to what, in editor ids. See `editor/links.ts`. */
   private linkList: EditorLink[] = [];
@@ -265,14 +281,22 @@ export class EditorModel {
   private nextActorId = 1;
   /** Links the source file named against actors it does not contain. */
   readonly droppedLinkCount: number;
+  /** Cooked ItemIDs whose leading three parameters are player dye. */
+  private readonly paintableItemIds: ReadonlySet<number> | null;
+  /** Native persistence mode selected when the game saves each ItemID. */
+  private readonly transformModes: ReadonlyMap<number, PersistentTransformMode> | null;
 
   constructor(
     actorBuffer: ArrayBuffer,
     private grid: MapGrid,
     links: MapLinks = { pairs: [], groups: [] },
     customParams: readonly ActorCustomParams[] = [],
+    paintableItemIds: readonly number[] | null = null,
+    transformModes: ReadonlyMap<number, PersistentTransformMode> | null = null,
   ) {
     this.source = new SourceActors(actorBuffer, customParams);
+    this.paintableItemIds = paintableItemIds === null ? null : new Set(paintableItemIds);
+    this.transformModes = transformModes;
     const index = this.source.index();
     this.occupancy = index.cells;
     this.freeIds = new Set(index.free);
@@ -283,6 +307,16 @@ export class EditorModel {
   }
 
   get revision(): number { return this.version; }
+  get contentRevision(): string {
+    const header = this.headerPatch;
+    return `${this.currentActorContentRevision}:${JSON.stringify([
+      header.gameMode ?? null,
+      header.mapName ?? null,
+      header.mapSize ?? null,
+      header.skyLevelNameIndex ?? null,
+      header.groundNameIndex ?? null,
+    ])}`;
+  }
   get selection(): number[] { return [...this.selected]; }
   get selectionSize(): number { return this.selected.size; }
   /** The buildable volume this model clamps into. */
@@ -303,6 +337,16 @@ export class EditorModel {
   }
 
   isSelected(id: number): boolean { return this.selected.has(id); }
+
+  /** The mode the actor's native class will choose on the next game save. */
+  transformModeOf(actor: EditorActor): PersistentTransformMode {
+    return this.transformModes?.get(actor.itemId) ?? actor.transform.mode;
+  }
+
+  /** What the actor can actually persist, without changing untouched source bytes. */
+  persistentTransformOf(actor: EditorActor): EditorTransform {
+    return transformForMode(actor.transform, this.transformModeOf(actor));
+  }
 
   /** The id occupying a cell, or null when it is free. */
   occupantAt(cell: Cell): number | null {
@@ -361,6 +405,7 @@ export class EditorModel {
    * step, and neither should a drag that ends where it started.
    */
   transaction(label: string, body: (draft: EditDraft) => void): boolean {
+    const actorContentBefore = this.currentActorContentRevision;
     const snapshots = new Map<number, Snapshot>();
     const remember = (id: number): void => {
       if (!snapshots.has(id)) snapshots.set(id, { id, before: this.entry(id), after: undefined });
@@ -369,13 +414,13 @@ export class EditorModel {
       get: (id) => this.actor(id),
       set: (id, actor) => {
         remember(id);
-        this.write(id, actor === null || actor === undefined ? actor : { ...actor, id, transform: clampToGrid(actor.transform, this.grid) });
+        this.write(id, actor === null || actor === undefined ? actor : { ...actor, id });
       },
       create: (actor) => {
         const id = this.nextId;
         this.nextId -= 1;
         remember(id);
-        this.write(id, { ...actor, id, transform: clampToGrid(actor.transform, this.grid) });
+        this.write(id, { ...actor, id });
         return id;
       },
       link: (next) => { this.linkList = next; },
@@ -391,6 +436,8 @@ export class EditorModel {
     const linksChanged = this.linkList !== linksBefore;
     if (changes.length === 0 && !linksChanged) return false;
     this.redoStack.length = 0;
+    this.currentActorContentRevision = this.nextActorContentRevision;
+    this.nextActorContentRevision += 1;
     this.version += 1;
     if (this.group) {
       // Merged rather than pushed: the earliest `before` and the latest `after`
@@ -408,6 +455,8 @@ export class EditorModel {
       changes,
       selectionBefore,
       selectionAfter: [...this.selected],
+      actorContentBefore,
+      actorContentAfter: this.currentActorContentRevision,
       linksBefore,
       linksAfter: this.linkList,
     });
@@ -441,7 +490,13 @@ export class EditorModel {
    */
   beginGroup(label: string): void {
     if (this.group) this.endGroup();
-    this.group = { label, changes: new Map(), selectionBefore: [...this.selected], linksBefore: this.linkList };
+    this.group = {
+      label,
+      changes: new Map(),
+      selectionBefore: [...this.selected],
+      linksBefore: this.linkList,
+      actorContentBefore: this.currentActorContentRevision,
+    };
   }
 
   endGroup(): void {
@@ -449,12 +504,17 @@ export class EditorModel {
     this.group = null;
     if (!group) return;
     const changes = [...group.changes.values()].filter((change) => !this.sameEntry(change.before, change.after));
-    if (changes.length === 0 && group.linksBefore === this.linkList) return;
+    if (changes.length === 0 && group.linksBefore === this.linkList) {
+      this.currentActorContentRevision = group.actorContentBefore;
+      return;
+    }
     this.remember({
       label: group.label,
       changes,
       selectionBefore: group.selectionBefore,
       selectionAfter: [...this.selected],
+      actorContentBefore: group.actorContentBefore,
+      actorContentAfter: this.currentActorContentRevision,
       linksBefore: group.linksBefore,
       linksAfter: this.linkList,
     });
@@ -464,6 +524,7 @@ export class EditorModel {
     for (const change of command.changes) this.write(change.id, change[direction]);
     this.linkList = direction === "before" ? command.linksBefore : command.linksAfter;
     this.selected = new Set(direction === "before" ? command.selectionBefore : command.selectionAfter);
+    this.currentActorContentRevision = direction === "before" ? command.actorContentBefore : command.actorContentAfter;
     this.version += 1;
   }
 
@@ -529,15 +590,19 @@ export class EditorModel {
    * stack however many cells it touched.
    */
   private put(draft: EditDraft, actor: NewActor): number | null {
-    if (actor.transform.mode === 1) {
-      const occupant = this.occupantAt(actor.transform.cell);
+    const persistable = {
+      ...actor,
+      transform: clampToGrid(this.persistentTransformOf({ ...actor, id: -1 }), this.grid),
+    };
+    if (persistable.transform.mode === 1) {
+      const occupant = this.occupantAt(persistable.transform.cell);
       if (occupant !== null) {
         const current = this.actor(occupant);
-        if (current && actorsEqual(current, { ...actor, id: current.id })) return null;
+        if (current && actorsEqual(current, { ...persistable, id: current.id })) return null;
         draft.set(occupant, null);
       }
     }
-    return draft.create(actor);
+    return draft.create(persistable);
   }
 
   /** Put an actor in a cell. */
@@ -550,7 +615,7 @@ export class EditorModel {
         actorId: 0,
         color: request.color === null ? null : [...request.color],
         params: [...(request.params ?? [])],
-        transform: { mode: 1, cell: [...request.cell], rotationIndex: request.rotationIndex & 3 },
+        transform: placedTransform(request.transformMode ?? 1, request.cell, request.rotationIndex),
       });
     });
     return placed;
@@ -562,12 +627,21 @@ export class EditorModel {
    * One transaction, because a 传送门 with no exit is not a partial success --
    * the partner has no entry in the build menu, so nothing the user could do
    * afterwards would complete it. Both halves get an `Ord` here, which is the
-   * only reason the connect map can name them.
+   * only reason the connect map can name them. In gaps mode both cells must be
+   * empty; a kit cannot be partially placed.
    */
-  placePair(placement: PairPlacement): { main: number; partner: number } | null {
+  placePair(
+    placement: PairPlacement,
+    policy: PlaceBrushPolicy = "replace",
+  ): { main: number; partner: number } | null {
     const mainCell = clampCell(placement.main.cell, this.grid);
     const partnerCell = clampCell(placement.partner.cell, this.grid);
     if (cellsEqual(mainCell, partnerCell)) return null;
+    // A kit is indivisible: "gaps" either finds room for both halves or writes
+    // neither. Check before allocating actor IDs or opening a transaction so a
+    // rejected second aim has no observable side effect at all.
+    if (policy === "gaps"
+      && (this.occupantAt(mainCell) !== null || this.occupantAt(partnerCell) !== null)) return null;
     // Replacing one member would leave its existing link naming a removed id.
     // Reject before the transaction so neither half nor an Ord is committed.
     for (const cell of [mainCell, partnerCell]) {
@@ -582,7 +656,7 @@ export class EditorModel {
         actorId: draft.allocateActorId(),
         color: request.color === null ? null : [...request.color],
         params: [...(request.params ?? [])],
-        transform: { mode: 1, cell: [...request.cell], rotationIndex: request.rotationIndex & 3 },
+        transform: placedTransform(request.transformMode ?? 1, request.cell, request.rotationIndex),
       });
       const main = spawn({ ...placement.main, cell: mainCell });
       const partner = main === null ? null : spawn({ ...placement.partner, cell: partnerCell });
@@ -659,6 +733,69 @@ export class EditorModel {
     return placed;
   }
 
+  /**
+   * Put one item into every cell covered by a placement brush.
+   *
+   * Brush cells are clamped and deduplicated before the transaction. In gaps
+   * mode an occupied grid cell is left alone. Replacing a linked actor also
+   * removes the link in the same transaction; a pair's other half is removed
+   * with it because neither half is a valid standalone item.
+   */
+  placeBrush(
+    cells: readonly Cell[],
+    request: Omit<PlacementRequest, "cell">,
+    policy: PlaceBrushPolicy = "replace",
+  ): number[] {
+    const uniqueCells: Cell[] = [];
+    const seen = new Set<number>();
+    for (const input of cells) {
+      const cell = clampCell(input, this.grid);
+      const key = cellKey(cell);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      uniqueCells.push(cell);
+    }
+
+    const actors = uniqueCells.map((cell): NewActor => ({
+      itemId: request.itemId,
+      actorId: 0,
+      color: request.color === null ? null : [...request.color],
+      params: [...(request.params ?? [])],
+      transform: placedTransform(request.transformMode ?? 1, cell, request.rotationIndex),
+    }));
+    const candidates = actors.map((actor) => ({
+      ...actor,
+      transform: clampToGrid(this.persistentTransformOf({ ...actor, id: -1 }), this.grid),
+    }));
+
+    const doomed = new Set<number>();
+    if (policy === "replace") {
+      for (let index = 0; index < uniqueCells.length; index += 1) {
+        const occupant = this.occupantAt(uniqueCells[index]);
+        if (occupant === null) continue;
+        const current = this.actor(occupant);
+        if (!current || !actorsEqual(current, { ...candidates[index], id: occupant })) doomed.add(occupant);
+      }
+      for (const partner of this.pairPartners(doomed)) doomed.add(partner);
+    }
+
+    const placed: number[] = [];
+    this.transaction(uniqueCells.length > 1 ? `笔刷放置 ${uniqueCells.length} 个` : "笔刷放置", (draft) => {
+      if (doomed.size > 0) {
+        for (const id of doomed) draft.set(id, id < 0 ? undefined : null);
+        const next = withoutActors(draft.links(), doomed);
+        if (next !== draft.links()) draft.link([...next]);
+        this.pruneSelection();
+      }
+      actors.forEach((actor, index) => {
+        if (policy === "gaps" && this.occupantAt(uniqueCells[index]) !== null) return;
+        const id = this.put(draft, actor);
+        if (id !== null) placed.push(id);
+      });
+    });
+    return placed;
+  }
+
   /** Fill a box with one item. The caller has already clipped it to the map. */
   fill(box: CellBox, request: Omit<PlacementRequest, "cell">, mode: FillMode = "solid"): number[] {
     const actors: NewActor[] = [];
@@ -670,7 +807,7 @@ export class EditorModel {
         actorId: 0,
         color: request.color === null ? null : [...request.color],
         params: [...(request.params ?? [])],
-        transform: { mode: 1, cell, rotationIndex: request.rotationIndex & 3 },
+        transform: placedTransform(request.transformMode ?? 1, cell, request.rotationIndex),
       });
     });
     return this.placeAll(actors, `区域放置 ${actors.length} 个`);
@@ -703,6 +840,41 @@ export class EditorModel {
       if (actor && boxContains(box, actorCell(actor.transform))) found.push(id);
     }
     return found.sort((a, b) => a - b);
+  }
+
+  /**
+   * Every actor touched by an arbitrary set of brush cells.
+   *
+   * Grid occupants come from the occupancy index while free actors are matched
+   * by the cell containing their location. `exactIds` lets a raycast's precise
+   * actor hit win as well, even when its rounded cell is outside the footprint.
+   * A point brush may set `exactOnly` when its preview names that actor alone.
+   */
+  idsInCells(
+    cells: readonly Cell[],
+    exactIds: number | Iterable<number> | null = null,
+    exactOnly = false,
+  ): number[] {
+    const forced = typeof exactIds === "number" ? [exactIds] : exactIds ?? [];
+    if (exactOnly) {
+      return [...new Set(forced)]
+        .filter((id) => this.actor(id) !== null)
+        .sort((a, b) => a - b);
+    }
+    const keyOf = (cell: Cell): string => `${cell[0]},${cell[1]},${cell[2]}`;
+    const keys = new Set(cells.map(keyOf));
+
+    const found = new Set<number>();
+    for (const cell of cells) {
+      const id = this.occupantAt(cell);
+      if (id !== null) found.add(id);
+    }
+    for (const id of this.freeIds) {
+      const actor = this.actor(id);
+      if (actor && keys.has(keyOf(actorCell(actor.transform)))) found.add(id);
+    }
+    for (const id of forced) if (this.actor(id) !== null) found.add(id);
+    return [...found].sort((a, b) => a - b);
   }
 
   /**
@@ -787,10 +959,14 @@ export class EditorModel {
   }
 
   paint(ids: number[], color: [number, number, number]): boolean {
-    return this.transaction(ids.length > 1 ? `涂装 ${ids.length} 个` : "涂装", (draft) => {
-      for (const id of ids) {
+    const paintable = ids.filter((id) => {
+      const actor = this.actor(id);
+      return actor !== null && (this.paintableItemIds === null || this.paintableItemIds.has(actor.itemId));
+    });
+    return this.transaction(paintable.length > 1 ? `涂装 ${paintable.length} 个` : "涂装", (draft) => {
+      for (const id of paintable) {
         const actor = draft.get(id);
-        if (actor) draft.set(id, { ...actor, color: [...color] });
+        if (actor && !colorsEqual(actor.color, color)) draft.set(id, { ...actor, color: [...color] });
       }
     });
   }
@@ -799,7 +975,10 @@ export class EditorModel {
     return this.transaction("更换物件", (draft) => {
       for (const id of ids) {
         const actor = draft.get(id);
-        if (actor) draft.set(id, { ...actor, itemId });
+        if (actor) {
+          const changed = { ...actor, itemId };
+          draft.set(id, { ...changed, transform: clampToGrid(this.persistentTransformOf(changed), this.grid) });
+        }
       }
     });
   }
@@ -809,7 +988,7 @@ export class EditorModel {
     return this.transaction(ids.length > 1 ? `移动 ${ids.length} 个` : "移动", (draft) => {
       for (const id of ids) {
         const actor = draft.get(id);
-        if (actor) draft.set(id, { ...actor, transform: translateTransform(actor.transform, delta) });
+        if (actor) draft.set(id, { ...actor, transform: clampToGrid(translateTransform(this.persistentTransformOf(actor), delta), this.grid) });
       }
     });
   }
@@ -817,26 +996,86 @@ export class EditorModel {
   moveTo(id: number, cell: Cell): boolean {
     return this.transaction("移动", (draft) => {
       const actor = draft.get(id);
-      if (actor) draft.set(id, { ...actor, transform: moveTransformTo(actor.transform, cell) });
+      if (actor) draft.set(id, { ...actor, transform: clampToGrid(moveTransformTo(this.persistentTransformOf(actor), cell), this.grid) });
     });
   }
 
   /** Turn a selection about its own footprint centre, a quarter at a time. */
   rotate(ids: number[], quarterTurns: number): boolean {
+    if (ids.some((id) => {
+      const actor = this.actor(id);
+      return actor !== null && this.transformModeOf(actor) === 3;
+    })) return false;
     const pivot = this.pivotOf(ids);
     if (!pivot) return false;
     return this.transaction(ids.length > 1 ? `旋转 ${ids.length} 个` : "旋转", (draft) => {
       for (const id of ids) {
         const actor = draft.get(id);
-        if (actor) draft.set(id, { ...actor, transform: rotateTransform(actor.transform, quarterTurns, pivot) });
+        if (actor) draft.set(id, { ...actor, transform: clampToGrid(rotateTransform(this.persistentTransformOf(actor), quarterTurns, pivot), this.grid) });
       }
+    });
+  }
+
+  /** Reflect the selected actors' cell layout inside its own bounding box. */
+  flip(ids: number[], axis: TransformAxis): boolean {
+    const valid = ids.flatMap((id) => {
+      const actor = this.actor(id);
+      if (!actor) return [];
+      const transform = this.persistentTransformOf(actor);
+      return [{ id, transform, cell: actorCell(transform) }];
+    });
+    if (valid.length === 0) return false;
+    const values = valid.map(({ cell }) => cell[axis]);
+    const min = Math.min(...values);
+    const max = Math.max(...values);
+    if (min === max) return false;
+    const label = ["左右翻转", "前后翻转", "上下翻转"][axis];
+    const axisSum = min + max;
+    const selected = new Set(valid.map(({ id }) => id));
+    const planned = valid.map(({ id, transform }) => ({
+      id,
+      transform: clampToGrid(flipTransformInCells(transform, axis, axisSum), this.grid),
+    }));
+    // A reflected compact actor still owns exactly one cell. Reject the whole
+    // operation before touching history if that cell belongs to anything that
+    // is not moving with the selection; partially overwriting the occupancy
+    // index would make the untouched actor unreachable to later edits.
+    if (planned.some(({ transform }) => {
+      if (transform.mode !== 1) return false;
+      const occupant = this.occupantAt(transform.cell);
+      return occupant !== null && !selected.has(occupant);
+    })) return false;
+    return this.transaction(valid.length > 1 ? `${label} ${valid.length} 个` : label, (draft) => {
+      for (const { id, transform } of planned) {
+        const actor = draft.get(id);
+        if (!actor) continue;
+        draft.set(id, { ...actor, transform });
+      }
+    });
+  }
+
+  /** Mirror one Item 7 slope across world X while keeping its native mode-2 scale positive. */
+  mirrorSlopeHorizontal(ids: number[]): boolean {
+    if (ids.length !== 1) return false;
+    const id = ids[0];
+    const actor = this.actor(id);
+    if (
+      !actor
+      || actor.itemId !== HORIZONTALLY_MIRRORABLE_SLOPE_ITEM_ID
+      || this.transformModeOf(actor) !== 2
+    ) return false;
+    const transform = this.persistentTransformOf(actor);
+    if (transform.mode !== 2) return false;
+    return this.transaction("水平翻转斜坡", (draft) => {
+      const current = draft.get(id);
+      if (current) draft.set(id, { ...current, transform: mirrorSlopeHorizontalTransform(transform) });
     });
   }
 
   replaceTransform(id: number, transform: EditorTransform): boolean {
     return this.transaction("调整变换", (draft) => {
       const actor = draft.get(id);
-      if (actor) draft.set(id, { ...actor, transform });
+      if (actor) draft.set(id, { ...actor, transform: clampToGrid(transformForMode(transform, this.transformModeOf(actor)), this.grid) });
     });
   }
 
@@ -855,7 +1094,7 @@ export class EditorModel {
     const transforms: EditorTransform[] = [];
     for (const id of ids) {
       const actor = this.actor(id);
-      if (actor) transforms.push(actor.transform);
+      if (actor) transforms.push(this.persistentTransformOf(actor));
     }
     return transformPivot(transforms);
   }
@@ -866,7 +1105,7 @@ export class EditorModel {
     return this.transaction(ids.length > 1 ? `微调 ${ids.length} 个` : "微调", (draft) => {
       for (const id of ids) {
         const actor = draft.get(id);
-        if (actor) draft.set(id, { ...actor, transform: offsetTransform(actor.transform, delta) });
+        if (actor) draft.set(id, { ...actor, transform: clampToGrid(offsetTransform(this.persistentTransformOf(actor), delta), this.grid) });
       }
     });
   }
@@ -878,25 +1117,33 @@ export class EditorModel {
    * ring handle produces; `spinTransform` is where it meets the file's degrees.
    */
   spin(ids: number[], rotation: Quaternion): boolean {
+    if (ids.some((id) => {
+      const actor = this.actor(id);
+      return actor !== null && this.transformModeOf(actor) === 3;
+    })) return false;
     const pivot = this.pivotLocationOf(ids);
     if (!pivot) return false;
     return this.transaction(ids.length > 1 ? `旋转 ${ids.length} 个` : "旋转", (draft) => {
       for (const id of ids) {
         const actor = draft.get(id);
-        if (actor) draft.set(id, { ...actor, transform: spinTransform(actor.transform, rotation, pivot) });
+        if (actor) draft.set(id, { ...actor, transform: clampToGrid(spinTransform(this.persistentTransformOf(actor), rotation, pivot), this.grid) });
       }
     });
   }
 
   /** Scale a selection about its own centre, by a factor per Unreal axis. */
   rescale(ids: number[], factor: Vector3): boolean {
+    if (ids.some((id) => {
+      const actor = this.actor(id);
+      return actor !== null && this.transformModeOf(actor) === 1;
+    })) return false;
     const pivot = this.pivotLocationOf(ids);
     if (!pivot) return false;
     if (factor.every((axis) => axis === 1)) return false;
     return this.transaction(ids.length > 1 ? `缩放 ${ids.length} 个` : "缩放", (draft) => {
       for (const id of ids) {
         const actor = draft.get(id);
-        if (actor) draft.set(id, { ...actor, transform: scaleTransformAbout(actor.transform, factor, pivot) });
+        if (actor) draft.set(id, { ...actor, transform: clampToGrid(scaleTransformAbout(this.persistentTransformOf(actor), factor, pivot), this.grid) });
       }
     });
   }
@@ -973,9 +1220,8 @@ export class EditorModel {
    * property of it -- the settings dialog resets them as a set instead.
    */
   setHeader(patch: MapHeaderPatch): void {
-    const before = Object.keys(this.headerPatch).length;
-    const after = Object.keys(patch).length;
-    if (before === 0 && after === 0) return;
+    const fields = ["gameMode", "mapName", "mapSize", "skyLevelNameIndex", "groundNameIndex"] as const;
+    if (fields.every((field) => this.headerPatch[field] === patch[field])) return;
     this.headerPatch = { ...patch };
     this.version += 1;
   }
@@ -989,7 +1235,7 @@ export class EditorModel {
     for (const id of ids) {
       const actor = this.actor(id);
       if (!actor) continue;
-      const cell = actorCell(actor.transform);
+      const cell = actorCell(this.persistentTransformOf(actor));
       sumX += cell[0];
       sumY += cell[1];
       sumZ += cell[2];
@@ -1044,10 +1290,24 @@ export class EditorModel {
   }
 
   get dirty(): boolean {
+    if (this.savedContentRevision !== null) return this.contentRevision !== this.savedContentRevision;
     if (this.added.size > 0) return true;
     if (Object.keys(this.headerPatch).length > 0) return true;
     const { removed, modified } = this.counts();
     return removed > 0 || modified > 0;
+  }
+
+  /**
+   * Mark a successfully written snapshot as the file's newest known content.
+   *
+   * `revision` is supplied by the caller because the write is asynchronous: if
+   * more edits land while it is in flight, the older snapshot becomes the
+   * checkpoint while the current state correctly remains dirty.
+   */
+  markSaved(revision: string): boolean {
+    if (this.savedContentRevision === revision) return false;
+    this.savedContentRevision = revision;
+    return true;
   }
 
   /**

@@ -1,7 +1,7 @@
 import type { ItemParamTable } from "../data/compileInWorker";
 import type { PendingPair } from "../state/editorStore";
 import type { Cell } from "./cells";
-import type { EditorActor } from "./actors";
+import { placedTransform, type EditorActor, type PersistentTransformMode } from "./actors";
 
 function previewActor(
   id: number,
@@ -10,6 +10,7 @@ function previewActor(
   rotationIndex: number,
   color: readonly [number, number, number] | null,
   itemParams: ItemParamTable | null | undefined,
+  transformMode: PersistentTransformMode,
 ): EditorActor {
   return {
     id,
@@ -17,7 +18,7 @@ function previewActor(
     actorId: 0,
     color: color === null ? null : [...color],
     params: [...(itemParams?.[itemId] ?? [])],
-    transform: { mode: 1, cell: [...cell], rotationIndex },
+    transform: placedTransform(transformMode, cell, rotationIndex),
   };
 }
 
@@ -29,9 +30,10 @@ export function placementPreviewActors(
   color: readonly [number, number, number],
   pendingPair: PendingPair | null,
   itemParams: ItemParamTable | null | undefined,
+  transformModeFor: ((itemId: number) => PersistentTransformMode) = () => 1,
 ): EditorActor[] {
   if (!pendingPair) {
-    return cell === null ? [] : [previewActor(-1, itemId, cell, rotationIndex, color, itemParams)];
+    return cell === null ? [] : [previewActor(-1, itemId, cell, rotationIndex, color, itemParams, transformModeFor(itemId))];
   }
 
   // Neither half reaches the model until the second click. Keep the already
@@ -43,6 +45,7 @@ export function placementPreviewActors(
     pendingPair.rotationIndex,
     pendingPair.color,
     itemParams,
+    transformModeFor(pendingPair.itemId),
   )];
   if (cell !== null) {
     actors.push(previewActor(
@@ -52,6 +55,7 @@ export function placementPreviewActors(
       rotationIndex,
       pendingPair.color,
       itemParams,
+      transformModeFor(pendingPair.partnerItemId),
     ));
   }
   return actors;

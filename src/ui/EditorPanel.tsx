@@ -42,8 +42,8 @@ interface EditorPanelProps {
  * The editor column: what to build with, and what to do with what was built.
  *
  * Everything that answers "how" now lives where the building happens -- the
- * tools in the top bar, the region switch over the viewport, and the colour,
- * the facing, the layer, the box and the clipboard in the right-click panel.
+ * tools in the top bar, the selection gestures in the viewport, and the
+ * colour, facing, layer, box and clipboard in the right-click panel.
  * What is left here is the one question with no answer small enough to carry:
  * which of several thousand items is armed. A palette needs a list, a search
  * box and room to scroll, which is what a column is for and what a popup at the

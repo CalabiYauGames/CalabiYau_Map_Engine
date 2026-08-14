@@ -55,6 +55,8 @@ interface WorkspaceState {
   setPanelOpen(value: boolean): void;
   /** Show this panel, opening the column if it was collapsed. */
   showPanel(view: SidePanelView): void;
+  /** Select this panel without treating an already-selected view as a toggle. */
+  openPanel(view: SidePanelView): void;
   setPanelWidth(value: number): void;
   setLastActive(sceneKey: string | null): void;
 }
@@ -115,6 +117,7 @@ export const useWorkspaceStore = create<WorkspaceState>()(
       showPanel: (view) => set((state) => (
         state.panelOpen && state.panelView === view ? { panelOpen: false } : { panelOpen: true, panelView: view }
       )),
+      openPanel: (view) => set({ panelOpen: true, panelView: view }),
       setPanelWidth: (value) => set({ panelWidth: clampPanelWidth(value) }),
       setLastActive: (lastActiveSceneKey) => set({ lastActiveSceneKey }),
     }),

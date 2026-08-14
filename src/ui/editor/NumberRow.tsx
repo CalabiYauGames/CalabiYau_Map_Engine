@@ -5,7 +5,11 @@ interface NumberRowProps {
   values: readonly number[];
   labels: readonly string[];
   step?: number;
+  min?: number;
+  max?: number;
   disabled?: boolean;
+  /** Disable individual axes while leaving the supported ones editable. */
+  disabledAxes?: readonly boolean[];
   /** Marks one axis as the one currently being driven elsewhere. */
   highlight?: number | null;
   onChange(index: number, value: number): void;
@@ -37,7 +41,9 @@ export function NumberRow(props: NumberRowProps) {
           className="setting-number"
           type="number"
           step={props.step ?? 1}
-          disabled={props.disabled}
+          min={props.min}
+          max={props.max}
+          disabled={props.disabled || props.disabledAxes?.[index]}
           value={Number.isInteger(value) ? value : Number(value.toFixed(4))}
           onChange={onChange(index)}
         />

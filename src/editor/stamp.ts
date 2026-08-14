@@ -16,6 +16,7 @@
 
 import {
   actorCell,
+  mode3Scale,
   rotateTransform,
   translateTransform,
   type EditorActor,
@@ -59,14 +60,6 @@ export interface Stamp {
   /** Epoch milliseconds, passed in rather than read, so this stays pure. */
   copiedAt: number;
 }
-
-/**
- * How many actors one stamp may hold.
- *
- * The same ceiling a region fill has, and for the same reason: a paste is a
- * fill with the cells chosen by hand.
- */
-export const STAMP_ACTOR_LIMIT = 20000;
 
 function cellBoundsOf(cells: readonly Cell[]): CellBox {
   const min: Cell = [...cells[0]];
@@ -214,6 +207,11 @@ function transformOf(value: unknown): EditorTransform | null {
     const cell = cellOf(raw.cell);
     return cell ? { mode: 1, cell, rotationIndex: (Number(raw.rotationIndex) || 0) & 3 } : null;
   }
+  if (raw.mode === 3) {
+    const location = triple(raw.location);
+    const scale = triple(raw.scale);
+    return location && scale ? { mode: 3, location, scale: mode3Scale(scale) } : null;
+  }
   if (raw.mode !== 2) return null;
   const location = triple(raw.location);
   const scale = triple(raw.scale);
@@ -231,7 +229,7 @@ function transformOf(value: unknown): EditorTransform | null {
  */
 export function sanitizeStamp(value: unknown): Stamp | null {
   const raw = (typeof value === "object" && value !== null ? value : {}) as Record<string, unknown>;
-  if (!Array.isArray(raw.actors) || raw.actors.length === 0 || raw.actors.length > STAMP_ACTOR_LIMIT) return null;
+  if (!Array.isArray(raw.actors) || raw.actors.length === 0) return null;
   const actors: StampActor[] = [];
   // Indices shift when an actor fails to parse, so the links are remapped
   // through this rather than kept as they were written.

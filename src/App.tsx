@@ -11,18 +11,44 @@ import { loadTextureLibrary, type TextureLibrary } from "./api/loadTextureLibrar
 import type { ImportedMap, MapSource, SourceListResponse } from "./api/contracts";
 import { buildMapFile, compileMapFile, editMapFile, type ActorBatch, type CompiledMap } from "./data/compileInWorker";
 import { gridForMapSize } from "./data/mapGrid";
-import type { EditorActor } from "./editor/actors";
+import { transformCapabilities, type EditorActor, type PersistentTransformMode } from "./editor/actors";
+import {
+  BrushStrokeSampler,
+  BrushCellTracker,
+  MAX_DETAILED_BRUSH_PREVIEW_CELLS,
+  brushCellBounds,
+  brushCellsForAnchors,
+  brushFootprintCellUpperBound,
+  brushSettingsForGrid,
+  placementBrushCellBounds,
+  placementBrushCellsForAnchors,
+  defaultBrushSettings,
+  type BrushFillPattern,
+  type BrushSettings,
+  type BrushTool,
+} from "./editor/brush";
+import {
+  placementBrushPreviewActors,
+  placementGhostActorsOrNull,
+  placementPairCellAvailable,
+} from "./editor/brushPreview";
+import { clampBuildPlaneValue } from "./editor/buildPlane";
 import type { Cell } from "./editor/cells";
 import { boxSize, boxVolume, clipBox, withinGrid } from "./editor/cells";
 import { quaternionFromAxisAngle, sceneToUeLocation, swapScaleAxes, ueLocationToScene } from "./editor/transform";
-import type { TransformMode } from "./editor/gizmo";
-import type { EditDrag, EditDragMode } from "./editor/drag";
+import { committedRegion, type EditCommit, type EditDrag, type EditDragMode } from "./editor/drag";
+import { historyAvailable, STROKE_BLOCKED_COMMANDS } from "./editor/history";
 import type { EditorModel } from "./editor/model";
-import { REGION_FILL_LIMIT } from "./editor/model";
 import { encodeOverlay } from "./editor/overlay";
-import { placementPreviewActors } from "./editor/placementPreview";
+import { applyRegionAction } from "./editor/regionAction";
 import { resizeFace, type RegionAction } from "./editor/region";
-import { rotateStamp, stampAnchor, stampBox, stampFrom, stampPlacements, STAMP_ACTOR_LIMIT } from "./editor/stamp";
+import {
+  captureSceneReplacement,
+  sceneReplacementCurrent,
+  type SceneReplacementCheckpoint,
+  type SceneReplacementState,
+} from "./editor/sceneReplacement";
+import { rotateStamp, stampAnchor, stampBox, stampFrom, stampPlacements } from "./editor/stamp";
 import { createMapFile, parentDirectoryId, readAllowed, readMapFile, saveMapFile, splitEntryId, writeAllowed, writeMapFile, type PathChange } from "./fs/mapRoots";
 import { SceneController, type EditHit, type EditModifiers, type SceneControllerCallbacks, type TransformChange } from "./scene/SceneController";
 import type { HoverTone } from "./scene/edit/EditGizmos";
@@ -30,10 +56,11 @@ import type { CameraPose } from "./scene/camera/frameBounds";
 import { gpuReport } from "./scene/gpuSupport";
 import { useClipboardStore } from "./state/clipboardStore";
 import { askConfirm } from "./state/confirmStore";
-import { useEditorStore, EDIT_TOOLS, TRANSFORM_MODES, type EditTool } from "./state/editorStore";
+import { useEditorStore, type EditTool } from "./state/editorStore";
 import { useMapSettingsStore } from "./state/mapSettingsStore";
 import { usePaintBlockStore, partialDyeMasks } from "./state/paintBlockStore";
 import { useSettingsStore } from "./state/settingsStore";
+import { shortcutMatches, useShortcutStore, type ShortcutCommandId } from "./state/shortcutStore";
 import { useViewPreferencesStore } from "./state/viewPreferencesStore";
 import { useViewerStore } from "./state/viewerStore";
 import { useWorkspaceStore } from "./state/workspaceStore";
@@ -41,23 +68,23 @@ import { blockBaseColors } from "./tools/imageMap/blockBase";
 import type { BuildTarget, GeneratorAction } from "./tools/generatorOutput";
 import { mapFileName, mapNameError, mapSettingsEqual, copyMapName, headerPatchFor, showNameOf, DEFAULT_MAP_SETTINGS, PAYLOAD_MAP_NAME, type MapSettings } from "./tools/mapSettings";
 import { EditorPanel } from "./ui/EditorPanel";
+import { panelForEditState } from "./ui/editPanelNavigation";
 import { EditMenu } from "./ui/editor/EditMenu";
-import { RegionToggle } from "./ui/editor/RegionToggle";
 import { TransformToggle } from "./ui/editor/TransformToggle";
 import { SelectionInspector } from "./ui/editor/SelectionInspector";
 import { ConfirmDialog } from "./ui/ConfirmDialog";
 import { ContextShortcutHints } from "./ui/ContextShortcutHints";
 import { ErrorState } from "./ui/ErrorState";
-import { Inspector } from "./ui/Inspector";
+import { ActorInspector } from "./ui/Inspector";
 import { KeyboardHelpDialog } from "./ui/KeyboardHelpDialog";
-import { installKeyboardLock } from "./ui/keyboardGuards";
+import { installKeyboardLock, viewportKeyboardBlocked } from "./ui/keyboardGuards";
 import { LoadingState } from "./ui/LoadingState";
 import { MapTabs } from "./ui/MapTabs";
 import { MapSettingsDialog } from "./ui/MapSettingsDialog";
 import { OpenMapDialog } from "./ui/OpenMapDialog";
 import { SceneViewport } from "./ui/SceneViewport";
 import { SettingsDialog } from "./ui/SettingsDialog";
-import { contextualShortcuts, shouldOpenShortcutHelp, SHORTCUT_SECTIONS } from "./ui/shortcuts";
+import { contextualShortcuts, shortcutSections, shouldOpenShortcutHelp } from "./ui/shortcuts";
 import { StatusBar } from "./ui/StatusBar";
 import { Toast, type ToastNotice } from "./ui/Toast";
 import { TopToolbar } from "./ui/TopToolbar";
@@ -66,7 +93,6 @@ import { ImageToMapDialog, type ImageToMapSubmission } from "./ui/tools/ImageToM
 import { ModelToBlocksDialog, type ModelToMapSubmission } from "./ui/tools/ModelToBlocksDialog";
 import { WorkspacePanel } from "./ui/WorkspacePanel";
 import { ActivityBar } from "./ui/ActivityBar";
-import { PanelHandle } from "./ui/PanelHandle";
 import { RestorePrompt } from "./ui/RestorePrompt";
 import { nextActiveAfterClose, type WorkspaceMapEntry } from "./ui/workspace/workspaceMaps";
 import { isUnderId, remapIdThrough } from "./ui/workspace/treeSelection";
@@ -97,22 +123,14 @@ const TOOL_TONES: Record<EditTool, HoverTone> = {
   connect: "select",
 };
 
-/**
- * How many blocks a pending paste previews as real geometry.
- *
- * The ghost is a batch rebuilt every time the anchor cell changes, so a big
- * stamp would rebuild thousands of instances per cell crossed. Past the limit
- * the outline alone says where it lands, which is the part that matters.
- */
-const PASTE_PREVIEW_LIMIT = 512;
+const EDIT_TOOL_COMMANDS: readonly [ShortcutCommandId, EditTool][] = [
+  ["tool-select", "select"], ["tool-place", "place"], ["tool-paint", "paint"],
+  ["tool-erase", "erase"], ["tool-transform", "transform"], ["tool-connect", "connect"],
+];
 
-/** Number row to tool, derived so the keys cannot drift from the labels shown. */
-const EDIT_TOOL_KEYS: Record<string, EditTool | undefined> = Object.fromEntries(EDIT_TOOLS.map((tool) => [tool.key, tool.id]));
-
-/** W, E and R to the transformer's three modes, derived from the same table. */
-const TRANSFORM_MODE_KEYS: Record<string, TransformMode | undefined> = Object.fromEntries(
-  TRANSFORM_MODES.map((mode) => [`Key${mode.key}`, mode.id]),
-);
+const TRANSFORM_MODE_COMMANDS = [
+  ["transform-translate", "translate"], ["transform-rotate", "rotate"], ["transform-scale", "scale"],
+] as const;
 
 /**
  * What can be done to the region box.
@@ -142,14 +160,14 @@ const REGION_ACTION_OF_TOOL: Record<EditTool, RegionAction> = {
  * Page Up and Page Down are the vertical pair because a builder's third axis is
  * "up a layer", not "further along Y".
  */
-const ARROW_DELTAS: Record<string, readonly [number, number, number] | undefined> = {
-  ArrowLeft: [1, 0, 0],
-  ArrowRight: [-1, 0, 0],
-  ArrowUp: [0, 1, 0],
-  ArrowDown: [0, -1, 0],
-  PageUp: [0, 0, 1],
-  PageDown: [0, 0, -1],
-};
+const MOVE_COMMANDS: readonly [ShortcutCommandId, readonly [number, number, number]][] = [
+  ["editor-move-left", [1, 0, 0]],
+  ["editor-move-right", [-1, 0, 0]],
+  ["editor-move-forward", [0, 1, 0]],
+  ["editor-move-backward", [0, -1, 0]],
+  ["editor-move-up", [0, 0, 1]],
+  ["editor-move-down", [0, 0, -1]],
+];
 
 function exportStem(name: string): string {
   return name.replace(/[\\/:*?"<>|\x00-\x1f]/g, "_").replace(/\.data$/i, "") || "map";
@@ -166,6 +184,20 @@ function exportStem(name: string): string {
  */
 function cameraViewKey(sourceId: string | null, sceneKey: string): string {
   return sourceId ?? `scene:${sceneKey}`;
+}
+
+/** Copy a large map snapshot without monopolising one browser task. */
+async function copyMapSnapshot(source: Uint8Array): Promise<ArrayBuffer> {
+  const copy = new Uint8Array(source.byteLength);
+  const chunkSize = 4 * 1024 * 1024;
+  for (let offset = 0; offset < source.byteLength; offset += chunkSize) {
+    const end = Math.min(offset + chunkSize, source.byteLength);
+    copy.set(source.subarray(offset, end), offset);
+    if (end < source.byteLength) {
+      await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
+    }
+  }
+  return copy.buffer;
 }
 
 /** `14:32:05`, for a notice whose whole job is "just now". */
@@ -195,12 +227,6 @@ function copyFileNameFor(map: ImportedMap, settings: MapSettings): string {
   const known = useWorkspaceStore.getState().maps.map((entry) => showNameOf(entry.map.name));
   const mapName = settings.mapName === original ? copyMapName(original, known) : settings.mapName;
   return mapFileName({ ...settings, mapName }, new Date());
-}
-
-/** Whether a keystroke belongs to a field rather than to the viewport. */
-function typingInto(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  return target.isContentEditable || ["INPUT", "SELECT", "TEXTAREA"].includes(target.tagName);
 }
 
 /** A promise and the call that resolves it, for one run of a startup step. */
@@ -251,6 +277,15 @@ export function App() {
   const librariesRef = useRef<Gate | null>(null);
   /** Whether a stroke's edits are currently being collected into one undo step. */
   const strokeGroupRef = useRef(false);
+  /** Stable interpolation state and settings snapshot for the held brush. */
+  const brushStrokeRef = useRef<{
+    sampler: BrushStrokeSampler;
+    tool: BrushTool;
+    settings: BrushSettings;
+    fillPattern: BrushFillPattern;
+    /** Footprints overlap between pointer events; each cell is edited once per press. */
+    appliedCells: BrushCellTracker;
+  } | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [shortcutHelpOpen, setShortcutHelpOpen] = useState(false);
@@ -260,17 +295,11 @@ export function App() {
   const [imageToolOpen, setImageToolOpen] = useState(false);
   const [modelToolOpen, setModelToolOpen] = useState(false);
   const [saving, setSaving] = useState(false);
-  /**
-   * True while the autosave clock is the one saving.
-   *
-   * It hides the load overlay for the reload that follows the write: an
-   * interruption nobody asked for, over the map they are working on, twice an
-   * hour. The corner notice below says the same thing without taking the view.
-   */
-  const [autoSaving, setAutoSaving] = useState(false);
+  /** Serialises every map write, including generators; React state is not a mutex. */
+  const saveInFlightRef = useRef(false);
+  /** Lets navigation settle the write already in progress before it asks about loss. */
+  const saveSettledRef = useRef<Promise<void> | null>(null);
   const [autoSaveNotice, setAutoSaveNotice] = useState<ToastNotice | null>(null);
-  /** Set by a save that repaired records, so the autosave tick leaves it up. */
-  const repairedRef = useRef(false);
   /** Set once boot has listed the roots, which is when a session can be resumed. */
   const [booted, setBooted] = useState(false);
   /**
@@ -295,6 +324,8 @@ export function App() {
    */
   const [generatedUnsaved, setGeneratedUnsaved] = useState(false);
   const generatedUnsavedRef = useRef(false);
+  /** Distinguishes a newer generated preview from one an in-flight save captured. */
+  const generatedUnsavedRevisionRef = useRef(0);
   const [currentSourceDirectoryId, setCurrentSourceDirectoryId] = useState<string | null>(null);
   const [rootsRevision, setRootsRevision] = useState(0);
   const [navmeshAvailable, setNavmeshAvailable] = useState(false);
@@ -331,7 +362,6 @@ export function App() {
   const navmeshVisible = useViewerStore((state) => state.navmeshVisible);
   const gridVisible = useViewPreferencesStore((state) => state.gridVisible);
   const actorsVisible = useViewerStore((state) => state.actorsVisible);
-  const inspectorOpen = useViewerStore((state) => state.inspectorOpen);
   const error = useViewerStore((state) => state.error);
   const setPhase = useViewerStore((state) => state.setPhase);
   const setConfig = useViewerStore((state) => state.setConfig);
@@ -346,7 +376,6 @@ export function App() {
   const setNavmeshVisible = useViewerStore((state) => state.setNavmeshVisible);
   const setGridVisible = useViewPreferencesStore((state) => state.setGridVisible);
   const setActorsVisible = useViewerStore((state) => state.setActorsVisible);
-  const setInspectorOpen = useViewerStore((state) => state.setInspectorOpen);
   const setError = useViewerStore((state) => state.setError);
   const workspaceEntries = useWorkspaceStore((state) => state.maps);
   const workspaceOpen = useWorkspaceStore((state) => state.panelOpen);
@@ -359,32 +388,38 @@ export function App() {
   const setWorkspaceExpanded = useWorkspaceStore((state) => state.setExpanded);
   const setWorkspaceOpen = useWorkspaceStore((state) => state.setPanelOpen);
   const showPanel = useWorkspaceStore((state) => state.showPanel);
+  const openPanel = useWorkspaceStore((state) => state.openPanel);
   const setWorkspaceWidth = useWorkspaceStore((state) => state.setPanelWidth);
   const setLastActiveScene = useWorkspaceStore((state) => state.setLastActive);
   const settings = useSettingsStore((state) => state.settings);
   const patchSettings = useSettingsStore((state) => state.patch);
   const resetSettings = useSettingsStore((state) => state.reset);
+  const shortcutBindings = useShortcutStore((state) => state.bindings);
   const mapSettings = useMapSettingsStore((state) => state.settings);
   const patchMapSettings = useMapSettingsStore((state) => state.patch);
   const environmentPreview = useMapSettingsStore((state) => state.preview);
   const setEnvironmentPreview = useMapSettingsStore((state) => state.setPreview);
   const editing = useEditorStore((state) => state.enabled);
+  const previousEditingRef = useRef<boolean | null>(null);
   const editTool = useEditorStore((state) => state.tool);
   const editItemId = useEditorStore((state) => state.itemId);
   const editColor = useEditorStore((state) => state.color);
   const editRotation = useEditorStore((state) => state.rotationIndex);
   const buildHeight = useEditorStore((state) => state.buildHeight);
+  const buildX = useEditorStore((state) => state.buildX);
   const recentItemIds = useEditorStore((state) => state.recentItemIds);
   const editModel = useEditorStore((state) => state.model);
   const editRevision = useEditorStore((state) => state.revision);
+  const editCheckpointRevision = useEditorStore((state) => state.checkpointRevision);
   const editHover = useEditorStore((state) => state.hover);
   const pendingPair = useEditorStore((state) => state.pendingPair);
   const connecting = useEditorStore((state) => state.connecting);
   const editDrag = useEditorStore((state) => state.drag);
-  const editRegion = useEditorStore((state) => state.region);
   const regionBox = useEditorStore((state) => state.regionBox);
   const regionFace = useEditorStore((state) => state.regionFace);
   const editFillMode = useEditorStore((state) => state.fillMode);
+  const editBrushes = useEditorStore((state) => state.brushes);
+  const placeBrushPolicy = useEditorStore((state) => state.placeBrushPolicy);
   const transformMode = useEditorStore((state) => state.transformMode);
   const transformSnap = useEditorStore((state) => state.transformSnap);
   const transformSnapping = useEditorStore((state) => state.transformSnapping);
@@ -396,9 +431,11 @@ export function App() {
   const setEditColor = useEditorStore((state) => state.setColor);
   const setEditRotation = useEditorStore((state) => state.setRotationIndex);
   const setBuildHeight = useEditorStore((state) => state.setBuildHeight);
-  const setEditRegion = useEditorStore((state) => state.setRegion);
+  const setBuildX = useEditorStore((state) => state.setBuildX);
   const setRegionBox = useEditorStore((state) => state.setRegionBox);
   const setEditFillMode = useEditorStore((state) => state.setFillMode);
+  const setEditBrush = useEditorStore((state) => state.setBrush);
+  const setPlaceBrushPolicy = useEditorStore((state) => state.setPlaceBrushPolicy);
   const clipboardStamp = useClipboardStore((state) => state.stamp);
   const clipboardRotation = useClipboardStore((state) => state.rotation);
   const pasting = useClipboardStore((state) => state.pasting);
@@ -408,6 +445,10 @@ export function App() {
   // every render would re-hang the outside-click listener every frame the
   // pointer moves over the viewport.
   const closeEditMenu = useCallback(() => setEditMenu(null), []);
+  /** UI commands must not alter parameters while a stroke transaction is open. */
+  const withoutActiveStroke = useCallback((run: () => void): void => {
+    if (useEditorStore.getState().drag?.kind !== "stroke") run();
+  }, []);
 
   /** The clipboard as it would land right now, turns and all. */
   const pasteStamp = useMemo(
@@ -488,6 +529,35 @@ export function App() {
       .map((id) => editModel.actor(id))
       .filter((actor): actor is EditorActor => actor !== null);
   }, [editModel, editRevision]);
+  const selectedTransformCapabilities = useMemo(
+    () => transformCapabilities(selectedActors.map((actor) => editModel?.persistentTransformOf(actor) ?? actor.transform)),
+    [editModel, selectedActors],
+  );
+
+  const activeBrushTool: BrushTool | null = editTool === "place" || editTool === "paint" || editTool === "erase"
+    ? editTool
+    : null;
+  const selectedItem = itemCatalog?.byId.get(editItemId) ?? null;
+  const brushConstrained = editTool === "place" && Boolean(selectedItem?.connectItemId);
+  const activeBrush = useMemo(() => activeBrushTool
+    ? brushSettingsForGrid(
+      brushConstrained
+        ? { ...defaultBrushSettings("place"), continuous: false }
+        : editBrushes[activeBrushTool],
+      mapGrid,
+    )
+    : null, [activeBrushTool, brushConstrained, editBrushes, mapGrid]);
+  const selectedModes = useMemo(
+    () => new Set(selectedActors.map((actor) => editModel?.transformModeOf(actor) ?? actor.transform.mode)),
+    [editModel, selectedActors],
+  );
+  useEffect(() => {
+    if (selectedActors.length === 0) return;
+    const supported = transformMode === "rotate"
+      ? selectedTransformCapabilities.rotateAxes.some(Boolean)
+      : transformMode !== "scale" || selectedTransformCapabilities.scale;
+    if (!supported) setTransformMode("translate");
+  }, [selectedActors.length, selectedTransformCapabilities, setTransformMode, transformMode]);
   const editCounts = useMemo(() => {
     if (!editModel) return null;
     void editRevision;
@@ -495,8 +565,9 @@ export function App() {
   }, [editModel, editRevision]);
   const editDirty = useMemo(() => {
     void editRevision;
+    void editCheckpointRevision;
     return editModel?.dirty === true;
-  }, [editModel, editRevision]);
+  }, [editCheckpointRevision, editModel, editRevision]);
   /**
    * Whether anything on screen would be lost by opening another map.
    *
@@ -756,13 +827,12 @@ export function App() {
     const narrowViewport = window.matchMedia("(max-width: 820px)");
     const closePanelsForNarrowViewport = () => {
       if (!narrowViewport.matches) return;
-      setInspectorOpen(false);
       setWorkspaceOpen(false);
     };
     closePanelsForNarrowViewport();
     narrowViewport.addEventListener("change", closePanelsForNarrowViewport);
     return () => narrowViewport.removeEventListener("change", closePanelsForNarrowViewport);
-  }, [setInspectorOpen, setWorkspaceOpen]);
+  }, [setWorkspaceOpen]);
 
   /** Remember which file the open map can be written back to, if any. */
   const adoptOrigin = useCallback((origin: MapOrigin | null) => {
@@ -772,8 +842,31 @@ export function App() {
 
   /** Note whether the scene holds generated blocks no file has; see the state. */
   const markGenerated = useCallback((unsaved: boolean) => {
+    if (generatedUnsavedRef.current !== unsaved) generatedUnsavedRevisionRef.current += 1;
     generatedUnsavedRef.current = unsaved;
     setGeneratedUnsaved(unsaved);
+  }, []);
+
+  /** State that a destructive scene load must not replace after it changes. */
+  const replacementState = useCallback((): SceneReplacementState => {
+    const { model, drag } = useEditorStore.getState();
+    return { model, drag, generatedRevision: generatedUnsavedRevisionRef.current };
+  }, []);
+
+  const replacementCurrent = useCallback((checkpoint: SceneReplacementCheckpoint): boolean => (
+    sceneReplacementCurrent(checkpoint, replacementState())
+  ), [replacementState]);
+
+  /** Leave a cancelled destructive load showing the scene it declined to replace. */
+  const settleCancelledReplacement = useCallback(() => {
+    const viewer = useViewerStore.getState();
+    if (!["importing", "decoding", "building-scene", "exporting-data"].includes(viewer.phase)) return;
+    setPhase(viewer.currentMap ? "ready" : "source-ready");
+  }, [setPhase]);
+
+  /** Drain consecutive map writers before inspecting or replacing their session. */
+  const waitForMapWrites = useCallback(async (): Promise<void> => {
+    while (saveInFlightRef.current) await saveSettledRef.current;
   }, []);
 
   /**
@@ -824,8 +917,9 @@ export function App() {
    * The prompt is the app's own (`confirmStore`), which is why every caller of
    * this awaits it. `beforeunload` below is the one place left to the browser:
    * a page that is already leaving cannot be held by a dialog of ours.
-   */
+  */
   const confirmDiscardEdits = useCallback(async (): Promise<boolean> => {
+    await waitForMapWrites();
     const model = useEditorStore.getState().model;
     const generated = generatedUnsavedRef.current;
     if (!model?.dirty && !generated) return true;
@@ -840,7 +934,7 @@ export function App() {
       modified ? `修改 ${modified} 个方块` : null,
       Object.keys(model?.header ?? {}).length ? "改动了地图设置" : null,
     ].filter((part): part is string => part !== null);
-    return askConfirm({
+    const confirmed = await askConfirm({
       title: "放弃未保存的修改？",
       message: "当前地图有未保存的修改，继续将丢弃它们。",
       details: changes,
@@ -848,7 +942,11 @@ export function App() {
       confirmLabel: "放弃修改并继续",
       danger: true,
     });
-  }, []);
+    // The autosave timer can fire while the question is on screen. Once the
+    // user confirms, let that write finish before its session can be replaced.
+    if (confirmed) await waitForMapWrites();
+    return confirmed;
+  }, [waitForMapWrites]);
 
   useEffect(() => {
     const onBeforeUnload = (event: BeforeUnloadEvent): void => {
@@ -866,16 +964,28 @@ export function App() {
   // `keyboardGuards` has already taken everything a page is allowed to take.
   useEffect(() => installKeyboardLock(settings.keyboardLock), [settings.keyboardLock]);
 
-  /** F2 toggles the complete reference unless a child control consumes it. */
+  /**
+   * The configured help key belongs to the complete reference everywhere
+   * except an actionable file-tree command using the same chord. The tree
+   * stops its press before it reaches this bubbled listener.
+   */
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (!shouldOpenShortcutHelp(event)) return;
+      if (!shouldOpenShortcutHelp(event, useShortcutStore.getState().bindings)) return;
       event.preventDefault();
       setShortcutHelpOpen((open) => !open);
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
+
+  /** Keep the side column aligned with the interaction state. */
+  useEffect(() => {
+    const previous = previousEditingRef.current;
+    previousEditingRef.current = editing;
+    const view = panelForEditState(previous, editing, useWorkspaceStore.getState().panelView);
+    if (view) openPanel(view);
+  }, [editing, openPanel]);
 
   /**
    * Write down where the camera is standing on the map that is open now.
@@ -925,7 +1035,7 @@ export function App() {
    */
   const presentCompiled = useCallback(async (
     compiled: CompiledMap,
-    options: { keepCamera?: boolean; sourceId?: string | null } = {},
+    options: { keepCamera?: boolean; sourceId?: string | null; canReplace?: () => boolean } = {},
   ): Promise<LoadOutcome> => {
     const controller = controllerRef.current;
     if (!controller) throw new Error("查看器尚未初始化");
@@ -950,6 +1060,13 @@ export function App() {
         partialDyeMasks(),
       );
       if (generation !== generationRef.current) return "cancelled";
+      // Compilation and decoding both yield to the browser. A stroke may have
+      // changed the outgoing map since the user approved replacing it, so this
+      // check belongs at the last synchronous boundary before `controller.load`.
+      if (options.canReplace && !options.canReplace()) {
+        settleCancelledReplacement();
+        return "cancelled";
+      }
       setPhase("building-scene");
       // Everything below replaces what is on screen, so this is the last moment
       // the outgoing map's view exists to be written down -- and the first at
@@ -958,6 +1075,7 @@ export function App() {
       const restored = options.keepCamera
         ? null
         : useWorkspaceStore.getState().viewFor(cameraViewKey(options.sourceId ?? null, compiled.importedMap.sceneKey));
+      setAutoSaveNotice(null);
       controller.load(
         compiled.loadedScene,
         decoded,
@@ -999,11 +1117,14 @@ export function App() {
       // drawing: the model only reads it, and sharing it means an edit session
       // costs nothing until the first edit lands.
       const grid = gridForMapSize(compiled.loadedScene.manifest.mapSize);
+      const catalog = useViewerStore.getState().itemCatalog;
       useEditorStore.getState().beginSession(
         compiled.loadedScene.actors,
         grid,
         compiled.loadedScene.manifest.links,
         compiled.loadedScene.manifest.customParams,
+        catalog?.paintableItemIds ?? null,
+        catalog ? new Map([...catalog.byId].map(([itemId, item]) => [itemId, item.transformMode] as [number, PersistentTransformMode])) : null,
       );
       controller.setEditing(useEditorStore.getState().enabled, grid);
       // The clipboard survives the map -- that is the point of it -- but a
@@ -1020,7 +1141,7 @@ export function App() {
     } finally {
       if (loadAbortRef.current === abort) loadAbortRef.current = null;
     }
-  }, [rememberCameraView, markGenerated, setCurrentMap, setError, setLastActiveScene, setPhase]);
+  }, [rememberCameraView, markGenerated, setCurrentMap, setError, setLastActiveScene, setPhase, settleCancelledReplacement]);
 
   /** Read a `.data` file and compile it inside the protected worker. */
   const compileSource = useCallback(async (sourceId: string, displayName: string, signal: AbortSignal): Promise<CompiledMap> => {
@@ -1030,7 +1151,13 @@ export function App() {
   }, []);
 
   const importSource = useCallback(async (source: MapSource): Promise<boolean> => {
+    // Capture before the confirmation awaits: edits made while a save settles
+    // or the question is open were not part of what the user approved.
+    const replacement = captureSceneReplacement(replacementState());
+    if (!replacement) return false;
     if (!await confirmDiscardEdits()) return false;
+    const canReplace = (): boolean => replacementCurrent(replacement);
+    if (!canReplace()) return false;
     loadAbortRef.current?.abort();
     importAbortRef.current?.abort();
     const abort = new AbortController();
@@ -1040,7 +1167,13 @@ export function App() {
     try {
       const compiled = await compileSource(source.sourceId, exportStem(source.name), abort.signal);
       if (abort.signal.aborted) return false;
-      if (await presentCompiled(compiled, { sourceId: source.sourceId }) !== "loaded") return false;
+      // Avoid decoding a result that can no longer replace the approved state;
+      // `presentCompiled` repeats this at its own final destructive boundary.
+      if (!canReplace()) {
+        settleCancelledReplacement();
+        return false;
+      }
+      if (await presentCompiled(compiled, { sourceId: source.sourceId, canReplace }) !== "loaded") return false;
       adoptOrigin({ sourceId: source.sourceId, relativePath: source.relativePath ?? source.name });
       openWorkspaceMap({
         map: compiled.importedMap,
@@ -1057,7 +1190,10 @@ export function App() {
     } finally {
       if (importAbortRef.current === abort) importAbortRef.current = null;
     }
-  }, [adoptOrigin, compileSource, confirmDiscardEdits, openWorkspaceMap, presentCompiled, setError, setPhase]);
+  }, [
+    adoptOrigin, compileSource, confirmDiscardEdits, openWorkspaceMap, presentCompiled,
+    replacementCurrent, replacementState, setError, setPhase, settleCancelledReplacement,
+  ]);
 
   /**
    * Open a map the tree has just written.
@@ -1078,9 +1214,16 @@ export function App() {
    * through its persisted root handle; any other origin can no longer be
    * rebuilt and is marked unavailable.
    */
-  const activateWorkspaceMap = useCallback(async (entry: WorkspaceMapEntry) => {
+  const activateWorkspaceMap = useCallback(async (
+    entry: WorkspaceMapEntry,
+    approvedReplacement?: SceneReplacementCheckpoint,
+  ) => {
     if (useViewerStore.getState().currentMap?.sceneKey === entry.map.sceneKey) return;
-    if (!await confirmDiscardEdits()) return;
+    const replacement = approvedReplacement ?? captureSceneReplacement(replacementState());
+    if (!replacement) return;
+    if (!approvedReplacement && !await confirmDiscardEdits()) return;
+    const canReplace = (): boolean => replacementCurrent(replacement);
+    if (!canReplace()) return;
     if (entry.origin.kind !== "source") {
       markWorkspaceUnavailable(entry.map.sceneKey);
       setError("该地图来自旧版上传来源，已无法重新加载，请从地图目录重新导入。");
@@ -1096,7 +1239,11 @@ export function App() {
     try {
       const compiled = await compileSource(entry.origin.sourceId, entry.map.name, abort.signal);
       if (abort.signal.aborted) return;
-      if (await presentCompiled(compiled, { sourceId: entry.origin.sourceId }) !== "loaded") return;
+      if (!canReplace()) {
+        settleCancelledReplacement();
+        return;
+      }
+      if (await presentCompiled(compiled, { sourceId: entry.origin.sourceId, canReplace }) !== "loaded") return;
       adoptOrigin({ sourceId: entry.origin.sourceId, relativePath: entry.origin.relativePath });
       // An entry is keyed by the content hash of the file it was read from, so a
       // file that has changed since -- by the game, by another tool, or by a
@@ -1113,7 +1260,11 @@ export function App() {
     } finally {
       if (importAbortRef.current === abort) importAbortRef.current = null;
     }
-  }, [adoptOrigin, compileSource, confirmDiscardEdits, markWorkspaceUnavailable, openWorkspaceMap, presentCompiled, removeWorkspaceMap, setError, setPhase]);
+  }, [
+    adoptOrigin, compileSource, confirmDiscardEdits, markWorkspaceUnavailable, openWorkspaceMap,
+    presentCompiled, removeWorkspaceMap, replacementCurrent, replacementState, setError, setPhase,
+    settleCancelledReplacement,
+  ]);
 
   /**
    * Pick the last session back up.
@@ -1152,6 +1303,7 @@ export function App() {
     controllerRef.current?.clear();
     sourceBytesRef.current = null;
     originRef.current = null;
+    setAutoSaveNotice(null);
     setCanOverwrite(false);
     markGenerated(false);
     useEditorStore.getState().endSession();
@@ -1166,18 +1318,36 @@ export function App() {
 
   const closeWorkspaceEntry = useCallback(async (entry: WorkspaceMapEntry): Promise<void> => {
     const wasActive = useViewerStore.getState().currentMap?.sceneKey === entry.map.sceneKey;
+    const replacement = wasActive ? captureSceneReplacement(replacementState()) : null;
+    if (wasActive && !replacement) return;
     if (wasActive && !await confirmDiscardEdits()) return;
+    if (replacement && !replacementCurrent(replacement)) return;
     // Read after the question, not before it: the dialog is on screen for as
     // long as the user takes to answer, and a map can be opened or closed
     // behind it.
     const entries = useWorkspaceStore.getState().maps;
     const successorKey = wasActive ? nextActiveAfterClose(entries, entry.map.sceneKey) : null;
-    removeWorkspaceMap(entry.map.sceneKey);
-    if (!wasActive) return;
+    if (!wasActive) {
+      removeWorkspaceMap(entry.map.sceneKey);
+      return;
+    }
+    if (!replacement) return;
     const successor = useWorkspaceStore.getState().maps.find((current) => current.map.sceneKey === successorKey);
-    if (successor) void activateWorkspaceMap(successor);
-    else clearScene();
-  }, [activateWorkspaceMap, clearScene, confirmDiscardEdits, removeWorkspaceMap]);
+    if (successor) {
+      // Activate first: if the outgoing session changes while the successor is
+      // loading, its tab must remain available with the scene we preserved.
+      await activateWorkspaceMap(successor, replacement);
+      if (useViewerStore.getState().currentMap?.sceneKey !== entry.map.sceneKey) {
+        removeWorkspaceMap(entry.map.sceneKey);
+      }
+    } else {
+      removeWorkspaceMap(entry.map.sceneKey);
+      clearScene();
+    }
+  }, [
+    activateWorkspaceMap, clearScene, confirmDiscardEdits, removeWorkspaceMap,
+    replacementCurrent, replacementState,
+  ]);
 
   const cancelActiveLoad = useCallback(() => {
     generationRef.current += 1;
@@ -1206,11 +1376,19 @@ export function App() {
     origin: MapOrigin,
     bytes: Uint8Array,
     displayName: string,
-    options: { keepCamera?: boolean; replaced?: string | null } = {},
+    options: { keepCamera?: boolean; replaced?: string | null; canReplace?: () => boolean } = {},
   ): Promise<boolean> => {
     setPhase("importing");
     const compiled = await compileMapFile(bytes.slice().buffer, displayName);
-    if (await presentCompiled(compiled, { keepCamera: options.keepCamera, sourceId: origin.sourceId }) !== "loaded") return false;
+    if (options.canReplace && !options.canReplace()) {
+      settleCancelledReplacement();
+      return false;
+    }
+    if (await presentCompiled(compiled, {
+      keepCamera: options.keepCamera,
+      sourceId: origin.sourceId,
+      canReplace: options.canReplace,
+    }) !== "loaded") return false;
     adoptOrigin(origin);
     if (options.replaced && options.replaced !== compiled.importedMap.sceneKey) removeWorkspaceMap(options.replaced);
     openWorkspaceMap({
@@ -1219,7 +1397,7 @@ export function App() {
       openedAt: Date.now(),
     });
     return true;
-  }, [adoptOrigin, openWorkspaceMap, presentCompiled, removeWorkspaceMap, setPhase]);
+  }, [adoptOrigin, openWorkspaceMap, presentCompiled, removeWorkspaceMap, setPhase, settleCancelledReplacement]);
 
   /**
    * The bytes an append is spliced into: the open map as it stands on screen.
@@ -1228,10 +1406,13 @@ export function App() {
    * starts a fresh edit session over the file it produces, so a placement made a
    * minute ago and not yet saved would otherwise be silently gone -- and "追加到
    * 当前地图" can only sensibly mean the map the user is looking at.
-   */
+  */
   const appendBaseBytes = useCallback(async (source: Uint8Array): Promise<ArrayBuffer> => {
     const model = useEditorStore.getState().model;
-    if (!model?.dirty) return source.slice().buffer;
+    if (!model) return source.slice().buffer;
+    // A background save marks the live content revision clean without swapping
+    // this old source baseline. Its cumulative plan is still what turns that
+    // baseline into the map on screen, so `dirty` cannot decide whether to apply it.
     const written = await editMapFile(
       source.slice().buffer,
       model.plan(useViewerStore.getState().itemCatalog?.itemParams),
@@ -1264,28 +1445,50 @@ export function App() {
     close: () => void,
   ): Promise<void> => {
     const appending = submission.target === "append";
-    const source = sourceBytesRef.current;
-    const shown = useViewerStore.getState().currentMap;
-    if (appending && (!source || !shown)) {
-      setError("当前没有已打开的地图可供追加，请改为新建空白地图。");
-      return;
-    }
-    const map = useMapSettingsStore.getState().settings;
-    const nameProblem = mapNameError(map.mapName);
-    // A new map is named from the panel; an append is named by the file it goes
-    // into, which already exists and already has a name the game accepts.
-    if (!appending && nameProblem) {
-      setError(`${nameProblem}（右上角「地图设置」）。`);
-      return;
-    }
-    // Only a preview of a new map replaces what is on screen. An append keeps it
-    // -- edits and all, see `appendBaseBytes` -- and a save writes a file
-    // without touching the scene at all, so neither has anything to ask.
-    if (!appending && submission.action === "preview" && !await confirmDiscardEdits()) return;
-    const origin = appending ? originRef.current : null;
-    setError(null);
-    setPhase("exporting-data");
+    const blankPreview = !appending && submission.action === "preview";
+    // Capture the exact scene the confirmation is about. If anything changes
+    // while the prompt is open or while this run waits for a writer, the result
+    // must not silently broaden that earlier approval to include the new work.
+    if (blankPreview) await waitForMapWrites();
+    const approvedReplacement = blankPreview ? captureSceneReplacement(replacementState()) : null;
+    if (blankPreview && !approvedReplacement) return;
+    // Only a preview of a new map discards the outgoing content. An append
+    // carries it into the generated file, but still needs the same checkpoint
+    // so edits made while the worker runs cannot be replaced afterwards.
+    if (blankPreview && !await confirmDiscardEdits()) return;
+
+    // Autosave deliberately leaves the viewer in `ready`, so phase alone is
+    // not a write lock. Wait for any older snapshot, then claim the same mutex
+    // saves use before taking references that the generator will write/reload.
+    while (saveInFlightRef.current) await saveSettledRef.current;
+    saveInFlightRef.current = true;
+    let settleWrite = (): void => undefined;
+    const writeSettled = new Promise<void>((resolve) => { settleWrite = resolve; });
+    saveSettledRef.current = writeSettled;
     try {
+      const source = sourceBytesRef.current;
+      const shown = useViewerStore.getState().currentMap;
+      if (appending && (!source || !shown)) {
+        setError("当前没有已打开的地图可供追加，请改为新建空白地图。");
+        return;
+      }
+      const map = useMapSettingsStore.getState().settings;
+      const nameProblem = mapNameError(map.mapName);
+      // A new map is named from the panel; an append is named by the file it goes
+      // into, which already exists and already has a name the game accepts.
+      if (!appending && nameProblem) {
+        setError(`${nameProblem}（右上角「地图设置」）。`);
+        return;
+      }
+      const replacement = approvedReplacement ?? (appending ? captureSceneReplacement(replacementState()) : null);
+      if ((blankPreview || appending) && !replacement) return;
+      const canReplace = replacement
+        ? (): boolean => replacementCurrent(replacement)
+        : undefined;
+      if (canReplace && !canReplace()) return;
+      const origin = appending ? originRef.current : null;
+      setError(null);
+      setPhase("exporting-data");
       const written = await buildMapFile(
         submission.batch,
         appending
@@ -1317,10 +1520,19 @@ export function App() {
       const fileName = mapFileName(map, new Date());
 
       if (submission.action === "overwrite" && origin) {
+        if (canReplace && !canReplace()) {
+          settleCancelledReplacement();
+          return;
+        }
         await writeMapFile(origin.sourceId, written.bytes);
+        if (canReplace && !canReplace()) {
+          settleCancelledReplacement();
+          return;
+        }
         if (!await adoptWrittenFile(origin, written.bytes, exportStem((shown as ImportedMap).name), {
           keepCamera: true,
           replaced: (shown as ImportedMap).sceneKey,
+          canReplace,
         })) return;
         setAutoSaveNotice({ text: `已写回 ${splitEntryId(origin.sourceId).relativePath}` });
         close();
@@ -1332,12 +1544,20 @@ export function App() {
         // opened in its place: a copy the app cannot address is a copy the next
         // 保存 cannot write to, which is the whole complaint this path answers.
         const copyName = copyFileNameFor(shown as ImportedMap, effectiveSettingsRef.current);
+        if (canReplace && !canReplace()) {
+          settleCancelledReplacement();
+          return;
+        }
         const created = await createMapFile(parentDirectoryId(origin.sourceId), copyName, written.bytes);
+        if (canReplace && !canReplace()) {
+          settleCancelledReplacement();
+          return;
+        }
         if (!await adoptWrittenFile(
           { sourceId: created.sourceId, relativePath: created.relativePath ?? created.name },
           written.bytes,
           exportStem(created.name),
-          { keepCamera: true },
+          { keepCamera: true, canReplace },
         )) return;
         setAutoSaveNotice({ text: `已另存为 ${created.name}` });
         setRootsRevision((revision) => revision + 1);
@@ -1372,10 +1592,18 @@ export function App() {
         written.bytes.slice().buffer,
         appending ? exportStem((shown as ImportedMap).name) : fileName.replace(/\.data$/i, ""),
       );
+      if (canReplace && !canReplace()) {
+        settleCancelledReplacement();
+        return;
+      }
       const previousKey = shown?.sceneKey ?? null;
       // An append is the same map with more in it, so the camera stays where it
       // was standing; a new map is a new place and gets framed.
-      if (await presentCompiled(compiled, { keepCamera: appending, sourceId: origin?.sourceId }) !== "loaded") return;
+      if (await presentCompiled(compiled, {
+        keepCamera: appending,
+        sourceId: origin?.sourceId,
+        canReplace,
+      }) !== "loaded") return;
       // The file behind an append is still the map's own, and keeping it is what
       // lets 保存, Ctrl+S and 自动保存 write this result back. A new map has no
       // file at all until the user saves one.
@@ -1396,13 +1624,21 @@ export function App() {
       }
       close();
     } catch (caught) {
-      if (isAbortError(caught)) return;
+      if (isAbortError(caught)) {
+        settleCancelledReplacement();
+        return;
+      }
       setError(messageFor(caught));
       setPhase("error");
+    } finally {
+      saveInFlightRef.current = false;
+      if (saveSettledRef.current === writeSettled) saveSettledRef.current = null;
+      settleWrite();
     }
   }, [
     adoptOrigin, adoptWrittenFile, appendBaseBytes, confirmDiscardEdits, markGenerated,
-    openWorkspaceMap, presentCompiled, removeWorkspaceMap, setError, setPhase,
+    openWorkspaceMap, presentCompiled, removeWorkspaceMap, replacementCurrent,
+    replacementState, setError, setPhase, settleCancelledReplacement,
   ]);
 
   const runImageTool = useCallback(
@@ -1485,7 +1721,12 @@ export function App() {
       }
       controller.setHiddenRecords(editModel.hiddenSourceIndices());
       controller.setOverlay(encodeOverlay(editModel.overlayActors()));
-      controller.setEditSelection(editModel.selection);
+      const selection = editModel.selection;
+      controller.setEditSelection(selection, selection.map((id) => {
+        const actor = editModel.actor(id);
+        const transform = actor ? editModel.persistentTransformOf(actor) : null;
+        return transform?.mode === 3 ? swapScaleAxes(transform.scale) : null;
+      }));
       // After the overlay, because a link is drawn between the actors' current
       // boxes and an edited one only has a box once the overlay holds it.
       controller.setEditLinks(editModel.links);
@@ -1494,11 +1735,14 @@ export function App() {
   }, [editModel, editRevision]);
 
   useEffect(() => { controllerRef.current?.setEditing(editing, mapGrid); }, [editing, mapGrid]);
-  // The right-click panel belongs to a moment of editing, so leaving edit mode
-  // ends it rather than leaving it to reappear at old coordinates on the way
-  // back in.
-  useEffect(() => { if (!editing) closeEditMenu(); }, [editing, closeEditMenu]);
-  useEffect(() => { controllerRef.current?.setBuildHeight(buildHeight); }, [buildHeight]);
+  // The panel describes one interaction mode and one map. Do not carry its old
+  // coordinates or controls across either boundary.
+  useEffect(() => { closeEditMenu(); }, [editing, currentMap?.sceneKey, closeEditMenu]);
+  const buildXValue = clampBuildPlaneValue(buildX, mapGrid, 0);
+  const buildZValue = clampBuildPlaneValue(buildHeight, mapGrid, 2);
+  useEffect(() => {
+    controllerRef.current?.setBuildPlanes(buildXValue, buildZValue);
+  }, [buildXValue, buildZValue]);
   /**
    * Where the region box stands.
    *
@@ -1517,16 +1761,17 @@ export function App() {
    * What a held drag means.
    *
    * The renderer has no idea what a tool is, so the policy is worked out here
-   * and pushed at it: a pending paste owns the click outright, the select tool
-   * has its own two-way drag, and everything else strokes unless the region
-   * switch says otherwise.
+   * and pushed at it: a pending paste owns the click outright, while selection
+   * picks or moves an already-selected group. Region selection is not another
+   * mode here; holding the middle button temporarily owns that gesture in the
+   * controller.
    */
   useEffect(() => {
     const mode: EditDragMode = pasting
       ? "single"
-      : editTool === "select" || editTool === "transform" ? "select" : editRegion ? "region" : "stroke";
+      : editTool === "select" || editTool === "transform" ? "select" : "stroke";
     controllerRef.current?.setDragMode(mode);
-  }, [editTool, editRegion, pasting]);
+  }, [editTool, pasting]);
 
   /**
    * Where the transformer stands.
@@ -1546,12 +1791,22 @@ export function App() {
     if (!controller) return;
     const active = editing && editTool === "transform" && !pasting;
     const pivot = active && editModel ? editModel.pivotLocationOf(editModel.selection) : null;
-    controller.setTransformGizmo(pivot ? ueLocationToScene(pivot) : null, transformMode);
-  }, [editing, editTool, editModel, editRevision, pasting, transformMode]);
+    controller.setTransformGizmo(
+      pivot ? ueLocationToScene(pivot) : null,
+      transformMode,
+      selectedTransformCapabilities,
+    );
+  }, [
+    editing, editTool, editModel, editRevision, pasting, transformMode,
+    selectedTransformCapabilities,
+  ]);
 
   useEffect(() => {
-    controllerRef.current?.setTransformSnap(transformSnap, transformSnapping);
-  }, [transformSnap, transformSnapping]);
+    const forced = {
+      ...(selectedModes.has(1) ? { translate: 1, rotate: 90 } : {}),
+    };
+    controllerRef.current?.setTransformSnap(transformSnap, transformSnapping, forced);
+  }, [transformSnap, transformSnapping, selectedModes]);
 
   /**
    * A transformer handle let go of.
@@ -1604,7 +1859,8 @@ export function App() {
       return;
     }
     if (pasteStamp) {
-      controller.setGhost(editHover && pasteStamp.actors.length <= PASTE_PREVIEW_LIMIT
+      const previewActors = placementGhostActorsOrNull(pasteStamp.actors);
+      controller.setGhost(editHover && previewActors
         ? encodeOverlay(stampPlacements(pasteStamp, stampAnchor(pasteStamp, editHover.cell))
           .map((actor, index) => ({ ...actor, id: -1 - index })))
         : null);
@@ -1614,16 +1870,45 @@ export function App() {
       controller.setGhost(null);
       return;
     }
-    const preview = placementPreviewActors(
-      editHover && editModel && withinGrid(editHover.cell, editModel.bounds) ? editHover.cell : null,
-      editItemId,
-      editRotation,
-      editColor,
-      pendingPair,
-      itemCatalog?.itemParams,
+    const stroke = editDrag?.kind === "stroke" ? editDrag : null;
+    const previewCenter = stroke?.cell ?? editHover?.cell ?? null;
+    const previewAxis = stroke?.planeAxis ?? editHover?.planeAxis ?? null;
+    const previewUpperBound = activeBrush ? brushFootprintCellUpperBound(activeBrush) : 0;
+    const canExpandPreview = previewUpperBound <= MAX_DETAILED_BRUSH_PREVIEW_CELLS;
+    const previewCells = canExpandPreview && previewCenter && previewAxis !== null && editModel && activeBrush
+      ? placementBrushCellsForAnchors(
+        [previewCenter],
+        previewAxis,
+        activeBrush,
+        editModel.bounds,
+        editFillMode === "shell" ? "shell" : "solid",
+      )
+      : [];
+    const strokeTargetValid = stroke && previewCenter && editModel
+      ? withinGrid(previewCenter, editModel.bounds)
+      : null;
+    const preview = editModel && canExpandPreview ? placementBrushPreviewActors({
+        cells: previewCells,
+        itemId: editItemId,
+        rotationIndex: editRotation,
+        color: editColor,
+        pendingPair,
+        pairConstrained: brushConstrained,
+        policy: placeBrushPolicy,
+        model: editModel,
+        itemParams: itemCatalog?.itemParams,
+        transformModeFor: (itemId) => itemCatalog?.byId.get(itemId)?.transformMode ?? 1,
+      })
+      : { actors: [], persistentCount: 0, targetValid: Boolean(previewCenter && editModel && withinGrid(previewCenter, editModel.bounds)) };
+    const ghostActors = placementGhostActorsOrNull(preview.actors);
+    // Broad brushes deliberately omit Actor ghosts. Their aggregate extent and
+    // eventual commit still cover the requested footprint.
+    controller.setGhost(
+      ghostActors?.length ? encodeOverlay(ghostActors) : null,
+      preview.persistentCount,
+      stroke ? strokeTargetValid === true && preview.targetValid : null,
     );
-    controller.setGhost(preview.length ? encodeOverlay(preview) : null, pendingPair ? 1 : 0);
-  }, [editing, editTool, editHover, editItemId, editColor, editRotation, editModel, pasteStamp, pendingPair, itemCatalog]);
+  }, [editing, editTool, editHover, editDrag, editItemId, editColor, editRotation, editModel, editRevision, pasteStamp, pendingPair, itemCatalog, activeBrush, editFillMode, placeBrushPolicy, brushConstrained]);
   /**
    * Where a paste would land.
    *
@@ -1641,8 +1926,64 @@ export function App() {
     return () => controller.setRegionOutline(null);
   }, [editing, editHover, pasteStamp]);
 
+  /** The exact footprint, including the missing corners of a circular brush. */
+  useEffect(() => {
+    const controller = controllerRef.current;
+    if (!controller) return;
+    const stroke = editDrag?.kind === "stroke" ? editDrag : null;
+    if (!editing || pasteStamp || (!editHover && !stroke) || !editModel || !activeBrushTool || !activeBrush) {
+      controller.setBrushOutline(null);
+      return;
+    }
+    const center = stroke?.cell
+      ?? (activeBrushTool === "place" ? editHover!.cell : editHover!.hitCell);
+    const axis = stroke?.planeAxis ?? editHover!.planeAxis;
+    // A point paint/erase hit acts on the whole Actor, whose bounds the scene
+    // already knows. Larger footprints keep their cells beside those bounds.
+    const exactActorOnly = !stroke
+      && activeBrushTool !== "place"
+      && activeBrush.shape === "point"
+      && editHover?.id != null;
+    const aggregatePreview = !exactActorOnly
+      && brushFootprintCellUpperBound(activeBrush) > MAX_DETAILED_BRUSH_PREVIEW_CELLS;
+    if (aggregatePreview) {
+      const bounds = activeBrushTool === "place"
+        ? placementBrushCellBounds(center, axis, activeBrush, editModel.bounds)
+        : brushCellBounds(center, axis, activeBrush, editModel.bounds);
+      const targetValid = stroke && activeBrushTool === "place" ? bounds !== null : null;
+      if (activeBrush.shape === "circle") {
+        controller.setRoundBrushOutline(center, axis, activeBrush.dimension, activeBrush.size, bounds, targetValid);
+      } else {
+        controller.setBrushBounds(bounds, targetValid);
+      }
+      return () => controller.setBrushOutline(null);
+    }
+    const outlineCells = exactActorOnly
+      ? null
+      : activeBrushTool === "place"
+        ? placementBrushCellsForAnchors(
+          [center],
+          axis,
+          activeBrush,
+          editModel.bounds,
+          editFillMode === "shell" ? "shell" : "solid",
+        )
+        : brushCellsForAnchors([center], axis, activeBrush, editModel.bounds);
+    controller.setBrushOutline(
+      outlineCells,
+      stroke && activeBrushTool === "place" ? Boolean(outlineCells?.length) : null,
+    );
+    return () => controller.setBrushOutline(null);
+  }, [editing, pasteStamp, editHover, editModel, editDrag, activeBrushTool, activeBrush, editFillMode]);
+
   const handleEditHover = useCallback((hit: EditHit | null) => {
-    useEditorStore.getState().setHover(hit === null ? null : { cell: hit.cell, id: hit.id, onSurface: hit.onSurface });
+    useEditorStore.getState().setHover(hit === null ? null : {
+      cell: hit.cell,
+      hitCell: hit.hitCell,
+      id: hit.id,
+      onSurface: hit.onSurface,
+      planeAxis: hit.planeAxis,
+    });
   }, []);
 
   /**
@@ -1667,6 +2008,7 @@ export function App() {
     } else if (drag?.kind !== "stroke" && strokeGroupRef.current) {
       strokeGroupRef.current = false;
       editor.model?.endGroup();
+      brushStrokeRef.current = null;
     }
     editor.setDrag(drag);
   }, []);
@@ -1695,12 +2037,48 @@ export function App() {
       editor.mutate((current) => current.paste(stampPlacements(stamp, anchor), stamp.links));
       return;
     }
+    const brushTool = editor.tool === "place" || editor.tool === "paint" || editor.tool === "erase"
+      ? editor.tool
+      : null;
+    const catalog = useViewerStore.getState().itemCatalog;
+    const constrained = brushTool === "place" && Boolean(catalog?.byId.get(editor.itemId)?.connectItemId);
+    const brushSettings = brushTool
+      ? constrained
+        ? { ...defaultBrushSettings("place"), continuous: false }
+        : brushSettingsForGrid(editor.brushes[brushTool], model.bounds)
+      : null;
+    let brushCells: Cell[] | null = null;
+    if (brushTool && brushSettings) {
+      const center = brushTool === "place" ? hit.cell : hit.hitCell;
+      if (modifiers.repeat && !brushSettings.continuous) return;
+      let stroke = brushStrokeRef.current;
+      if (!modifiers.repeat || !stroke || stroke.tool !== brushTool || stroke.sampler.planeAxis !== hit.planeAxis) {
+        stroke = {
+          sampler: new BrushStrokeSampler(hit.planeAxis, brushSettings, model.bounds, brushTool),
+          tool: brushTool,
+          settings: { ...brushSettings },
+          fillPattern: editor.fillMode === "shell" ? "shell" : "solid",
+          appliedCells: new BrushCellTracker(),
+        };
+        brushStrokeRef.current = stroke;
+      }
+      const anchors = stroke.sampler.push(center);
+      if (anchors.length === 0) return;
+      brushCells = brushTool === "place"
+        ? placementBrushCellsForAnchors(
+          anchors,
+          hit.planeAxis,
+          stroke.settings,
+          model.bounds,
+          stroke.fillPattern,
+        )
+        : brushCellsForAnchors(anchors, hit.planeAxis, stroke.settings, model.bounds);
+      brushCells = stroke.appliedCells.take(brushCells);
+      // Paint and erase still honour an exact Actor hit when its rounded cell
+      // lies beyond the grid. Placement has no legal target in that case.
+      if (brushCells.length === 0 && brushTool === "place") return;
+    }
     if (editor.tool === "place") {
-      // Outside the map is not a placement to relocate, it is a miss: the game
-      // will not build there, and quietly moving the block to the nearest legal
-      // cell would put it somewhere nobody pointed at.
-      if (!withinGrid(hit.cell, model.bounds)) return;
-      const catalog = useViewerStore.getState().itemCatalog;
       // The second click of a 功能套件: the first only aimed the main half, and
       // both go down together so the undo stack never sees a lone 传送门.
       const pending = editor.pendingPair;
@@ -1712,6 +2090,7 @@ export function App() {
               cell: pending.cell,
               itemId: pending.itemId,
               rotationIndex: pending.rotationIndex,
+              transformMode: catalog?.byId.get(pending.itemId)?.transformMode ?? 1,
               color: pending.color,
               params: catalog?.itemParams[pending.itemId],
             },
@@ -1719,10 +2098,11 @@ export function App() {
               cell: hit.cell,
               itemId: pending.partnerItemId,
               rotationIndex: editor.rotationIndex,
+              transformMode: catalog?.byId.get(pending.partnerItemId)?.transformMode ?? 1,
               color: pending.color,
               params: catalog?.itemParams[pending.partnerItemId],
             },
-          }) !== null;
+          }, editor.placeBrushPolicy) !== null;
         });
         if (placed) editor.setPendingPair(null);
         return;
@@ -1735,6 +2115,10 @@ export function App() {
       // A 传送门 or a 机关门套件 needs its partner aimed before either exists,
       // the way the game's own build flow asks for it.
       if (item?.connectItemId) {
+        // Keep the first endpoint on the same occupancy contract as preview
+        // and commit. Otherwise a kit can enter a state no second click can
+        // complete: occupied in gaps mode, or already linked in replace mode.
+        if (!placementPairCellAvailable(model, hit.cell, editor.placeBrushPolicy)) return;
         editor.setPendingPair({
           itemId: editor.itemId,
           partnerItemId: item.connectItemId,
@@ -1744,16 +2128,16 @@ export function App() {
         });
         return;
       }
-      editor.mutate((current) => current.place({
-        cell: hit.cell,
+      editor.mutate((current) => current.placeBrush(brushCells ?? [hit.cell], {
         itemId: editor.itemId,
         rotationIndex: editor.rotationIndex,
+        transformMode: item?.transformMode ?? 1,
         color,
         params: catalog?.itemParams[editor.itemId],
-      }));
+      }, editor.placeBrushPolicy));
       return;
     }
-    if (hit.id === null) {
+    if (hit.id === null && editor.tool !== "paint" && editor.tool !== "erase") {
       if (editor.tool === "select" && !modifiers.repeat && !modifiers.shift && !modifiers.ctrl) {
         editor.setRegionBox(null);
         editor.mutate((current) => current.clearSelection());
@@ -1762,6 +2146,7 @@ export function App() {
     }
     const id = hit.id;
     if (editor.tool === "connect") {
+      if (id === null) return;
       const catalog = useViewerStore.getState().itemCatalog;
       const actor = model.actor(id);
       if (!actor) return;
@@ -1798,20 +2183,25 @@ export function App() {
       return;
     }
     if (editor.tool === "erase") {
-      editor.mutate((current) => current.erase([id]));
+      const exactOnly = brushSettings?.shape === "point" && id !== null && !modifiers.repeat;
+      const ids = model.idsInCells(brushCells ?? [hit.hitCell], modifiers.repeat ? null : id, exactOnly);
+      if (ids.length) editor.mutate((current) => current.erase(ids));
       return;
     }
     if (editor.tool === "paint") {
-      // Alt is the eyedropper, the way it is in every paint program; without it
+      // Ctrl is the eyedropper while the paint tool is armed; without it
       // matching an existing block's dye means reading it off the inspector.
-      if (modifiers.alt) {
-        const picked = model.actor(id)?.color;
+      if (modifiers.ctrl) {
+        const picked = id === null ? null : model.actor(id)?.color;
         if (picked) editor.setColor([...picked]);
         return;
       }
-      editor.mutate((current) => current.paint([id], [...editor.color]));
+      const exactOnly = brushSettings?.shape === "point" && id !== null && !modifiers.repeat;
+      const ids = model.idsInCells(brushCells ?? [hit.hitCell], modifiers.repeat ? null : id, exactOnly);
+      if (ids.length) editor.mutate((current) => current.paint(ids, [...editor.color]));
       return;
     }
+    if (id === null) return;
     if (modifiers.repeat) return;
     editor.mutate((current) => current.select([id], modifiers.ctrl ? "toggle" : modifiers.shift ? "add" : "replace"));
   }, []);
@@ -1825,7 +2215,7 @@ export function App() {
    * three axes cannot be got right in one press, so getting one of them wrong
    * should cost a second drag rather than an undo.
    */
-  const handleEditCommit = useCallback((drag: EditDrag, modifiers: EditModifiers) => {
+  const handleEditCommit = useCallback((drag: EditCommit, modifiers: EditModifiers) => {
     void modifiers;
     const editor = useEditorStore.getState();
     const model = editor.model;
@@ -1834,12 +2224,13 @@ export function App() {
       editor.mutate((current) => current.move(current.selection, [...drag.delta] as Cell));
       return;
     }
-    // A box freshly dragged out and a face freshly pushed report the same
-    // thing: where the region box now is, and which of its faces is armed.
+    // A box freshly dragged out and a face freshly pushed leave the same thing:
+    // where the region box now is, and which of its faces is armed.
     // Clipped rather than refused, as a dragged floor always was: running off
     // the edge of the map means "as much of it as fits".
-    if (drag.kind !== "face") return;
-    editor.setRegionBox(clipBox(drag.box, model.bounds), drag.face);
+    const region = committedRegion(drag);
+    if (!region) return;
+    editor.setRegionBox(clipBox(region.box, model.bounds), region.face);
   }, []);
 
   /**
@@ -1854,41 +2245,39 @@ export function App() {
    */
   const applyRegion = useCallback((action: RegionAction, modifiers?: { ctrl?: boolean; shift?: boolean }) => {
     const editor = useEditorStore.getState();
+    if (editor.drag?.kind === "stroke") return;
     const model = editor.model;
     if (!model || !editor.regionBox) return;
-    const box = clipBox(editor.regionBox, model.bounds);
-    if (!box) return;
     if (action === "erase") {
-      editor.mutate((current) => current.erase(current.idsInRegion(box)));
+      editor.mutate((current) => applyRegionAction(current, editor.regionBox!, { action }));
       return;
     }
     if (action === "paint") {
-      editor.mutate((current) => current.paint(current.idsInRegion(box), [...editor.color]));
+      editor.mutate((current) => applyRegionAction(current, editor.regionBox!, {
+        action,
+        color: [...editor.color],
+      }));
       return;
     }
     if (action === "select") {
       const mode = modifiers?.ctrl ? "toggle" : modifiers?.shift ? "add" : "replace";
-      editor.mutate((current) => current.select(current.idsInRegion(box), mode));
-      return;
-    }
-    const cells = boxVolume(box);
-    if (cells > REGION_FILL_LIMIT) {
-      setError(`区域太大：${cells.toLocaleString()} 格，一次最多填 ${REGION_FILL_LIMIT.toLocaleString()} 格。`);
+      editor.mutate((current) => applyRegionAction(current, editor.regionBox!, { action, mode }));
       return;
     }
     const item = useViewerStore.getState().itemCatalog?.byId.get(editor.itemId);
     const color = item && !item.colorable ? null : ([...editor.color] as [number, number, number]);
-    editor.mutate((current) => current.fill(
-      box,
-      {
+    editor.mutate((current) => applyRegionAction(current, editor.regionBox!, {
+      action,
+      placement: {
         itemId: editor.itemId,
         rotationIndex: editor.rotationIndex,
+        transformMode: item?.transformMode ?? 1,
         color,
         params: useViewerStore.getState().itemCatalog?.itemParams[editor.itemId],
       },
-      editor.fillMode,
-    ));
-  }, [setError]);
+      mode: editor.fillMode,
+    }));
+  }, []);
 
   /** Push the armed face of the box out or in by one layer. */
   const stepRegionFace = useCallback((delta: number) => {
@@ -1910,6 +2299,7 @@ export function App() {
    * store outlives the model rather than being part of it.
    */
   const copyIds = useCallback((ids: readonly number[]): boolean => {
+    if (useEditorStore.getState().drag?.kind === "stroke") return false;
     const model = useEditorStore.getState().model;
     if (!model) return false;
     // A connect partner comes along whether it was selected or not: 传送门's
@@ -1918,16 +2308,13 @@ export function App() {
     const whole = [...ids, ...model.pairPartners(ids)];
     const actors = whole
       .map((id) => model.actor(id))
-      .filter((actor): actor is EditorActor => actor !== null);
-    if (actors.length > STAMP_ACTOR_LIMIT) {
-      setError(`选中的方块太多：${actors.length.toLocaleString()} 个，一次最多复制 ${STAMP_ACTOR_LIMIT.toLocaleString()} 个。`);
-      return false;
-    }
+      .filter((actor): actor is EditorActor => actor !== null)
+      .map((actor) => ({ ...actor, transform: model.persistentTransformOf(actor) }));
     const stamp = stampFrom(actors, model.links, useViewerStore.getState().currentMap?.name ?? "", Date.now());
     if (!stamp) return false;
     useClipboardStore.getState().copy(stamp);
     return true;
-  }, [setError]);
+  }, []);
 
   const copySelection = useCallback((): boolean => {
     const model = useEditorStore.getState().model;
@@ -1949,46 +2336,73 @@ export function App() {
   }, [copySelection]);
 
   const runEdit = useCallback((run: (model: EditorModel) => unknown) => {
-    useEditorStore.getState().mutate(run);
+    const editor = useEditorStore.getState();
+    if (editor.drag?.kind !== "stroke") editor.mutate(run);
+  }, []);
+
+  /** Undo and redo wait for a held brush to finish its single transaction. */
+  const runHistory = useCallback((direction: "undo" | "redo") => {
+    const editor = useEditorStore.getState();
+    if (!historyAvailable(editor.drag)) return;
+    editor.mutate((model) => model[direction]());
   }, []);
 
   /**
-   * Write the plan out and reload what was written.
+   * Write the current edit snapshot.
    *
-   * Reloading is not belt and braces: it is what makes the next edit correct.
-   * The model's indices name records in the file it was built from, so once the
-   * file has changed the only honest baseline is the file that now exists --
-   * and compiling it back is also the strongest check the bytes are readable.
-   *
-   * Reports whether bytes actually reached a file, which is what lets 自动保存
-   * say "已自动保存" only when that is true.
+   * A manual overwrite reloads the written file as a fresh editing baseline.
+   * Autosave deliberately keeps the live model, selection and undo stack, and
+   * records only which content revision successfully reached disk. Later
+   * autosaves still apply the cumulative plan to the original source, so the
+   * model's source record indices remain valid.
    */
-  const saveEdits = useCallback(async (mode: "overwrite" | "copy"): Promise<boolean> => {
-    const model = useEditorStore.getState().model;
+  const saveEdits = useCallback(async (
+    mode: "overwrite" | "copy",
+    options: {
+      reload?: boolean;
+      expectedModel?: EditorModel;
+      onRepaired?: (count: number) => void;
+    } = {},
+  ): Promise<boolean> => {
+    if (saveInFlightRef.current) return false;
+    const editor = useEditorStore.getState();
+    if (editor.drag?.kind === "stroke") return false;
+    const model = editor.model;
     const source = sourceBytesRef.current;
     const map = useViewerStore.getState().currentMap;
     if (!model || !source || !map) return false;
+    if (options.expectedModel && options.expectedModel !== model) return false;
     const origin = originRef.current;
     if (mode === "overwrite" && !origin) return false;
-    setSaving(true);
-    setError(null);
-    setPhase("exporting-data");
+    const generated = generatedUnsavedRef.current;
+    const generatedRevision = generatedUnsavedRevisionRef.current;
+    const contentRevision = model.contentRevision;
+    const plan = model.plan(useViewerStore.getState().itemCatalog?.itemParams);
+    const reload = options.reload !== false;
+    saveInFlightRef.current = true;
+    let settleSave = (): void => undefined;
+    const settled = new Promise<void>((resolve) => { settleSave = resolve; });
+    saveSettledRef.current = settled;
+    if (reload) {
+      setSaving(true);
+      setError(null);
+      setPhase("exporting-data");
+    }
     try {
       const written = await editMapFile(
-        source.slice().buffer,
-        model.plan(useViewerStore.getState().itemCatalog?.itemParams),
+        await copyMapSnapshot(source),
+        plan,
       );
-      // Said out loud rather than done quietly: this is the one case where a
-      // save rewrites records nobody touched, and it is the difference between
-      // a map the game opens and one that crashes it.
-      if (written.repairedCount) {
-        setAutoSaveNotice({ text: `已修复 ${written.repairedCount} 个游戏无法加载的方块记录` });
-        repairedRef.current = true;
-      }
       if (mode === "overwrite") {
+        // Compilation runs off-thread and can finish after the user has chosen
+        // to discard this session. A stale snapshot must never reach the file.
+        if (!reload && (useEditorStore.getState().model !== model
+          || sourceBytesRef.current !== source
+          || originRef.current?.sourceId !== origin?.sourceId
+          || useViewerStore.getState().currentMap?.sceneKey !== map.sceneKey)) return false;
         await writeMapFile((origin as MapOrigin).sourceId, written.bytes);
       } else if (!await saveMapFile(written.bytes, copyFileNameFor(map, effectiveSettingsRef.current))) {
-        setPhase("ready");
+        if (reload) setPhase("ready");
         return false;
       }
       if (mode !== "overwrite") {
@@ -1997,52 +2411,116 @@ export function App() {
         // The one thing that is settled is a generated scene with no file of its
         // own: the copy holds all of it, and there is nothing left it could be
         // written back to, so it stops claiming to be unsaved.
-        if (!originRef.current) markGenerated(false);
+        if (!origin && useEditorStore.getState().model === model) markGenerated(false);
+        if (written.repairedCount) {
+          setAutoSaveNotice({ text: `已修复 ${written.repairedCount} 个游戏无法加载的方块记录` });
+        }
         setPhase("export-ready");
         window.setTimeout(() => { if (useViewerStore.getState().phase === "export-ready") setPhase("ready"); }, 1200);
         return true;
       }
-      // Reading the same map back is not a load the builder asked for, so the
-      // camera stays where the save interrupted them -- which is what makes
-      // 自动保存 bearable at all.
-      return adoptWrittenFile(origin as MapOrigin, written.bytes, exportStem(map.name), {
+      const editor = useEditorStore.getState();
+      const currentOrigin = originRef.current;
+      const currentMap = useViewerStore.getState().currentMap;
+      const sameSession = editor.model === model
+        && sourceBytesRef.current === source
+        && currentOrigin?.sourceId === origin?.sourceId
+        && currentMap?.sceneKey === map.sceneKey;
+      if (!sameSession) return false;
+      if (!reload || model.contentRevision !== contentRevision) {
+        // A background save is a disk checkpoint, not a scene load. The same is
+        // true for a manual save whose snapshot became stale while it was being
+        // encoded: reloading that snapshot would discard the newer live edits.
+        // Keeping the original source and cumulative plan is deliberate; swapping
+        // only the bytes would invalidate this model's source record indices.
+        if (!editor.markSaved(model, contentRevision)) return false;
+        // Do not clear a generated result that appeared while this snapshot was
+        // being encoded; only the generated state captured above reached disk.
+        if (generated && generatedUnsavedRevisionRef.current === generatedRevision) markGenerated(false);
+        if (written.repairedCount) {
+          if (reload) setAutoSaveNotice({ text: `已修复 ${written.repairedCount} 个游戏无法加载的方块记录` });
+          else options.onRepaired?.(written.repairedCount);
+        }
+        if (reload) setPhase("ready");
+        return true;
+      }
+      // A manual overwrite adopts the new file as the next editing baseline.
+      const canReplaceSavedSession = (): boolean => {
+        const currentEditor = useEditorStore.getState();
+        return currentEditor.model === model
+          && currentEditor.drag === null
+          && model.contentRevision === contentRevision
+          && sourceBytesRef.current === source
+          && originRef.current?.sourceId === origin?.sourceId
+          && useViewerStore.getState().currentMap?.sceneKey === map.sceneKey;
+      };
+      const adopted = await adoptWrittenFile(origin as MapOrigin, written.bytes, exportStem(map.name), {
         keepCamera: true,
         replaced: map.sceneKey,
+        canReplace: canReplaceSavedSession,
       });
-    } catch (caught) {
-      if (isAbortError(caught)) {
+      if (!adopted && useEditorStore.getState().model === model) {
+        // The snapshot reached disk, but the user kept editing while the fresh
+        // baseline compiled. Preserve that live session and record only which
+        // revision is now saved; the next save still applies its cumulative plan.
+        useEditorStore.getState().markSaved(model, contentRevision);
+        if (generated && generatedUnsavedRevisionRef.current === generatedRevision) markGenerated(false);
         setPhase("ready");
+        return true;
+      }
+      if (adopted && written.repairedCount) {
+        setAutoSaveNotice({ text: `已修复 ${written.repairedCount} 个游戏无法加载的方块记录` });
+      }
+      return adopted;
+    } catch (caught) {
+      const currentSession = useEditorStore.getState().model === model
+        && sourceBytesRef.current === source
+        && originRef.current?.sourceId === origin?.sourceId
+        && useViewerStore.getState().currentMap?.sceneKey === map.sceneKey;
+      if (!reload && !currentSession) return false;
+      if (isAbortError(caught)) {
+        if (reload) setPhase("ready");
         return false;
       }
-      setError(messageFor(caught));
-      setPhase("error");
+      if (reload) {
+        setError(messageFor(caught));
+        setPhase("error");
+      } else if (useViewerStore.getState().error === null) {
+        // Do not erase or replace an unrelated error just because a background
+        // checkpoint failed. The usable scene remains in the ready phase.
+        setError(`自动保存失败：${messageFor(caught)}`);
+      }
       return false;
     } finally {
-      setSaving(false);
+      saveInFlightRef.current = false;
+      if (saveSettledRef.current === settled) saveSettledRef.current = null;
+      settleSave();
+      if (reload) setSaving(false);
     }
   }, [adoptWrittenFile, markGenerated, setError, setPhase]);
 
   /** The latest `saveEdits`, so the autosave clock is never rebuilt under itself. */
   const saveEditsRef = useRef(saveEdits);
   useEffect(() => { saveEditsRef.current = saveEdits; }, [saveEdits]);
-  /** Set once the write permission has been reported missing, so it is said once. */
-  const autoSaveBlockedRef = useRef(false);
+  /** Sources whose missing write permission has already been reported. */
+  const autoSaveBlockedRef = useRef<Set<string>>(new Set());
 
   // The autosave notice fades on its own; a save still running keeps its line up
   // until the save that follows replaces it.
   useEffect(() => {
     if (!autoSaveNotice || autoSaveNotice.pending) return;
-    const timer = window.setTimeout(() => setAutoSaveNotice(null), 2600);
+    const timer = window.setTimeout(() => {
+      setAutoSaveNotice((current) => current === autoSaveNotice ? null : current);
+    }, 2600);
     return () => window.clearTimeout(timer);
   }, [autoSaveNotice]);
 
   /**
    * 自动保存: write the open map back to its own file on the period set.
    *
-   * A clock rather than a debounce on the model: a save here compiles the whole
-   * file and reads the result back, which is seconds of work on a large map, so
-   * it belongs on a period the builder chose and not on the tail of their last
-   * click.
+   * A clock rather than a debounce on the model: a save here rewrites the whole
+   * file in the worker, so it belongs on a period the builder chose and not on
+   * the tail of their last click.
    *
    * Each guard is a case where saving would be wrong rather than merely
    * unnecessary -- nothing changed, no file of its own to write to, or another
@@ -2051,45 +2529,70 @@ export function App() {
    * timer that asked would be turned down by the browser rather than answered by
    * anyone. It says so once and leaves the first save of a session to the user.
    *
-   * Nothing about it takes the screen: `autoSaving` hides the load overlay that
-   * the reload would otherwise throw over the viewport, and what is left is one
-   * line in the corner. A save nobody asked for should not interrupt the work it
-   * is protecting.
+   * It is a write-only checkpoint: the scene, live gesture, selection and undo
+   * stack remain in place; only the corner notice changes.
    */
   useEffect(() => {
     if (!settings.autoSave) return;
     const timer = window.setInterval(() => {
       const origin = originRef.current;
-      if (!origin || useViewerStore.getState().phase !== "ready") return;
+      const model = useEditorStore.getState().model;
+      const map = useViewerStore.getState().currentMap;
+      const source = sourceBytesRef.current;
+      if (saveInFlightRef.current || !origin || !model || !map || !source) return;
+      if (useViewerStore.getState().phase !== "ready") return;
+      // A save is deliberately allowed while normal editing continues, but it
+      // should not start in the middle of a pointer gesture.
+      if (useEditorStore.getState().drag) return;
       // A generated preview is unsaved without being staged in the model, and
       // it is the change most worth writing back on its own: nothing else in
       // the session remembers it.
-      if (!useEditorStore.getState().model?.dirty && !generatedUnsavedRef.current) return;
+      if (!model.dirty && !generatedUnsavedRef.current) return;
       void (async () => {
-        if (!await writeAllowed(origin.sourceId)) {
-          if (autoSaveBlockedRef.current) return;
-          autoSaveBlockedRef.current = true;
+        const allowed = await writeAllowed(origin.sourceId);
+        // The permission query yields to the browser. A result for the map that
+        // used to be open must not start or report a save against the new one.
+        if (originRef.current?.sourceId !== origin.sourceId
+          || useEditorStore.getState().model !== model
+          || useViewerStore.getState().currentMap?.sceneKey !== map.sceneKey
+          || sourceBytesRef.current !== source) return;
+        if (saveInFlightRef.current || useViewerStore.getState().phase !== "ready") return;
+        if (!allowed) {
+          if (autoSaveBlockedRef.current.has(origin.sourceId)) return;
+          // Leave an existing, unrelated error alone and try this notice again
+          // on a later tick after that error has been dealt with.
+          if (useViewerStore.getState().error !== null) return;
+          autoSaveBlockedRef.current.add(origin.sourceId);
           setError("自动保存需要该地图目录的写入授权：手动保存（Ctrl+S）一次即可授予，之后自动保存会照常进行。");
           return;
         }
-        autoSaveBlockedRef.current = false;
+        autoSaveBlockedRef.current.delete(origin.sourceId);
         // Re-checked after the round trip the permission query costs: a click can
         // have started its own save, or undone the last edit, inside it.
-        if (useViewerStore.getState().phase !== "ready") return;
-        if (!useEditorStore.getState().model?.dirty && !generatedUnsavedRef.current) return;
-        setAutoSaving(true);
-        setAutoSaveNotice({ text: "正在自动保存…", pending: true });
-        try {
-          const saved = await saveEditsRef.current("overwrite");
-          // A failure has already put itself in the error card; saying "已保存"
-          // beside it would be the more visible of the two and the wrong one.
-          // A repair notice is left standing for the same reason: it is the
-          // more useful of the two, and it is said once per file.
-          if (repairedRef.current) repairedRef.current = false;
-          else setAutoSaveNotice(saved ? { text: `已自动保存 ${clockLabel(new Date())}` } : null);
-        } finally {
-          setAutoSaving(false);
-        }
+        if (saveInFlightRef.current || useViewerStore.getState().phase !== "ready") return;
+        if (useEditorStore.getState().model !== model || useEditorStore.getState().drag) return;
+        if (!model.dirty && !generatedUnsavedRef.current) return;
+        const pendingNotice: ToastNotice = { text: "正在自动保存…", pending: true };
+        setAutoSaveNotice(pendingNotice);
+        let repairedCount = 0;
+        const saved = await saveEditsRef.current("overwrite", {
+          reload: false,
+          expectedModel: model,
+          onRepaired: (count) => { repairedCount = count; },
+        });
+        const sameSession = originRef.current?.sourceId === origin.sourceId
+          && useEditorStore.getState().model === model
+          && useViewerStore.getState().currentMap?.sceneKey === map.sceneKey
+          && sourceBytesRef.current === source;
+        // Only the save that published this pending notice may replace it. A
+        // repair, a newer command, or a new session owns whatever it put there.
+        setAutoSaveNotice((current) => current === pendingNotice
+          ? !saved || !sameSession
+            ? null
+            : repairedCount
+              ? { text: `已修复 ${repairedCount} 个游戏无法加载的方块记录` }
+              : { text: `已自动保存 ${clockLabel(new Date())}` }
+          : current);
       })();
     }, settings.autoSaveMinutes * 60_000);
     return () => window.clearInterval(timer);
@@ -2100,16 +2603,25 @@ export function App() {
    *
    * On `window` and gated on edit mode, beside the camera's own listener rather
    * than inside it: these are commands against the model, and the camera has no
-   * business knowing about a model. Nothing here uses a bare W/A/S/D/Q/E, which
-   * the camera already owns -- the mode toggle is Ctrl+E for exactly that
-   * reason, since E flies upwards.
+   * business knowing about a model. Transform mode uses Q/E/R, outside the
+   * camera's WASD + Space/LAlt movement set, so one press has one owner.
    */
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (typingInto(event.target)) return;
+      if (viewportKeyboardBlocked(event.target)) return;
       const editor = useEditorStore.getState();
-      const control = event.ctrlKey || event.metaKey;
-      if (control && event.code === "KeyE") {
+      const bindings = useShortcutStore.getState().bindings;
+      const matches = (command: ShortcutCommandId): boolean => shortcutMatches(event, command, bindings);
+      const strokeActive = editor.drag?.kind === "stroke";
+      // A held stroke snapshots its plane, brush settings and history label on
+      // pointer-down. Do not let a keyboard command swap the tool or editing
+      // session underneath that transaction; the pointer release still owns
+      // the normal end-of-stroke path.
+      if (strokeActive && STROKE_BLOCKED_COMMANDS.some((command) => matches(command))) {
+        event.preventDefault();
+        return;
+      }
+      if (matches("edit-mode")) {
         event.preventDefault();
         if (useViewerStore.getState().currentMap) editor.setEnabled(!editor.enabled);
         return;
@@ -2117,53 +2629,47 @@ export function App() {
       if (!editor.enabled || !editor.model) return;
       const selection = editor.model.selection;
       const clipboard = useClipboardStore.getState();
-      if (control) {
-        if (event.code === "KeyZ") {
-          event.preventDefault();
-          editor.mutate((model) => (event.shiftKey ? model.redo() : model.undo()));
-          return;
-        }
-        if (event.code === "KeyY") {
-          event.preventDefault();
-          editor.mutate((model) => model.redo());
-          return;
-        }
-        if (event.code === "KeyC" && selection.length) {
-          event.preventDefault();
-          copySelection();
-          return;
-        }
-        // Nothing selected but a box standing: copy what is inside it. Drawing
-        // a box round something is already saying which blocks are meant, and
-        // making that a two-step (select, then copy) would be a toll.
-        if (event.code === "KeyC" && editor.regionBox) {
-          event.preventDefault();
-          copyRegion();
-          return;
-        }
-        if (event.code === "KeyX" && selection.length) {
-          event.preventDefault();
-          cutSelection();
-          return;
-        }
-        if (event.code === "KeyV") {
-          event.preventDefault();
-          clipboard.beginPaste();
-          return;
-        }
-        if (event.code === "KeyD" && selection.length) {
-          event.preventDefault();
-          editor.mutate((model) => model.duplicate(selection, [0, 0, 1]));
-          return;
-        }
-        if (event.code === "KeyS") {
-          event.preventDefault();
-          void saveEdits(originRef.current ? "overwrite" : "copy");
-          return;
-        }
+      if (matches("editor-redo")) {
+        event.preventDefault();
+        if (historyAvailable(editor.drag)) editor.mutate((model) => model.redo());
         return;
       }
-      const tool = EDIT_TOOL_KEYS[event.key];
+      if (matches("editor-undo")) {
+        event.preventDefault();
+        if (historyAvailable(editor.drag)) editor.mutate((model) => model.undo());
+        return;
+      }
+      if (matches("editor-copy") && selection.length) {
+        event.preventDefault();
+        copySelection();
+        return;
+      }
+      if (matches("editor-copy") && editor.regionBox) {
+        event.preventDefault();
+        copyRegion();
+        return;
+      }
+      if (matches("editor-cut") && selection.length) {
+        event.preventDefault();
+        cutSelection();
+        return;
+      }
+      if (matches("editor-paste")) {
+        event.preventDefault();
+        clipboard.beginPaste();
+        return;
+      }
+      if (matches("editor-duplicate") && selection.length) {
+        event.preventDefault();
+        editor.mutate((model) => model.duplicate(selection, [0, 0, 1]));
+        return;
+      }
+      if (matches("editor-save")) {
+        event.preventDefault();
+        void saveEdits(originRef.current ? "overwrite" : "copy");
+        return;
+      }
+      const tool = EDIT_TOOL_COMMANDS.find(([command]) => matches(command))?.[1];
       if (tool) {
         event.preventDefault();
         editor.setTool(tool);
@@ -2174,28 +2680,37 @@ export function App() {
       // from four tools to give one of them a mode switch would be a bad trade;
       // scoping the chord to the mode that needs it costs nobody anything.
       if (editor.tool === "transform") {
-        const mode = TRANSFORM_MODE_KEYS[event.code];
+        const unshifted = event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey
+          ? {
+            code: event.code,
+            key: event.key,
+            altKey: false,
+            ctrlKey: false,
+            metaKey: false,
+            shiftKey: false,
+          }
+          : null;
+        const mode = TRANSFORM_MODE_COMMANDS.find(([command]) => (
+          matches(command) || (unshifted && shortcutMatches(unshifted, command, bindings))
+        ))?.[1];
         if (mode) {
           event.preventDefault();
           editor.setTransformMode(mode);
           return;
         }
       }
-      if (event.code === "KeyB") {
-        event.preventDefault();
-        editor.setRegion(!editor.region);
-        return;
-      }
-      if (event.code === "KeyR") {
+      const rotateDirection = matches("editor-rotate-counterclockwise") ? -1
+        : matches("editor-rotate-clockwise") ? 1 : 0;
+      if (rotateDirection !== 0) {
         event.preventDefault();
         // Turning the thing that is about to land, whichever that is: the
         // pending stamp, the selection, or the block on the cursor.
-        if (clipboard.pasting) clipboard.rotatePaste(event.shiftKey ? -1 : 1);
-        else if (selection.length) editor.mutate((model) => model.rotate(selection, event.shiftKey ? -1 : 1));
-        else editor.rotatePlacement(event.shiftKey ? -1 : 1);
+        if (clipboard.pasting) clipboard.rotatePaste(rotateDirection);
+        else if (selection.length) editor.mutate((model) => model.rotate(selection, rotateDirection));
+        else editor.rotatePlacement(rotateDirection);
         return;
       }
-      if (event.code === "Delete" || event.code === "Backspace") {
+      if (matches("editor-delete")) {
         if (!selection.length) return;
         event.preventDefault();
         editor.mutate((model) => model.erase(selection));
@@ -2203,16 +2718,20 @@ export function App() {
       }
       // A box does nothing to the map until it is pointed at a verb, and this
       // is the verb: whichever tool is armed, applied to the whole box at once.
-      if (event.code === "Enter" || event.code === "NumpadEnter") {
+      if (matches("region-apply")) {
         if (!editor.regionBox) return;
         event.preventDefault();
-        applyRegion(REGION_ACTION_OF_TOOL[editor.tool], { ctrl: control, shift: event.shiftKey });
+        const bindingModifiers = bindings["region-apply"].find((binding) => binding.code === event.code);
+        applyRegion(REGION_ACTION_OF_TOOL[editor.tool], {
+          ctrl: (event.ctrlKey || event.metaKey) && bindingModifiers?.primary !== true,
+          shift: event.shiftKey && bindingModifiers?.shift !== true,
+        });
         return;
       }
       // Innermost first: the stamp on the cursor, then the half-aimed kit or
       // half-built group, then the box standing in the map, then the selection.
       // Each is one press further from being gone.
-      if (event.code === "Escape") {
+      if (matches("editor-cancel")) {
         if (clipboard.pasting) clipboard.endPaste();
         else if (editor.pendingPair) editor.setPendingPair(null);
         else if (editor.connecting) editor.setConnecting(null);
@@ -2225,12 +2744,13 @@ export function App() {
       // the only way to reach a cell nothing has been built at yet. With no
       // drag but a box standing, they push its armed face -- the box is the
       // thing being shaped, and the selection can still be nudged with arrows.
-      if (!editor.drag && editor.regionBox && (event.code === "PageUp" || event.code === "PageDown")) {
+      const verticalStep = matches("editor-move-up") ? 1 : matches("editor-move-down") ? -1 : 0;
+      if (!editor.drag && editor.regionBox && verticalStep !== 0) {
         event.preventDefault();
-        stepRegionFace(event.code === "PageUp" ? 1 : -1);
+        stepRegionFace(verticalStep);
         return;
       }
-      const delta = editor.drag ? undefined : ARROW_DELTAS[event.code];
+      const delta = editor.drag ? undefined : MOVE_COMMANDS.find(([command]) => matches(command))?.[1];
       if (delta && selection.length) {
         event.preventDefault();
         editor.mutate((model) => model.move(selection, [...delta] as Cell));
@@ -2239,6 +2759,14 @@ export function App() {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [applyRegion, copyRegion, copySelection, cutSelection, saveEdits, stepRegionFace]);
+
+  const openEditMenu = useCallback((point: { x: number; y: number }) => {
+    // The editor's existing right-click tools remain reachable without a
+    // selection. In the read-only viewer there is nothing useful to show until
+    // an Actor has first been selected with the primary button.
+    if (!useEditorStore.getState().enabled && !useViewerStore.getState().selectedActor) return;
+    setEditMenu(point);
+  }, []);
 
   const callbacks = useMemo<SceneControllerCallbacks>(() => ({
     onMetrics: setMetrics,
@@ -2251,9 +2779,9 @@ export function App() {
     onEditPick: handleEditPick,
     onEditDrag: handleEditDrag,
     onEditCommit: handleEditCommit,
-    onEditMenu: setEditMenu,
+    onEditMenu: openEditMenu,
     onTransformCommit: handleTransformCommit,
-  }), [handleEditCommit, handleEditDrag, handleEditHover, handleEditPick, handleTransformCommit, setError, setMetrics, setSelectedActor]);
+  }), [handleEditCommit, handleEditDrag, handleEditHover, handleEditPick, handleTransformCommit, openEditMenu, setError, setMetrics, setSelectedActor]);
 
   const toggleNavmesh = useCallback(() => {
     const next = !navmeshVisible;
@@ -2296,7 +2824,9 @@ export function App() {
   const hoverReadout = useMemo(() => {
     if (!editing) return null;
     const parts: string[] = [];
-    if (editHover) parts.push(`格 ${editHover.cell.join(", ")}${editHover.onSurface ? "" : " · 平面"}`);
+    if (editHover) parts.push(`格 ${editHover.cell.join(", ")}${editHover.onSurface
+      ? ""
+      : editHover.planeAxis === 0 ? " · YZ 面（X 限位）" : " · XY 面（Z 限位）"}`);
     if (liveRegionBox) parts.push(`区域 ${boxSize(liveRegionBox).join("×")} · ${boxVolume(liveRegionBox)} 格`);
     // The one thing that reshapes a box without the hand doing it, so it says
     // so rather than leaving a box that has turned ninety degrees unexplained.
@@ -2330,13 +2860,14 @@ export function App() {
     hasClipboard: clipboardStamp !== null,
     pendingPair: pendingPair !== null,
     connecting: connecting !== null,
-    canUndo: editModel?.canUndo === true,
-    canRedo: editModel?.canRedo === true,
-  }), [
+    canUndo: historyAvailable(editDrag) && editModel?.canUndo === true,
+    canRedo: historyAvailable(editDrag) && editModel?.canRedo === true,
+  }, shortcutBindings), [
     clipboardStamp, connecting, currentMap, editDrag?.kind, editModel?.canRedo,
     editModel?.canUndo, editTool, editing, liveRegionBox, pasting, pendingPair,
-    selectedActor, selectedActors.length,
+    selectedActor, selectedActors.length, shortcutBindings,
   ]);
+  const shortcutReference = useMemo(() => shortcutSections(shortcutBindings), [shortcutBindings]);
 
   return <div className="app-shell">
     <TopToolbar
@@ -2350,24 +2881,24 @@ export function App() {
       editing={editing}
       editDirty={unsavedWork}
       tool={editTool}
-      canUndo={editModel?.canUndo === true}
-      canRedo={editModel?.canRedo === true}
+      canUndo={historyAvailable(editDrag) && editModel?.canUndo === true}
+      canRedo={historyAvailable(editDrag) && editModel?.canRedo === true}
       undoLabel={editModel?.undoLabel ?? null}
       redoLabel={editModel?.redoLabel ?? null}
       onOpen={() => setDialogOpen(true)}
       onMapSettings={() => setMapSettingsOpen(!mapSettingsOpen)}
       onRefresh={() => void refreshSources()}
-      onFrame={() => controllerRef.current?.frame()}
+      onHome={() => controllerRef.current?.home()}
       onToggleNavmesh={toggleNavmesh}
       onToggleGrid={toggleGrid}
       onToggleActors={toggleActors}
-      onToggleEditing={() => setEditing(!editing)}
-      onTool={setEditTool}
-      onUndo={() => runEdit((model) => model.undo())}
-      onRedo={() => runEdit((model) => model.redo())}
+      onToggleEditing={() => withoutActiveStroke(() => setEditing(!editing))}
+      onTool={(tool) => withoutActiveStroke(() => setEditTool(tool))}
+      onUndo={() => runHistory("undo")}
+      onRedo={() => runHistory("redo")}
       onSave={() => void saveEdits(canOverwrite ? "overwrite" : "copy")}
     />
-    <div className={`workspace${inspectorOpen ? " has-inspector" : ""}`}>
+    <div className="workspace">
       <ActivityBar
         panelOpen={workspaceOpen}
         panelView={panelView}
@@ -2411,8 +2942,8 @@ export function App() {
         generatedUnsaved={generatedUnsaved}
         canOverwrite={canOverwrite}
         onWidthChange={setWorkspaceWidth}
-        onToggleEnabled={() => setEditing(!editing)}
-        onItem={setEditItemId}
+        onToggleEnabled={() => withoutActiveStroke(() => setEditing(!editing))}
+        onItem={(itemId) => withoutActiveStroke(() => setEditItemId(itemId))}
         onSave={() => void saveEdits("overwrite")}
         onSaveAs={() => void saveEdits("copy")}
       /> : null}
@@ -2439,7 +2970,7 @@ export function App() {
         />
         <div className="viewport-stage">
           <SceneViewport controllerRef={controllerRef} callbacks={callbacks} />
-          {autoSaving ? null : <LoadingState phase={phase} onCancel={cancelActiveLoad} />}
+          <LoadingState phase={phase} onCancel={cancelActiveLoad} />
           {/* Only while the viewport really is empty: opening anything at all,
               including a different map, answers the question it asks. */}
           {restorable && !currentMap ? <RestorePrompt
@@ -2449,50 +2980,21 @@ export function App() {
             onRestore={() => { setRestorable(null); void activateWorkspaceMap(restorable); }}
             onDismiss={() => setRestorable(null)}
           /> : null}
-          {/* Anchored to the stage, not the workspace, so it hangs off the
-              viewport's own top-right corner instead of over the tabs. */}
-          {inspectorOpen ? null : <PanelHandle label="检查器" title="展开检查器" onExpand={() => setInspectorOpen(true)} />}
-          {editing ? <RegionToggle region={editRegion} onRegion={setEditRegion} /> : null}
           {editing && editTool === "transform" ? <TransformToggle
             mode={transformMode}
             snapping={transformSnapping}
             snap={transformSnap}
             selectionCount={selectedActors.length}
-            onMode={setTransformMode}
-            onSnapping={setTransformSnapping}
+            capabilities={selectedTransformCapabilities}
+            onMode={(mode) => withoutActiveStroke(() => setTransformMode(mode))}
+            onSnapping={(snapping) => withoutActiveStroke(() => setTransformSnapping(snapping))}
           /> : null}
           <ContextShortcutHints items={shortcutHints} onOpen={openShortcutHelp} />
         </div>
       </div>
-      <Inspector
-        map={currentMap}
-        actor={selectedActor}
-        item={selectedActor ? itemCatalog?.byId.get(selectedActor.itemId) ?? null : null}
-        open={inspectorOpen}
-        editorSummary={selectedActors.length ? `选中 ${selectedActors.length}` : "未选择"}
-        editor={editing ? <SelectionInspector
-          actors={selectedActors}
-          itemFor={(itemId) => itemCatalog?.byId.get(itemId) ?? null}
-          linkFor={(id) => editModel?.linkFor(id) ?? null}
-          onDisconnect={(id) => runEdit((model) => model.disconnect([id]))}
-          attributeFor={(id) => itemCatalog?.attributeById.get(id) ?? null}
-          onParams={(values) => runEdit((model) => model.setParams(model.selection, values))}
-          onPaint={(color) => runEdit((model) => model.paint(model.selection, color))}
-          onMoveTo={(id, cell) => runEdit((model) => model.moveTo(id, cell))}
-          onTransform={(id, transform) => runEdit((model) => model.replaceTransform(id, transform))}
-          onMove={(delta) => runEdit((model) => model.move(model.selection, delta))}
-          onRotate={(turns) => runEdit((model) => model.rotate(model.selection, turns))}
-          onDuplicate={() => runEdit((model) => model.duplicate(model.selection, [0, 0, 1]))}
-          onCopy={() => copySelection()}
-          onDelete={() => runEdit((model) => model.erase(model.selection))}
-          onClearSelection={() => runEdit((model) => model.clearSelection())}
-          onFocus={(id) => controllerRef.current?.focusOnActor(id)}
-        /> : undefined}
-        onCollapse={() => setInspectorOpen(false)}
-      />
     </div>
     <StatusBar phase={phase} metrics={metrics} edit={hoverReadout} />
-    <KeyboardHelpDialog open={shortcutHelpOpen} sections={SHORTCUT_SECTIONS} onClose={closeShortcutHelp} />
+    <KeyboardHelpDialog open={shortcutHelpOpen} sections={shortcutReference} onClose={closeShortcutHelp} />
     <OpenMapDialog
       open={dialogOpen}
       listing={sourceListing}
@@ -2509,6 +3011,7 @@ export function App() {
       open={mapSettingsOpen}
       settings={effectiveMapSettings}
       current={currentMapSettings}
+      map={currentMap}
       staged={stagedHeader}
       canReset={canResetMapSettings}
       busy={busy}
@@ -2556,28 +3059,70 @@ export function App() {
       onSubmit={runModelTool}
     />
     <ConfirmDialog />
-    {/* Anchored to the click that opened it, so it is over the map rather than
-        beside it. Only while editing: everything it carries acts on the map. */}
-    {editing && editMenu ? <EditMenu
+    {/* Anchored to the click that opened it, so details appear where the pointer
+        already is instead of permanently taking a column from the viewport. */}
+    {editMenu && !editing && selectedActor ? <EditMenu
+      editing={false}
       x={editMenu.x}
       y={editMenu.y}
+      details={<ActorInspector
+        actor={selectedActor}
+        item={itemCatalog?.byId.get(selectedActor.itemId) ?? null}
+      />}
+      onClose={closeEditMenu}
+    /> : null}
+    {editing && editMenu ? <EditMenu
+      editing
+      x={editMenu.x}
+      y={editMenu.y}
+      details={selectedActors.length ? <SelectionInspector
+        actors={selectedActors}
+        itemFor={(itemId) => itemCatalog?.byId.get(itemId) ?? null}
+        transformModeFor={(actor) => itemCatalog?.byId.get(actor.itemId)?.transformMode ?? actor.transform.mode}
+        linkFor={(id) => editModel?.linkFor(id) ?? null}
+        onDisconnect={(id) => runEdit((model) => model.disconnect([id]))}
+        attributeFor={(id) => itemCatalog?.attributeById.get(id) ?? null}
+        onParams={(values) => runEdit((model) => model.setParams(model.selection, values))}
+        onPaint={(color) => runEdit((model) => model.paint(model.selection, color))}
+        onMoveTo={(id, cell) => runEdit((model) => model.moveTo(id, cell))}
+        onTransform={(id, transform) => runEdit((model) => model.replaceTransform(id, transform))}
+        onMove={(delta) => runEdit((model) => model.move(model.selection, delta))}
+        onRotate={(turns) => runEdit((model) => model.rotate(model.selection, turns))}
+        onFlip={(axis) => runEdit((model) => model.flip(model.selection, axis))}
+        onMirrorSlopeHorizontal={() => runEdit((model) => model.mirrorSlopeHorizontal(model.selection))}
+        onDuplicate={() => runEdit((model) => model.duplicate(model.selection, [0, 0, 1]))}
+        onCopy={() => copySelection()}
+        onDelete={() => runEdit((model) => model.erase(model.selection))}
+        onClearSelection={() => runEdit((model) => model.clearSelection())}
+        onFocus={(id) => controllerRef.current?.focusOnActor(id)}
+      /> : undefined}
       tool={editTool}
       itemId={editItemId}
       color={editColor}
       rotationIndex={editRotation}
-      buildHeight={buildHeight}
-      buildHeightMax={mapGrid.z}
+      buildX={buildXValue}
+      buildZ={buildZValue}
       fillMode={editFillMode}
+      brushSettings={activeBrush ?? defaultBrushSettings("place")}
+      placeBrushPolicy={placeBrushPolicy}
+      brushConstrained={brushConstrained}
       regionBox={liveRegionBox}
       regionFace={regionFace}
       grid={mapGrid}
       selectionCount={selectedActors.length}
       stamp={clipboardStamp}
       pasting={pasting}
-      onColor={setEditColor}
-      onRotation={setEditRotation}
-      onBuildHeight={setBuildHeight}
-      onFillMode={setEditFillMode}
+      onColor={(color) => withoutActiveStroke(() => setEditColor(color))}
+      onRotation={(rotation) => withoutActiveStroke(() => setEditRotation(rotation))}
+      onBuildPlaneValue={(axis, value) => withoutActiveStroke(() => {
+        if (axis === 0) setBuildX(clampBuildPlaneValue(value, mapGrid, 0));
+        else setBuildHeight(clampBuildPlaneValue(value, mapGrid, 2));
+      })}
+      onFillMode={(mode) => withoutActiveStroke(() => setEditFillMode(mode))}
+      onBrushSettings={(patch) => {
+        if (activeBrushTool) withoutActiveStroke(() => setEditBrush(activeBrushTool, patch));
+      }}
+      onPlaceBrushPolicy={(policy) => withoutActiveStroke(() => setPlaceBrushPolicy(policy))}
       onRegionBox={setRegionBox}
       onRegionApply={applyRegion}
       onCopy={() => copySelection()}

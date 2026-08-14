@@ -181,7 +181,13 @@ export class GizmoDrag {
   private factor = new Vector3(1, 1, 1);
   private live = true;
 
-  constructor(handle: GizmoHandle, mode: TransformMode, origin: Vector3, press: Ray, viewNormal: Vector3) {
+  constructor(
+    handle: GizmoHandle,
+    mode: TransformMode,
+    origin: Vector3,
+    press: Ray,
+    viewNormal: Vector3,
+  ) {
     this.handle = handle;
     this.mode = mode;
     this.origin = origin.clone();
@@ -234,7 +240,7 @@ export class GizmoDrag {
   /**
    * Fold a new pointer ray into the answer. Reports whether it changed.
    *
-   * `snapping` is live rather than fixed at the press, so releasing Alt part way
+   * `snapping` is live rather than fixed at the press, so releasing Ctrl part way
    * through a drag snaps what is already there instead of only what comes next.
    */
   track(ray: Ray, snap: GizmoSnap, snapping: boolean): boolean {

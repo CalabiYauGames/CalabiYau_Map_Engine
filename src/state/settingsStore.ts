@@ -10,7 +10,7 @@ import { persist } from "zustand/middleware";
  * settings object.
  */
 export interface ViewerSettings {
-  /** Base WASD speed in world units per second. The wheel overrides it live. */
+  /** Base keyboard travel speed in world units per second. The wheel overrides it live. */
   moveSpeed: number;
   /** Speed multiplier while Shift is held. */
   boostMultiplier: number;
@@ -161,7 +161,7 @@ export interface ViewerSettings {
   softParticles: boolean;
   /** Ceiling on `devicePixelRatio`; the device's own ratio is never exceeded. */
   pixelRatioCap: number;
-  /** Frame the whole map once it finishes loading. */
+  /** Return to the shared Home pose once a new map finishes loading. */
   frameOnLoad: boolean;
   /**
    * Take the shortcuts the browser keeps for itself, while fullscreen.

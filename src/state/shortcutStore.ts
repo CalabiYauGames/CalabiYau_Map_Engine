@@ -1,0 +1,278 @@
+import { create } from "zustand";
+import { persist } from "zustand/middleware";
+
+export interface ShortcutBinding {
+  /** `KeyboardEvent.code`, so a binding follows the physical key across layouts. */
+  code: string;
+  /** Ctrl on Windows/Linux and Command on macOS. */
+  primary: boolean;
+  alt: boolean;
+  shift: boolean;
+}
+
+const bind = (code: string, options: Partial<Omit<ShortcutBinding, "code">> = {}): ShortcutBinding => ({
+  code,
+  primary: options.primary ?? false,
+  alt: options.alt ?? false,
+  shift: options.shift ?? false,
+});
+
+/** Commands backed by keyboard handlers. Pointer gestures remain reference-only. */
+export const DEFAULT_SHORTCUT_BINDINGS = {
+  help: [bind("F2")],
+  "edit-mode": [bind("KeyE", { primary: true })],
+  home: [bind("Home")],
+  "viewer-focus": [bind("KeyF")],
+  "camera-forward": [bind("KeyW")],
+  "camera-left": [bind("KeyA")],
+  "camera-backward": [bind("KeyS")],
+  "camera-right": [bind("KeyD")],
+  "camera-up": [bind("Space")],
+  "camera-down": [bind("AltLeft")],
+  "camera-boost": [bind("ShiftLeft"), bind("ShiftRight")],
+  "tool-select": [bind("Digit1")],
+  "tool-place": [bind("Digit2")],
+  "tool-paint": [bind("Digit3")],
+  "tool-erase": [bind("Digit4")],
+  "tool-transform": [bind("Digit5")],
+  "tool-connect": [bind("Digit6")],
+  "transform-translate": [bind("KeyQ")],
+  "transform-rotate": [bind("KeyE")],
+  "transform-scale": [bind("KeyR")],
+  "editor-undo": [bind("KeyZ", { primary: true })],
+  "editor-redo": [bind("KeyY", { primary: true }), bind("KeyZ", { primary: true, shift: true })],
+  "editor-save": [bind("KeyS", { primary: true })],
+  "editor-copy": [bind("KeyC", { primary: true })],
+  "editor-cut": [bind("KeyX", { primary: true })],
+  "editor-paste": [bind("KeyV", { primary: true })],
+  "editor-duplicate": [bind("KeyD", { primary: true })],
+  "editor-delete": [bind("Delete"), bind("Backspace")],
+  "editor-cancel": [bind("Escape")],
+  "editor-rotate-clockwise": [bind("KeyR")],
+  "editor-rotate-counterclockwise": [bind("KeyR", { shift: true })],
+  "editor-move-left": [bind("ArrowLeft")],
+  "editor-move-right": [bind("ArrowRight")],
+  "editor-move-forward": [bind("ArrowUp")],
+  "editor-move-backward": [bind("ArrowDown")],
+  "editor-move-up": [bind("PageUp")],
+  "editor-move-down": [bind("PageDown")],
+  "region-apply": [bind("Enter"), bind("NumpadEnter")],
+  "tree-open": [bind("Enter")],
+  "tree-rename": [bind("F2")],
+  "tree-delete": [bind("Delete")],
+  "tree-clear": [bind("Escape")],
+  "tree-cut": [bind("KeyX", { primary: true })],
+  "tree-copy": [bind("KeyC", { primary: true })],
+  "tree-paste": [bind("KeyV", { primary: true })],
+  "tree-all": [bind("KeyA", { primary: true })],
+} as const satisfies Record<string, readonly ShortcutBinding[]>;
+
+export type ShortcutCommandId = keyof typeof DEFAULT_SHORTCUT_BINDINGS;
+export type ShortcutBindings = Record<ShortcutCommandId, readonly ShortcutBinding[]>;
+
+const COMMAND_IDS = Object.keys(DEFAULT_SHORTCUT_BINDINGS) as ShortcutCommandId[];
+const HOLD_COMMANDS = new Set<ShortcutCommandId>([
+  "camera-forward", "camera-left", "camera-backward", "camera-right",
+  "camera-up", "camera-down", "camera-boost",
+]);
+const MODIFIER_CODES = new Set([
+  "AltLeft", "AltRight", "ControlLeft", "ControlRight", "MetaLeft", "MetaRight", "ShiftLeft", "ShiftRight",
+]);
+const HOLD_RESERVED_CODES = new Set(["ControlLeft", "ControlRight", "MetaLeft", "MetaRight"]);
+const BROWSER_RESERVED_CODES = new Set(["F11", "F12", "Tab"]);
+
+function cloneDefaults(): ShortcutBindings {
+  return Object.fromEntries(COMMAND_IDS.map((id) => [id, DEFAULT_SHORTCUT_BINDINGS[id].map((binding) => ({ ...binding }))])) as unknown as ShortcutBindings;
+}
+
+function validBinding(value: unknown): value is ShortcutBinding {
+  if (!value || typeof value !== "object") return false;
+  const binding = value as Partial<ShortcutBinding>;
+  return typeof binding.code === "string" && binding.code.length > 0
+    && typeof binding.primary === "boolean" && typeof binding.alt === "boolean" && typeof binding.shift === "boolean";
+}
+
+export function sanitizeShortcutBindings(value: unknown): ShortcutBindings {
+  const result = cloneDefaults();
+  if (!value || typeof value !== "object") return result;
+  const incoming = value as Partial<Record<ShortcutCommandId, unknown>>;
+  for (const id of COMMAND_IDS) {
+    const bindings = incoming[id];
+    if (Array.isArray(bindings) && bindings.length > 0 && bindings.every(validBinding)) {
+      result[id] = bindings.map((binding) => ({ ...binding }));
+    }
+  }
+  return repairShortcutBindingConflicts(result);
+}
+
+export interface ShortcutKeystroke {
+  code: string;
+  key: string;
+  altKey: boolean;
+  ctrlKey: boolean;
+  metaKey: boolean;
+  shiftKey: boolean;
+}
+
+function eventCode(event: Pick<ShortcutKeystroke, "code" | "key">): string {
+  if (event.code) return event.code;
+  if (/^F\d{1,2}$/.test(event.key)) return event.key;
+  if (event.key.length === 1 && /[a-z]/i.test(event.key)) return `Key${event.key.toUpperCase()}`;
+  return event.key;
+}
+
+function effectiveModifiers(event: ShortcutKeystroke, code: string): Pick<ShortcutBinding, "primary" | "alt" | "shift"> {
+  return {
+    primary: code.startsWith("Control") || code.startsWith("Meta") ? false : event.ctrlKey || event.metaKey,
+    alt: code.startsWith("Alt") ? false : event.altKey,
+    shift: code.startsWith("Shift") ? false : event.shiftKey,
+  };
+}
+
+export function shortcutMatches(
+  event: ShortcutKeystroke,
+  command: ShortcutCommandId,
+  bindings: ShortcutBindings = useShortcutStore.getState().bindings,
+  options: { ignoreModifiers?: boolean } = {},
+): boolean {
+  const code = eventCode(event);
+  const modifiers = effectiveModifiers(event, code);
+  return bindings[command].some((binding) => binding.code === code && (
+    options.ignoreModifiers
+    || (binding.primary === modifiers.primary && binding.alt === modifiers.alt && binding.shift === modifiers.shift)
+  ));
+}
+
+export function shortcutUsesCode(command: ShortcutCommandId, code: string, bindings = useShortcutStore.getState().bindings): boolean {
+  return bindings[command].some((binding) => binding.code === code);
+}
+
+function sameBinding(left: ShortcutBinding, right: ShortcutBinding): boolean {
+  return left.code === right.code
+    && left.primary === right.primary
+    && left.alt === right.alt
+    && left.shift === right.shift;
+}
+
+/**
+ * Commands that already own a replacement chord.
+ *
+ * Some defaults deliberately overlap across mutually exclusive contexts (for
+ * example F2 help and file-tree rename). Keep those established pairs valid,
+ * while rejecting new overlaps introduced by editing.
+ */
+export function shortcutBindingConflicts(
+  command: ShortcutCommandId,
+  binding: ShortcutBinding,
+  bindings: ShortcutBindings = useShortcutStore.getState().bindings,
+): ShortcutCommandId[] {
+  return COMMAND_IDS.filter((other) => {
+    if (other === command || !bindings[other].some((current) => sameBinding(current, binding))) return false;
+    const isDefaultPair = DEFAULT_SHORTCUT_BINDINGS[command].some((current) => sameBinding(current, binding))
+      && DEFAULT_SHORTCUT_BINDINGS[other].some((current) => sameBinding(current, binding));
+    return !isDefaultPair;
+  });
+}
+
+function repairShortcutBindingConflicts(bindings: ShortcutBindings): ShortcutBindings {
+  const repaired = Object.fromEntries(COMMAND_IDS.map((command) => [
+    command,
+    bindings[command].map((binding) => ({ ...binding })),
+  ])) as unknown as ShortcutBindings;
+  for (let pass = 0; pass < COMMAND_IDS.length; pass += 1) {
+    let collision: { left: ShortcutCommandId; right: ShortcutCommandId; binding: ShortcutBinding } | null = null;
+    for (let leftIndex = 0; leftIndex < COMMAND_IDS.length && !collision; leftIndex += 1) {
+      const left = COMMAND_IDS[leftIndex];
+      for (let rightIndex = leftIndex + 1; rightIndex < COMMAND_IDS.length && !collision; rightIndex += 1) {
+        const right = COMMAND_IDS[rightIndex];
+        const binding = repaired[left].find((candidate) => (
+          repaired[right].some((other) => sameBinding(candidate, other))
+          && shortcutBindingConflicts(left, candidate, repaired).includes(right)
+        ));
+        if (binding) collision = { left, right, binding };
+      }
+    }
+    if (!collision) return repaired;
+
+    const leftIsDefault = DEFAULT_SHORTCUT_BINDINGS[collision.left].some((binding) => sameBinding(binding, collision.binding));
+    const rightIsDefault = DEFAULT_SHORTCUT_BINDINGS[collision.right].some((binding) => sameBinding(binding, collision.binding));
+    const reset = rightIsDefault && !leftIsDefault ? collision.left : collision.right;
+    repaired[reset] = DEFAULT_SHORTCUT_BINDINGS[reset].map((binding) => ({ ...binding }));
+  }
+  return repaired;
+}
+
+/** Capture one replacement chord. Movement commands intentionally stay single physical keys. */
+export function shortcutBindingFromEvent(event: ShortcutKeystroke, command: ShortcutCommandId): ShortcutBinding | null {
+  const code = eventCode(event);
+  if (!code || BROWSER_RESERVED_CODES.has(code)) return null;
+  if (HOLD_COMMANDS.has(command) && HOLD_RESERVED_CODES.has(code)) return null;
+  if (!HOLD_COMMANDS.has(command) && MODIFIER_CODES.has(code)) return null;
+  if (HOLD_COMMANDS.has(command)) return bind(code);
+  return { code, ...effectiveModifiers(event, code) };
+}
+
+const CODE_LABELS: Readonly<Record<string, string>> = {
+  AltLeft: "左 Alt", AltRight: "右 Alt", Backspace: "Backspace", ControlLeft: "左 Ctrl", ControlRight: "右 Ctrl",
+  Delete: "Delete", Enter: "Enter", Escape: "Esc", MetaLeft: "左 Command", MetaRight: "右 Command",
+  NumpadEnter: "小键盘 Enter", PageDown: "PageDown", PageUp: "PageUp", ShiftLeft: "左 Shift", ShiftRight: "右 Shift",
+  Space: "Space", ArrowLeft: "←", ArrowRight: "→", ArrowUp: "↑", ArrowDown: "↓",
+};
+
+function codeLabel(code: string): string {
+  if (CODE_LABELS[code]) return CODE_LABELS[code];
+  if (/^Key[A-Z]$/.test(code)) return code.slice(3);
+  if (/^Digit\d$/.test(code)) return code.slice(5);
+  if (/^Numpad\d$/.test(code)) return `小键盘 ${code.slice(6)}`;
+  return code;
+}
+
+export function shortcutBindingLabel(binding: ShortcutBinding): string {
+  const parts: string[] = [];
+  if (binding.primary) parts.push("Ctrl");
+  if (binding.alt) parts.push("Alt");
+  if (binding.shift) parts.push("Shift");
+  parts.push(codeLabel(binding.code));
+  return parts.join("+");
+}
+
+export function shortcutLabels(command: ShortcutCommandId, bindings: ShortcutBindings): string[] {
+  return bindings[command].map(shortcutBindingLabel);
+}
+
+export function shortcutLabel(command: ShortcutCommandId, bindings = useShortcutStore.getState().bindings): string {
+  return shortcutLabels(command, bindings).join(" / ");
+}
+
+interface ShortcutState {
+  bindings: ShortcutBindings;
+  setBinding(command: ShortcutCommandId, binding: ShortcutBinding): void;
+  resetBinding(command: ShortcutCommandId): void;
+  resetAll(): void;
+}
+
+export const useShortcutStore = create<ShortcutState>()(
+  persist(
+    (set) => ({
+      bindings: cloneDefaults(),
+      setBinding: (command, binding) => set((state) => shortcutBindingConflicts(command, binding, state.bindings).length
+        ? state
+        : { bindings: { ...state.bindings, [command]: [{ ...binding }] } }),
+      resetBinding: (command) => set((state) => {
+        const defaults = DEFAULT_SHORTCUT_BINDINGS[command];
+        if (defaults.some((binding) => shortcutBindingConflicts(command, binding, state.bindings).length)) return state;
+        return { bindings: { ...state.bindings, [command]: defaults.map((binding) => ({ ...binding })) } };
+      }),
+      resetAll: () => set({ bindings: cloneDefaults() }),
+    }),
+    {
+      name: "map-engine.shortcuts.v1",
+      version: 1,
+      partialize: (state) => ({ bindings: state.bindings }),
+      merge: (persisted, current) => ({
+        ...current,
+        bindings: sanitizeShortcutBindings((persisted as Partial<ShortcutState> | undefined)?.bindings),
+      }),
+    },
+  ),
+);
