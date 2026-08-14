@@ -39,6 +39,7 @@ export type ActorSurface = Pick<
   | "ormPacking"
   | "tint"
   | "unlit"
+  | "characterSilhouette"
   | "uvTiling"
   | "uvPan"
   | "mask"
@@ -102,6 +103,7 @@ const PREVIEW_OPACITY_UNIFORM = "uniform float previewOpacity;";
 export function applyPreviewOpacity(
   material: ActorMaterial,
   opacity: number,
+  selfOccluding = false,
 ): void {
   const multiplier = Number.isFinite(opacity) ? Math.min(1, Math.max(0, opacity)) : 1;
   const preservesSurfaceAlpha = material.transparent || material.alphaTest > 0;
@@ -114,12 +116,23 @@ export function applyPreviewOpacity(
       .replace("void main() {", `${PREVIEW_OPACITY_UNIFORM}\nvoid main() {`)
       .replace(
         PREVIEW_OPACITY_ANCHOR,
-        `${PREVIEW_OPACITY_ANCHOR}\ndiffuseColor.a ${preservesSurfaceAlpha ? "*=" : "="} previewOpacity;`,
+        `${PREVIEW_OPACITY_ANCHOR}
+diffuseColor.a ${preservesSurfaceAlpha ? "*=" : "="} previewOpacity;
+${selfOccluding ? `
+// Every layer at this screen pixel uses the same decision. Body and clothing
+// therefore cannot fill one another's discarded preview pixels.
+float previewThreshold = fract( 52.9829189 * fract( dot( gl_FragCoord.xy, vec2( 0.06711056, 0.00583715 ) ) ) );
+if ( diffuseColor.a < previewThreshold ) discard;
+diffuseColor.a = 1.0;` : ""}`,
       );
   };
-  material.customProgramCacheKey = () => `${previousKey()}:preview`;
-  material.transparent = true;
-  material.depthWrite = false;
+  material.customProgramCacheKey = () => `${previousKey()}:${selfOccluding ? "preview-self-occluding" : "preview"}`;
+  // A character is made from overlapping body and clothing geometry. Blending
+  // those layers would reveal the very detail its silhouette is meant to hide.
+  // A shared screen-space mask fades the preview while every surviving
+  // fragment remains opaque and participates in depth testing exactly once.
+  material.transparent = !selfOccluding;
+  material.depthWrite = selfOccluding;
   material.needsUpdate = true;
 }
 
@@ -219,10 +232,12 @@ const MESH_CELL_COUNT = /* glsl */ `
 function cellTilingPatch(tileByInstanceScale: boolean): string {
   return /* glsl */ `
 	#include <batching_vertex>
-	#if defined( USE_BATCHING ) && defined( USE_MAP )
+	#if defined( USE_BATCHING ) && ( defined( USE_MAP ) || defined( USE_NORMALMAP ) || defined( USE_AOMAP ) || defined( USE_ROUGHNESSMAP ) || defined( USE_METALNESSMAP ) )
 ${tileByInstanceScale ? INSTANCE_CELL_COUNT : MESH_CELL_COUNT}
 		vec2 cellUv = uv * cells * uvTiling + uvPan * uvTime;
-		vMapUv = ( mapTransform * vec3( cellUv, 1 ) ).xy;
+		#ifdef USE_MAP
+			vMapUv = ( mapTransform * vec3( cellUv, 1 ) ).xy;
+		#endif
 		// Every other map of the set walks the same surface, so it takes the same
 		// coordinate. Leaving them on the stock UV would tile a stretched block's
 		// colour while its grout lines and roughness stayed smeared over the whole
@@ -704,6 +719,7 @@ export function surfaceKeyForTiling(surface: ActorSurface, tileByInstanceScale: 
     surface.alphaTest.toFixed(3),
     surface.twoSided ? "2" : "1",
     surface.unlit ? "u" : "l",
+    surface.characterSilhouette ? "character-silhouette" : "surface",
     surface.tint.map((channel) => channel.toFixed(3)).join(","),
     surface.uvTiling.map((axis) => axis.toFixed(3)).join(","),
     surface.uvPan.map((axis) => axis.toFixed(3)).join(","),
@@ -793,13 +809,14 @@ export function createActorMaterial(
   const map = textures.map ?? null;
   const normalMap = textures.normalMap ?? null;
   const orm = textures.orm ?? null;
+  const effectiveUnlit = surface.unlit || surface.characterSilhouette;
   const settings = {
     color: new Color().setRGB(surface.tint[0], surface.tint[1], surface.tint[2]),
     vertexColors: false,
     map,
     side: surface.twoSided ? DoubleSide : FrontSide,
   };
-  const material: ActorMaterial = surface.unlit
+  const material: ActorMaterial = effectiveUnlit
     ? new MeshBasicMaterial(settings)
     : new MeshStandardMaterial({
       ...settings,
@@ -813,13 +830,21 @@ export function createActorMaterial(
       metalness: orm ? 1 : 0,
     });
   if (surface.mode === "masked") material.alphaTest = surface.alphaTest;
-  if (isBlended(surface.mode)) {
+  if (isBlended(surface.mode) && !surface.characterSilhouette) {
     material.transparent = true;
     material.opacity = surface.opacity;
     // Blended surfaces do not write depth -- these volumes must not occlude the
     // structures they enclose -- with one exception, below.
     material.depthWrite = false;
     if (surface.mode === "additive") material.blending = AdditiveBlending;
+  }
+  // These meshes are translucent in the cooked data but their colour maps are
+  // fully opaque. Draw them as solid geometry so the nearest body surface owns
+  // the pixel and ordinary transparent surfaces compose against their depth.
+  if (surface.characterSilhouette) {
+    material.transparent = false;
+    material.opacity = 1;
+    material.depthWrite = true;
   }
   if (isShapeless(surface) && !surface.rangeFade) {
     // A solid block of identical volumes should tint a pixel once, not once per
@@ -863,11 +888,13 @@ export function createActorMaterial(
   const rangeFade = surface.rangeFade;
   const patches: string[] = [];
   const uniforms: Record<string, { value: unknown }> = {};
-  // A flame skirt builds its own coordinate, because its tiling is the size of
-  // a tile rather than a count of them and because a stretched hazard block
-  // stretches its flame rather than repeating it -- neither of which is what
-  // `applyCellTiling` is for. It reads none of the varyings that patch writes.
-  const cellTiled = map !== null && !flameShell;
+  // A flame skirt builds its own coordinate because its tiling is the size of
+  // a tile rather than a repeat count. It still measures the instance scale so
+  // stretched hazard volumes keep a stable noise density; its raw mesh UV is
+  // retained separately for the one-shot vertical falloff.
+  const cellTiled = !flameShell && (
+    map !== null || (!effectiveUnlit && (normalMap !== null || orm !== null))
+  );
   if (cellTiled) {
     patches.push(tileByInstanceScale ? "tiling-cells" : "tiling-mesh");
     Object.assign(uniforms, {
@@ -883,7 +910,7 @@ export function createActorMaterial(
     patches.push("silhouette");
   }
   if (flameShell) {
-    patches.push("flame");
+    patches.push(tileByInstanceScale ? "flame-cells" : "flame-mesh");
     Object.assign(uniforms, flameUniforms(surface.flame!, uvTime));
   }
   if (waterVolume) {
@@ -918,15 +945,15 @@ export function createActorMaterial(
   }
   if (twoChannelNormals) patches.push("bc5");
   if (rotatedOrm) patches.push("rmo");
-  // Every surface in a world is hazed by that world's fog and every lit one is
-  // shadowed by its sun, so neither is conditional on anything the surface
-  // itself declares. Both are driven entirely by shared uniforms that read as
-  // "off" until a sky preset is chosen -- `fogActive` and `sunShadowStrength`
-  // are zero until then -- which is what lets a material compiled at load time
-  // pick up a preset chosen ten minutes later without being rebuilt.
-  patches.push("fog");
-  Object.assign(uniforms, sceneFogUniforms.all);
-  const shadowed = !surface.unlit;
+  // Character silhouettes stay one flat team colour. Per-fragment height fog
+  // would otherwise reintroduce facial and clothing relief through distance,
+  // even after their lighting and normal response had been removed.
+  const fogged = !surface.characterSilhouette;
+  if (fogged) {
+    patches.push("fog");
+    Object.assign(uniforms, sceneFogUniforms.all);
+  }
+  const shadowed = !effectiveUnlit;
   if (shadowed) {
     patches.push("sun");
     Object.assign(uniforms, sunShadowUniforms, ambientOcclusionUniforms, reflectionRangeUniforms);
@@ -940,7 +967,7 @@ export function createActorMaterial(
       // Order against the next two does not matter: the ramp is the only one of
       // the three that writes `diffuseColor.rgb`, and the mask and the fade
       // only scale its alpha, which commutes with the falloff this applies.
-      if (flameShell) applyFlameShell(shader);
+      if (flameShell) applyFlameShell(shader, tileByInstanceScale);
       if (waterVolume) applyWaterVolume(shader);
       if (rangeFade) applyRangeFade(shader);
       if (mask) applyOpacityMask(shader, surface.maskChannel);
@@ -959,12 +986,12 @@ export function createActorMaterial(
         // indirect specular, and before the fog, which is applied to the sum.
         applyReflectionRange(shader);
       }
-      applySurfaceFog(shader, surface.mode === "additive");
+      if (fogged) applySurfaceFog(shader, surface.mode === "additive");
     };
     // Programs are reused across materials by cache key, and the stock key
     // knows nothing about `onBeforeCompile`; actor materials differ only in
     // which of these patches they carry, so the key names exactly those.
-    material.customProgramCacheKey = () => `actors:${surface.unlit ? "unlit" : "lit"}:${patches.join("+")}`;
+    material.customProgramCacheKey = () => `actors:${effectiveUnlit ? "unlit" : "lit"}:${patches.join("+")}`;
   }
   return material;
 }

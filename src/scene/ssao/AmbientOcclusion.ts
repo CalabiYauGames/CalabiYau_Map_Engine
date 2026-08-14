@@ -46,31 +46,6 @@ const CENTIMETRES_PER_METRE = 100;
 const TAPS = 12;
 
 /**
- * How far away a surface has to be before it is occluded at all.
- *
- * The one number in this file that is not the level's, and it is there for what
- * this estimator does badly rather than for what the game does. The radius is a
- * *world* distance, so on screen it grows without limit as a surface comes
- * closer: two metres across is a handful of pixels at eighty metres and most of
- * the frame at three. Everything the pass gets wrong is proportional to that
- * screen radius -- the normal is a cross product of screen-space derivatives and
- * is nonsense along a silhouette, and a build standing against the sky is very
- * nearly all silhouette -- so a shape that is clean in the distance smears into
- * a flat dark mass as it is walked up to.
- *
- * So the occlusion is faded *in* with distance as well as out. Below
- * `AO_NEAR_START` there is none; it reaches full strength `AO_NEAR_RADIUS`
- * further on, and Unreal's own fade takes it away again past its distance.
- *
- * The cost is real and worth stating: contact is exactly what occlusion is for,
- * and the corner of a block a couple of metres from the eye is where it read
- * best. This trades that away for a near field that is never wrong.
- */
-const AO_NEAR_START = 12;
-/** Scene metres from `AO_NEAR_START` over which it comes up to full. */
-const AO_NEAR_RADIUS = 14;
-
-/**
  * The uniforms every occluded material binds, by reference.
  *
  * `sceneAoReady` is what makes the patch safe to compile into a material that
@@ -156,7 +131,6 @@ const OCCLUSION_FRAGMENT = /* glsl */ `
 	uniform float intensity;
 	uniform float staticFraction;
 	uniform vec2 fade;
-	uniform vec2 nearFade;
 	varying vec2 vUv;
 
 	vec3 viewPositionAt( vec2 uv ) {
@@ -202,14 +176,11 @@ const OCCLUSION_FRAGMENT = /* glsl */ `
 		float shaped = pow( open, power );
 		float applied = 1.0 - ( 1.0 - shaped ) * intensity;
 		float ao = mix( 1.0, applied, staticFraction );
-		// Unreal fades the whole effect out past its own distance, so a map
-		// seen from the air does not pay for occlusion it cannot resolve -- and
-		// it is faded *in* over the near field, where this estimator's
-		// screen-space radius grows without limit and drags its silhouette
-		// errors across whole surfaces with it. See AO_NEAR_START.
+		// Unreal fades the whole effect out past the distance stated by the
+		// post-process volume, so a map seen from the air does not pay for
+		// occlusion it cannot resolve.
 		float away = clamp( ( -origin.z - fade.x ) * fade.y, 0.0, 1.0 );
-		float close = 1.0 - clamp( ( -origin.z - nearFade.x ) * nearFade.y, 0.0, 1.0 );
-		gl_FragColor = vec4( vec3( mix( ao, 1.0, max( away, close ) ) ), 1.0 );
+		gl_FragColor = vec4( vec3( mix( ao, 1.0, away ) ), 1.0 );
 	}
 `;
 
@@ -308,7 +279,6 @@ export class AmbientOcclusion {
     intensity: { value: 0.5 },
     staticFraction: { value: 1 },
     fade: { value: new Vector2(1e9, 0) },
-    nearFade: { value: new Vector2(AO_NEAR_START, 1 / AO_NEAR_RADIUS) },
   });
   private readonly blur = material(BLUR_FRAGMENT, {
     tDiffuse: { value: null },
@@ -363,13 +333,6 @@ export class AmbientOcclusion {
     const fadeStart = (settings?.fadeDistance ?? 8000) / CENTIMETRES_PER_METRE;
     const fadeRadius = Math.max(1, (settings?.fadeRadius ?? 5000) / CENTIMETRES_PER_METRE);
     (uniforms.fade.value as Vector2).set(fadeStart, 1 / fadeRadius);
-    // The near fade is this viewer's, not the level's, so it is set from the
-    // constants rather than from `settings` -- but it is clamped against the far
-    // one, because a level whose own fade begins closer than this would
-    // otherwise leave a band with no occlusion at either end and none in
-    // between, and the pass would be running for nothing.
-    const nearStart = Math.min(AO_NEAR_START, Math.max(0, fadeStart - AO_NEAR_RADIUS));
-    (uniforms.nearFade.value as Vector2).set(nearStart, 1 / AO_NEAR_RADIUS);
   }
 
   /**

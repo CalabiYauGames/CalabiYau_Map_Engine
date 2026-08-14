@@ -1,7 +1,7 @@
-import { BoxGeometry, Euler, Matrix4, PerspectiveCamera, Quaternion, Scene, ShaderLib, Texture, Vector3 } from "three";
-import { describe, expect, it } from "vitest";
+import { Box3, BoxGeometry, Euler, Matrix4, PerspectiveCamera, Quaternion, Scene, ShaderLib, Texture, Vector3 } from "three";
+import { describe, expect, it, vi } from "vitest";
 import type { AssetPart } from "../api/loadAssetMap";
-import { ActorBatch, stabilizeActorMatrix, tilesByInstanceScale } from "../scene/actors/ActorBatch";
+import { ActorBatch, SHADOW_CASTER_LAYER, stabilizeActorMatrix, tilesByInstanceScale } from "../scene/actors/ActorBatch";
 import type { DecodedChunk } from "../workers/sceneDecoder.types";
 
 const ASSET_KEY = "block";
@@ -19,6 +19,7 @@ function part(overrides: Partial<AssetPart> = {}): AssetPart {
     ormPacking: "ORM",
     tint: [1, 1, 1],
     unlit: false,
+    characterSilhouette: false,
     uvTiling: [1, 1],
     uvPan: [0, 0],
     mask: "",
@@ -85,11 +86,15 @@ describe("actor chunk culling", () => {
     const categories = new Map<number, string>([
       [1, "BaseAtom"],
       [7, "FunctionPrefab"],
+      [63, "DecorationPrefab"],
       [89, "ConnectPrefab"],
       [92, "ConnectPrefab"],
     ]);
     expect(tilesByInstanceScale(1, categories, "PrefabSMComponent")).toBe(true);
     expect(tilesByInstanceScale(7, categories, "PrefabSMComponent")).toBe(true);
+    // Glass is catalogued as decoration, but its TriggerComponent is the
+    // stretchable cube and all three of its texture maps must repeat with it.
+    expect(tilesByInstanceScale(63, categories, "TriggerComponent")).toBe(true);
     expect(tilesByInstanceScale(89, categories, "AtomComponent")).toBe(false);
     expect(tilesByInstanceScale(92, categories, "PlaneComponent")).toBe(false);
     // Without a catalog row, only components authored as stretchable surfaces
@@ -180,6 +185,58 @@ describe("actor chunk culling", () => {
     expect(shaders.some((shader) => shader.vertex.includes("vec2 cells = vec2( 1.0 );"))).toBe(true);
   });
 
+  it("tiles every glass surface map when its decoration actor is stretched", () => {
+    const batch = new ActorBatch(new Scene());
+    const decoded = chunk("0:0:0", [[0, 0, 0]], 0);
+    decoded.itemIds[0] = 63;
+    decoded.matrices.set(new Matrix4().makeScale(5, 21, 5).elements);
+    const paths = { diffuse: "/Glass_D", normal: "/Glass_N", orm: "/Glass_ORM" };
+    batch.build(
+      [decoded],
+      new Map([[63, [part({ component: "TriggerComponent", mode: "translucent", ...paths })]]]),
+      new Map([[ASSET_KEY, new BoxGeometry(1, 1, 1)]]),
+      new Map(Object.values(paths).map((path) => [path, new Texture()])),
+      new Map([[63, "DecorationPrefab"]]),
+    );
+
+    const shader = {
+      vertexShader: ShaderLib.standard.vertexShader,
+      fragmentShader: ShaderLib.standard.fragmentShader,
+      uniforms: {},
+    };
+    batch.meshes[0].material.onBeforeCompile(shader as never, null as never);
+    expect(batch.meshes[0].material.customProgramCacheKey()).toContain("tiling-cells");
+    expect(shader.vertexShader).toContain("length( batchingMatrix[ 0 ].xyz )");
+    for (const varying of ["vMapUv", "vNormalMapUv", "vAoMapUv", "vRoughnessMapUv", "vMetalnessMapUv"]) {
+      expect(shader.vertexShader).toContain(`${varying} =`);
+    }
+  });
+
+  it("tiles a lit surface that has only normal and packed ORM maps", () => {
+    const batch = new ActorBatch(new Scene());
+    const decoded = chunk("0:0:0", [[0, 0, 0]], 0);
+    decoded.itemIds[0] = 63;
+    const paths = { normal: "/Glass_N", orm: "/Glass_ORM" };
+    batch.build(
+      [decoded],
+      new Map([[63, [part({ component: "TriggerComponent", diffuse: "", ...paths })]]]),
+      new Map([[ASSET_KEY, new BoxGeometry(1, 1, 1)]]),
+      new Map(Object.values(paths).map((path) => [path, new Texture()])),
+      new Map([[63, "DecorationPrefab"]]),
+    );
+
+    const shader = {
+      vertexShader: ShaderLib.standard.vertexShader,
+      fragmentShader: ShaderLib.standard.fragmentShader,
+      uniforms: {},
+    };
+    batch.meshes[0].material.onBeforeCompile(shader as never, null as never);
+    expect(batch.meshes[0].material.customProgramCacheKey()).toContain("tiling-cells");
+    expect(shader.vertexShader).toContain("defined( USE_NORMALMAP )");
+    expect(shader.vertexShader).toContain("vNormalMapUv =");
+    expect(shader.vertexShader).toContain("vAoMapUv =");
+  });
+
   it("keeps zero-scale instance columns finite before they reach the GPU", () => {
     const transform = new Matrix4().compose(
       new Vector3(7, -3, 11),
@@ -200,6 +257,33 @@ describe("actor chunk culling", () => {
     expect(elements.every(Number.isFinite)).toBe(true);
   });
 
+  it("keeps a character silhouette at its authored orientation", () => {
+    const batch = new ActorBatch(new Scene());
+    const authored = new Matrix4().compose(
+      new Vector3(7, 2, -4),
+      new Quaternion().setFromEuler(new Euler(0.12, -1.17, 0.08)),
+      new Vector3(1, 1, 1),
+    );
+    const decoded = chunk("0:0:0", [[0, 0, 0]], 0);
+    decoded.matrices.set(authored.elements);
+    batch.build(
+      [decoded],
+      new Map([[1, [part({ mode: "translucent", characterSilhouette: true })]]]),
+      new Map([[ASSET_KEY, new BoxGeometry(1, 2, 1)]]),
+    );
+
+    const actual = batch.matrixAt(batch.meshes[0], 0, new Matrix4());
+    expect(actual).not.toBeNull();
+    actual!.elements.forEach((value, index) => expect(value).toBeCloseTo(authored.elements[index], 6));
+    expect(batch.meshes[0].renderOrder).toBe(0);
+    expect(batch.meshes[0].material.transparent).toBe(false);
+    expect(batch.meshes[0].layers.isEnabled(SHADOW_CASTER_LAYER)).toBe(false);
+
+    batch.makePreview(0.55);
+    expect(batch.meshes[0].material.transparent).toBe(false);
+    expect(batch.meshes[0].material.depthWrite).toBe(true);
+  });
+
   it("uploads stabilized matrices while retaining the actor's flat appearance", () => {
     const batch = new ActorBatch(new Scene());
     const decoded = chunk("0:0:0", [[0, 0, 0]], 0);
@@ -214,6 +298,68 @@ describe("actor chunk culling", () => {
     expect(Math.hypot(elements[4], elements[5], elements[6])).toBeCloseTo(1e-6, 12);
     expect(elements.every(Number.isFinite)).toBe(true);
     expect(batch.worldBounds()?.getSize(new Vector3()).y).toBeCloseTo(1e-6, 12);
+  });
+
+  it("reuses exact built layer bounds without exposing the cache", () => {
+    const { batch, camera } = twoChunkBatch();
+    const computeBounds = batch.meshes.map((mesh) => vi.spyOn(mesh, "computeBoundingBox"));
+
+    const first = batch.worldBounds();
+    expect(first?.min.toArray()).toEqual([-0.5, 0, -0.5]);
+    expect(first?.max.toArray()).toEqual([100.5, 1, 0.5]);
+    expect(computeBounds.every((spy) => spy.mock.calls.length === 0)).toBe(true);
+
+    // Culling and the editor only change instance visibility. BatchedMesh's old
+    // computeBoundingBox path ignored visibility too, so the extent stays put.
+    batch.updateCulling(look(camera, new Vector3(0, 0, 0)));
+    batch.setHiddenRecords([0]);
+    batch.setVisible(false);
+    first!.min.setScalar(-999);
+    first!.max.setScalar(-999);
+    expect(batch.worldBounds()?.min.toArray()).toEqual([-0.5, 0, -0.5]);
+    expect(batch.worldBounds()?.max.toArray()).toEqual([100.5, 1, 0.5]);
+    expect(computeBounds.every((spy) => spy.mock.calls.length === 0)).toBe(true);
+  });
+
+  it("matches Three's layer bounds for rotated and non-uniformly scaled instances", () => {
+    const batch = new ActorBatch(new Scene());
+    const transform = new Matrix4().compose(
+      new Vector3(7, -3, 11),
+      new Quaternion().setFromEuler(new Euler(0.37, -0.82, 0.19)),
+      new Vector3(2.5, 0.75, 4),
+    );
+    const decoded = chunk("0:0:0", [[0, 0, 0]], 0);
+    decoded.matrices.set(transform.elements);
+    batch.build(
+      [decoded],
+      new Map([[1, [part(), part({ mode: "masked", alphaTest: 0.5 })]]]),
+      new Map([[ASSET_KEY, new BoxGeometry(2, 3, 5).translate(1, 1.5, -2)]]),
+    );
+
+    const legacy = new Box3().makeEmpty();
+    for (const mesh of batch.meshes) {
+      mesh.computeBoundingBox();
+      if (mesh.boundingBox) legacy.union(mesh.boundingBox);
+    }
+    const cached = batch.worldBounds();
+    expect(cached).not.toBeNull();
+    expect(cached!.min.distanceTo(legacy.min)).toBeLessThan(1e-6);
+    expect(cached!.max.distanceTo(legacy.max)).toBeLessThan(1e-6);
+  });
+
+  it("resets cached bounds on rebuild, dispose, and an empty build", () => {
+    const batch = new ActorBatch(new Scene());
+    const geometry = new Map([[ASSET_KEY, new BoxGeometry(1, 1, 1).translate(0, 0.5, 0)]]);
+    const parts = new Map([[1, [part()]]]);
+    batch.build([chunk("0:0:0", [[40, 2, -3]], 0)], parts, geometry);
+    expect(batch.worldBounds()?.min.toArray()).toEqual([39.5, 2, -3.5]);
+
+    batch.build([], parts, geometry);
+    expect(batch.worldBounds()).toBeNull();
+    batch.build([chunk("0:0:0", [[-8, 4, 6]], 1)], parts, geometry);
+    expect(batch.worldBounds()?.max.toArray()).toEqual([-7.5, 5, 6.5]);
+    batch.dispose();
+    expect(batch.worldBounds()).toBeNull();
   });
 
   it("draws the chunk in front of the camera and drops the one behind", () => {

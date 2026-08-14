@@ -58,6 +58,7 @@ function surface(assetKey: string, overrides: Partial<AssetPart> = {}): AssetPar
     ormPacking: "ORM",
     tint: [1, 1, 1],
     unlit: false,
+    characterSilhouette: false,
     uvTiling: [1, 1],
     uvPan: [0, 0],
     mask: "",
@@ -173,6 +174,26 @@ describe("asset lookup", () => {
   it("carries the diffuse each part samples", () => {
     const lookup = buildAssetLookup(map([entry(4, [part("a", "BLEND_Opaque", "/Game/T.T")])]));
     expect(lookup.partsByItemId.get(4)).toEqual([surface("a", { diffuse: "/Game/T.T" })]);
+  });
+
+  it("marks only the two character meshes that are authored as team-colour silhouettes", () => {
+    const defendMesh = "/Game/PaperMan/Effects/Meshes/MS_KokonaShiki_S206.MS_KokonaShiki_S206";
+    const attackMesh = "/Game/PaperMan/Effects/Meshes/SM_Kanami_WZ_001.SM_Kanami_WZ_001";
+    const sharedAttackDiffuse = "/Game/PaperMan/Environment/Textures/Maps/Envi_PMUGC/T_Envi_UGC_Attack_01a_D.T_Envi_UGC_Attack_01a_D";
+    const zombieMesh = "/Game/PaperMan/PMUGC/Art/SceneAssets/Meshes/Mosa/ZombieNear.ZombieNear";
+    const lookup = buildAssetLookup(map([
+      entry(13, [part("defend", "BLEND_Translucent", "/Game/T_Defend.T_Defend", { mesh: defendMesh })]),
+      entry(14, [part("attack", "BLEND_Translucent", sharedAttackDiffuse, { mesh: attackMesh })]),
+      entry(93, [part("chase-respawn", "BLEND_Translucent", sharedAttackDiffuse, { mesh: attackMesh })]),
+      entry(154, [part("parkour-respawn", "BLEND_Translucent", sharedAttackDiffuse, { mesh: attackMesh })]),
+      entry(141, [part("zombie", "BLEND_Translucent", sharedAttackDiffuse, { mesh: zombieMesh })]),
+    ]));
+
+    expect(lookup.partsByItemId.get(13)?.[0].characterSilhouette).toBe(true);
+    expect(lookup.partsByItemId.get(14)?.[0].characterSilhouette).toBe(true);
+    expect(lookup.partsByItemId.get(93)?.[0].characterSilhouette).toBe(true);
+    expect(lookup.partsByItemId.get(154)?.[0].characterSilhouette).toBe(true);
+    expect(lookup.partsByItemId.get(141)?.[0].characterSilhouette).toBe(false);
   });
 
   it("skips entries without an integer ItemID", () => {

@@ -34,25 +34,6 @@ const UNREAL_RATE_UNITS = 1000;
 const FLAT_RAY = 0.01;
 const LN2 = Math.LN2;
 
-/**
- * The nearest the haze is allowed to begin, whatever the level says.
- *
- * A stated departure, like `WHITE_LIGHT`, and the reason is about what a UGC
- * map is made of rather than about the fog. The levels put their start distance
- * at 41 m (50 m for 晴天) and their density is such that 黄昏 reaches 8.5% at a
- * hundred metres -- which on the game's own scenery is a whisper, and on a wall
- * of near-black dyed blocks is the whole surface. A picture built out of blocks
- * has *no* light on its shaded side to speak of, so the haze is not tinting a
- * lit surface, it is the only thing in that region of the frame: eight per cent
- * of `(0.70, 0.31, 0.23)` over black is the dark orange a builder sees instead
- * of their own black.
- *
- * Pushing the start out rather than thinning the density is deliberate: the
- * density is what makes a distant skyline read as distant, and that is worth
- * keeping. What is worth losing is haze on the thing being built.
- */
-const FOG_NEAREST_START = 150;
-
 /** One fog layer, in the scene's own metres. */
 export interface FogLayer {
   /** Density per metre of ray at the layer's own height. */
@@ -93,7 +74,7 @@ export function sceneFogFrom(fog: EnvironmentFog): SceneFog {
   return {
     layers,
     inscattering: [...fog.inscattering],
-    startDistance: Math.max(fog.startDistance / CENTIMETRES_PER_METRE, FOG_NEAREST_START),
+    startDistance: fog.startDistance / CENTIMETRES_PER_METRE,
     maxOpacity: fog.maxOpacity,
   };
 }

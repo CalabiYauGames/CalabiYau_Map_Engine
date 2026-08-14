@@ -152,6 +152,7 @@ describe("sanitizeEnvironmentPreview", () => {
     // Up by default, which is the whole of the answer to "what does this map
     // look like": the game always has a sky and a ground, and its own renderer
     // is what this viewer is for.
+    expect(DEFAULT_ENVIRONMENT_PREVIEW).toEqual({ world: true });
     expect(sanitizeEnvironmentPreview(null)).toEqual(DEFAULT_ENVIRONMENT_PREVIEW);
     expect(sanitizeEnvironmentPreview({ world: "yes" })).toEqual(DEFAULT_ENVIRONMENT_PREVIEW);
   });

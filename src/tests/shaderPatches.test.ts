@@ -187,6 +187,7 @@ describe("applyAmbientOcclusion", () => {
     expect(shader.fragmentShader).toContain("reflectedLight.indirectDiffuse *= sceneAo;");
     expect(shader.fragmentShader).toContain("reflectedLight.indirectSpecular *= sceneAo;");
     expect(shader.fragmentShader).not.toContain("reflectedLight.directDiffuse *= sceneAo;");
+    expect(shader.fragmentShader).not.toContain("nearFade");
     expect(shader.fragmentShader).toContain(AO_ANCHOR);
   });
 });

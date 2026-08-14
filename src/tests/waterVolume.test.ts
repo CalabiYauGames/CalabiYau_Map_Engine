@@ -36,6 +36,7 @@ function surface(overrides: Partial<AssetPart> = {}): AssetPart {
     ormPacking: "ORM",
     tint: [1, 1, 1],
     unlit: false,
+    characterSilhouette: false,
     uvTiling: [1, 1],
     uvPan: [0, 0],
     mask: "",

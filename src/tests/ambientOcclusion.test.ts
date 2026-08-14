@@ -33,6 +33,10 @@ function uniformsOf(pass: AmbientOcclusion): Record<string, { value: unknown }> 
   return (pass as unknown as { occlusion: { uniforms: Record<string, { value: unknown }> } }).occlusion.uniforms;
 }
 
+function fragmentOf(pass: AmbientOcclusion): string {
+  return (pass as unknown as { occlusion: { fragmentShader: string } }).occlusion.fragmentShader;
+}
+
 describe("AmbientOcclusion.configure", () => {
   it("reads Unreal's centimetres as scene metres", () => {
     const pass = new AmbientOcclusion();
@@ -83,50 +87,40 @@ describe("AmbientOcclusion.configure", () => {
   });
 });
 
-describe("the near fade, which is this viewer's and not the level's", () => {
-  const near = (pass: AmbientOcclusion) => uniformsOf(pass).nearFade.value as { x: number; y: number };
+describe("the level's far fade", () => {
   /** What the shader computes: 0 = no occlusion here, 1 = full. */
   const strength = (pass: AmbientOcclusion, metres: number) => {
-    const { x, y } = near(pass);
     const far = uniformsOf(pass).fade.value as { x: number; y: number };
     const away = Math.min(1, Math.max(0, (metres - far.x) * far.y));
-    const close = 1 - Math.min(1, Math.max(0, (metres - x) * y));
-    return 1 - Math.max(away, close);
+    return 1 - away;
   };
 
-  it("leaves the near field alone and comes up to full further out", () => {
-    // The radius is a world distance, so its footprint on screen grows without
-    // limit as a surface approaches -- and every error this estimator makes,
-    // above all the silhouette normals a build standing against the sky is
-    // mostly made of, grows with it.
+  it("keeps contact occlusion at full strength throughout the near field", () => {
     const pass = new AmbientOcclusion();
     pass.configure(gameOcclusion());
-    expect(strength(pass, 2)).toBeCloseTo(0, 6);
-    expect(strength(pass, 10)).toBeCloseTo(0, 6);
-    expect(strength(pass, 19)).toBeGreaterThan(0.3);
-    expect(strength(pass, 19)).toBeLessThan(0.7);
+    expect(strength(pass, 0)).toBeCloseTo(1, 6);
+    expect(strength(pass, 2)).toBeCloseTo(1, 6);
+    expect(strength(pass, 12)).toBeCloseTo(1, 6);
+    expect(strength(pass, 26)).toBeCloseTo(1, 6);
     expect(strength(pass, 30)).toBeCloseTo(1, 6);
     pass.dispose();
   });
 
-  it("still hands the distance back to Unreal's own fade", () => {
+  it("fades over the cooked distance and radius", () => {
     const pass = new AmbientOcclusion();
     pass.configure(gameOcclusion());
     // 140 m out and 50 m of falloff, from this level's own numbers.
     expect(strength(pass, 140)).toBeCloseTo(1, 6);
+    expect(strength(pass, 165)).toBeCloseTo(0.5, 6);
     expect(strength(pass, 190)).toBeCloseTo(0, 6);
     pass.dispose();
   });
 
-  it("gives way to a level whose own fade starts closer than it does", () => {
-    // Otherwise the two would cross and the pass would run over a band that is
-    // faded out at both ends and occluded nowhere.
-    const post = gameOcclusion();
-    post.ambientOcclusion.fadeDistance = 1500;
+  it("contains no viewer-only near fade", () => {
     const pass = new AmbientOcclusion();
-    pass.configure(post);
-    expect(near(pass).x).toBeLessThan(15);
-    expect(strength(pass, 15)).toBeGreaterThan(0);
+    pass.configure(gameOcclusion());
+    expect(uniformsOf(pass)).not.toHaveProperty("nearFade");
+    expect(fragmentOf(pass)).not.toContain("nearFade");
     pass.dispose();
   });
 });

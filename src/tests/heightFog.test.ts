@@ -47,9 +47,8 @@ describe("sceneFogFrom", () => {
   it("puts the heights and distances in metres", () => {
     const fog = sceneFogFrom(DUSK);
     expect(fog.layers[0].height).toBeCloseTo(42.35, 12);
-    // The level says 41.4 m; `FOG_NEAREST_START` holds the haze off until 150,
-    // which is a stated departure -- see the constant for why a UGC map needs it.
-    expect(fog.startDistance).toBeCloseTo(150, 12);
+    expect(fog.startDistance).toBeCloseTo(41.4285, 12);
+    expect(sceneFogFrom({ ...DUSK, startDistance: 5000 }).startDistance).toBeCloseTo(50, 12);
   });
 
   it("offsets the second layer from the first rather than from the ground", () => {
@@ -67,13 +66,9 @@ describe("fogOpacity", () => {
   const fog = sceneFogFrom(DUSK);
 
   it("leaves everything inside the start distance completely clear", () => {
-    // A hundred and fifty metres, which is most of any map: what is being built
-    // has to stay untouched. On a wall of near-black dyed blocks there is no lit
-    // surface for the haze to tint, so it *is* the surface, and the level's own
-    // 41 m put dark orange over a builder's own black at every useful range.
-    expect(fogOpacity(fog, [0, 0, 0], [0, 0, -100])).toBe(0);
-    expect(fogOpacity(fog, [0, 0, 0], [0, 0, -150])).toBe(0);
-    expect(fogOpacity(fog, [0, 0, 0], [0, 0, -160])).toBeGreaterThan(0);
+    expect(fogOpacity(fog, [0, 0, 0], [0, 0, -41])).toBe(0);
+    expect(fogOpacity(fog, [0, 0, 0], [0, 0, -fog.startDistance])).toBe(0);
+    expect(fogOpacity(fog, [0, 0, 0], [0, 0, -42])).toBeGreaterThan(0);
   });
 
   it("thickens with distance, and never past the level's own ceiling", () => {
@@ -145,8 +140,7 @@ describe("the start distance, on a ray that climbs", () => {
     // what made the dusk sky read as one flat sheet of orange rather than as a
     // haze along the horizon.
     const zenith = skyFogOpacity(dusk, 2, 1);
-    expect(zenith).toBeLessThan(0.05);
-    expect(zenith).toBeGreaterThan(0.02);
+    expect(zenith).toBeCloseTo(0.0775451, 6);
     // The horizon is untouched: a level ray never climbs out of anything.
     expect(skyFogOpacity(dusk, 2, 0.0001)).toBeCloseTo(dusk.maxOpacity, 6);
   });
@@ -157,7 +151,7 @@ describe("the start distance, on a ray that climbs", () => {
     // it must not have moved.
     const dusk = sceneFogFrom(DUSK);
     const level = fogOpacity(dusk, [0, 2, 0], [0, 2, -200]);
-    expect(level).toBeCloseTo(0.0727, 3);
+    expect(level).toBeCloseTo(0.212873, 6);
   });
 
   it("fogs a climbing surface less than a level one at the same range", () => {
@@ -174,6 +168,6 @@ describe("the start distance, on a ray that climbs", () => {
     // it buys far less: the head factor is 2^(-0.002 * 41), a couple of per
     // cent, against the quarter it takes off the dusk zenith.
     const overcast = sceneFogFrom(OVERCAST);
-    expect(skyFogOpacity(overcast, 2, 1)).toBeCloseTo(0.0140, 3);
+    expect(skyFogOpacity(overcast, 2, 1)).toBeCloseTo(0.0163066, 6);
   });
 });

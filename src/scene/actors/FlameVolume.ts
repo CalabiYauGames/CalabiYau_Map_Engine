@@ -37,9 +37,15 @@ export function isFlameShell(flame: SurfaceFlame | null): boolean {
  *
  * Three terms, all measured rather than guessed.
  *
- * The noise is sampled at `(uv + pan * t) / tiling`, and the divide is the
- * whole reason this patch builds its own coordinate instead of taking the one
- * `applyCellTiling` writes. `FireTexUV_Tiling` is the *size* of a tile, not a
+ * The noise is sampled at `(uv * surface cells + pan * t) / tiling`, and the
+ * divide is the whole reason this patch builds its own coordinate instead of
+ * taking the one `applyCellTiling` writes. The instance scale is still part of
+ * it: stretching a hazard volume must reveal more noise, otherwise one soft
+ * lobe is stretched over the whole wall and the animation appears to slow down.
+ * The raw mesh V remains separate for the falloff below, so the flame has one
+ * foot and one head rather than restarting at every cell.
+ *
+ * `FireTexUV_Tiling` is the *size* of a tile, not a
  * repeat count: the sibling master `M_UGC_Water` spells the same parameter as
  * `BaseTex UV Tiling` = 400, and four hundred repeats across a ground plane is
  * meaningless where four metres a repeat is what the water visibly does. At
@@ -90,6 +96,36 @@ const FLAME_UNIFORMS = /* glsl */ `
 	uniform float uvTime;
 	void main() {`;
 
+/** Noise UV after the instance's non-uniform scale, separate from the falloff UV. */
+export const FLAME_UV_VARYING = "varying vec2 vFlameUv;";
+
+const INSTANCE_FLAME_CELLS = /* glsl */ `
+		vec3 flameScale = vec3(
+			max( length( batchingMatrix[ 0 ].xyz ), 1e-4 ),
+			max( length( batchingMatrix[ 1 ].xyz ), 1e-4 ),
+			max( length( batchingMatrix[ 2 ].xyz ), 1e-4 )
+		);
+		vec3 flameFacing = abs( normal );
+		vec2 flameCells = flameFacing.x >= flameFacing.y && flameFacing.x >= flameFacing.z
+			? vec2( flameScale.z, flameScale.y )
+			: flameFacing.y >= flameFacing.z
+				? vec2( flameScale.x, flameScale.z )
+				: vec2( flameScale.x, flameScale.y );`;
+
+const MESH_FLAME_CELLS = /* glsl */ `
+		vec2 flameCells = vec2( 1.0 );`;
+
+function flameVertexPatch(tileByInstanceScale: boolean): string {
+  return /* glsl */ `
+	#include <batching_vertex>
+	vFlameUv = uv;
+	#if defined( USE_BATCHING ) && defined( USE_MAP )
+${tileByInstanceScale ? INSTANCE_FLAME_CELLS : MESH_FLAME_CELLS}
+		vFlameUv *= flameCells;
+	#endif
+`;
+}
+
 /**
  * Guarded on `USE_MAP` because a viewer without the texture library has no
  * noise to sample and no `map` sampler declared to sample it with. One is the
@@ -100,7 +136,7 @@ const FLAME_UNIFORMS = /* glsl */ `
 const FLAME_FRAGMENT = /* glsl */ `
 	float flameLevel = 1.0;
 	#ifdef USE_MAP
-		vec2 flameUv = ( vActorUv + flamePan * uvTime ) / flameTiling;
+		vec2 flameUv = ( vFlameUv + flamePan * uvTime ) / flameTiling;
 		flameLevel = pow( clamp( texture2D( map, flameUv ).r, 0.0, 1.0 ), flameContrast );
 	#endif
 	diffuseColor.rgb = flameLevel < 0.5
@@ -112,8 +148,20 @@ const FLAME_FRAGMENT = /* glsl */ `
 export const FLAME_FRAGMENT_ANCHOR = "#include <alphamap_fragment>";
 
 /** Rewrite one material's stages to draw the skirt of a hazard volume. */
-export function applyFlameShell(shader: { vertexShader: string; fragmentShader: string }): void {
+export function applyFlameShell(
+  shader: { vertexShader: string; fragmentShader: string },
+  tileByInstanceScale = true,
+): void {
   applyActorUv(shader);
+  if (!shader.vertexShader.includes(FLAME_UV_VARYING)) {
+    shader.vertexShader = shader.vertexShader
+      .replace("void main() {", `${FLAME_UV_VARYING}\nvoid main() {`)
+      .replace("#include <batching_vertex>", flameVertexPatch(tileByInstanceScale));
+    shader.fragmentShader = shader.fragmentShader.replace(
+      "void main() {",
+      `${FLAME_UV_VARYING}\nvoid main() {`,
+    );
+  }
   shader.fragmentShader = shader.fragmentShader
     .replace("void main() {", FLAME_UNIFORMS)
     .replace(FLAME_FRAGMENT_ANCHOR, FLAME_FRAGMENT_ANCHOR + FLAME_FRAGMENT);

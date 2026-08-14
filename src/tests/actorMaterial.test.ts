@@ -31,6 +31,7 @@ function surface(overrides: Partial<AssetPart> = {}): AssetPart {
     ormPacking: "ORM",
     tint: [1, 1, 1],
     unlit: false,
+    characterSilhouette: false,
     uvTiling: [1, 1],
     uvPan: [0, 0],
     mask: "",
@@ -346,6 +347,54 @@ describe("actor materials", () => {
     it("leaves a lit surface white so its instance paint shows", () => {
       expect(createActorMaterial(surface()).color.getHex()).toBe(0xffffff);
     });
+
+    it("draws a character silhouette as an unlit, self-occluding flat colour", () => {
+      const map = new Texture();
+      const silhouette = surface({
+        mode: "translucent",
+        opacity: 1,
+        diffuse: "/Game/T_Attack.T_Attack",
+        characterSilhouette: true,
+      });
+      const material = createActorMaterial(silhouette, { map });
+
+      expect(material).toBeInstanceOf(MeshBasicMaterial);
+      expect(material.map).toBe(map);
+      expect(material.transparent).toBe(false);
+      expect(material.opacity).toBe(1);
+      expect(material.depthWrite).toBe(true);
+      expect(material.customProgramCacheKey()).toContain("actors:unlit:");
+      expect(material.customProgramCacheKey()).not.toContain("sun");
+      expect(material.customProgramCacheKey()).not.toContain("fog");
+
+      const shader = {
+        ...stockShader("basic"),
+        uniforms: {} as Record<string, { value: unknown }>,
+      };
+      material.onBeforeCompile(shader as never, null as never);
+      expect(shader.fragmentShader).not.toContain("fogOpacityOf");
+    });
+
+    it("keeps a placement silhouette self-occluding while it fades", () => {
+      const material = createActorMaterial(surface({
+        mode: "translucent",
+        opacity: 1,
+        characterSilhouette: true,
+      }));
+      applyPreviewOpacity(material, 0.55, true);
+      expect(material.transparent).toBe(false);
+      expect(material.depthWrite).toBe(true);
+      expect(material.customProgramCacheKey()).toContain("preview-self-occluding");
+
+      const shader = {
+        ...stockShader("basic"),
+        uniforms: {} as Record<string, { value: unknown }>,
+      };
+      material.onBeforeCompile(shader as never, null as never);
+      expect(shader.fragmentShader).toContain("dot( gl_FragCoord.xy");
+      expect(shader.fragmentShader).toContain("diffuseColor.a = 1.0;");
+    });
+
   });
 
   describe("the scroll clock", () => {
@@ -368,6 +417,7 @@ describe("actor materials", () => {
         { ...base, diffuse: "/Game/U.U" },
         { ...base, mode: "masked" as const, alphaTest: 0.5 },
         { ...base, unlit: true },
+        { ...base, characterSilhouette: true },
         { ...base, tint: [2, 1, 1] as [number, number, number] },
         { ...base, uvTiling: [6, 3] as [number, number] },
         { ...base, uvPan: [0.12, 0.67] as [number, number] },

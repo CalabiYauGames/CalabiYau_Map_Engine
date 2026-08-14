@@ -160,6 +160,7 @@ function markerSurface(category: string | undefined, cage: boolean): AssetPart {
     rangeFade: null,
     tint: cage ? [tint[0] * MARKER_CAGE_GAIN, tint[1] * MARKER_CAGE_GAIN, tint[2] * MARKER_CAGE_GAIN] : tint,
     unlit: true,
+    characterSilhouette: false,
     uvTiling: [1, 1],
     uvPan: [0, 0],
   };
@@ -241,6 +242,8 @@ function expandByInstance(target: Box3, local: Box3, matrix: Matrix4): void {
 interface Layer {
   mesh: BatchedMesh;
   material: ActorMaterial;
+  /** Whether preview fading must retain the character mesh's self-occlusion. */
+  characterSilhouette: boolean;
   /**
    * Whether a pointer can pick this layer's instances.
    *
@@ -270,10 +273,13 @@ interface LayerPlan {
 /**
  * Whether stretching an actor should repeat its surface once per world cell.
  *
- * Base atoms are authored as repeatable building material. Item 7 is the one
- * stretchable plane catalogued as a function prefab. Every other prefab is a
- * complete UV-unwrapped object: multiplying those UVs by its instance scale
- * repeats arbitrary atlas regions across doors, signs and decorations.
+ * Base atoms are authored as repeatable building material. Trigger components
+ * are stretchable volumes even when their item is catalogued as a decoration:
+ * glass is the important case, with diffuse, normal and packed surface detail
+ * that must retain their density when a one-metre cube becomes a wall. Item 7
+ * is the one stretchable plane catalogued as a function prefab. Every other
+ * prefab is a complete UV-unwrapped object: multiplying those UVs by its
+ * instance scale repeats arbitrary atlas regions across doors and signs.
  *
  * When the optional catalog is missing or has no row for an item, the baked
  * component name is the remaining source of that intent. Atom, trigger and
@@ -285,6 +291,7 @@ export function tilesByInstanceScale(
   categoryByItemId: ReadonlyMap<number, string> | null,
   component?: string,
 ): boolean {
+  if (component === "TriggerComponent") return true;
   const category = categoryByItemId?.get(itemId);
   if (category !== undefined) return category === "BaseAtom" || itemId === 7;
   return component === "AtomComponent" || component === "TriggerComponent" || component === "PlaneComponent";
@@ -312,6 +319,8 @@ export class ActorBatch {
   /** `layers`' meshes minus the range readouts; see `pickableMeshes`. */
   private pickable: BatchedMesh[] = [];
   private chunks: ActorChunkRange[] = [];
+  /** Exact layer bounds captured once after the batch is built. */
+  private readonly builtBounds = new Box3().makeEmpty();
   private instances = 0;
   private assets = 0;
   private markers = 0;
@@ -421,15 +430,20 @@ export class ActorBatch {
       }, pivot, plan.tileByInstanceScale);
       const mesh = new BatchedMesh(plan.count, vertexBudget, indexBudget, material);
       mesh.name = `actors:${key}`;
-      if (isShapeless(plan.surface)) {
+      const blended = isBlended(plan.surface.mode) && !plan.surface.characterSilhouette;
+      if (plan.surface.characterSilhouette) {
+        mesh.renderOrder = DRAW_ORDER.opaque;
+      } else if (isShapeless(plan.surface)) {
         mesh.renderOrder = SHAPELESS_DRAW_ORDER;
         mesh.setCustomSort(sortFrontToBack);
       } else {
         mesh.renderOrder = DRAW_ORDER[plan.surface.mode];
       }
-      if (!isBlended(plan.surface.mode)) {
+      if (!blended) {
         mesh.layers.enable(DEPTH_PREPASS_LAYER);
-        mesh.layers.enable(SHADOW_CASTER_LAYER);
+        // These character markers were authored translucent and did not cast a
+        // shadow. Solid colour/depth semantics should not change that intent.
+        if (!plan.surface.characterSilhouette) mesh.layers.enable(SHADOW_CASTER_LAYER);
       }
       // A solid layer hands its culling to `updateCulling` and gives up three's
       // own, which is the whole point of the chunk ranges below: three tests
@@ -441,7 +455,7 @@ export class ActorBatch {
       // depth order, and that order is exactly what three's loop is computing;
       // it also skips whatever this has already hidden, so it still gets the
       // chunk cull, it just pays for the walk.
-      if (!isBlended(plan.surface.mode)) {
+      if (!blended) {
         mesh.perObjectFrustumCulled = false;
         mesh.sortObjects = false;
       }
@@ -450,6 +464,7 @@ export class ActorBatch {
       layers.set(key, {
         mesh,
         material,
+        characterSilhouette: plan.surface.characterSilhouette,
         // A range readout is the one surface a pointer has to pass through.
         // `rangeFade` is what marks one, and it is part of `surfaceKey`, so a
         // readout always has a layer of its own to leave out.
@@ -529,8 +544,17 @@ export class ActorBatch {
     }
 
     this.layers = [...layers.values()];
-    for (const layer of this.layers) this.scene.add(layer.mesh);
+    // Capture the same BatchedMesh bounds worldBounds used to recompute every
+    // frame. Keeping Three's calculation here makes shadow fitting and camera
+    // framing numerically identical while paying the O(instances) walk once.
+    const builtBounds = new Box3().makeEmpty();
+    for (const layer of this.layers) {
+      layer.mesh.computeBoundingBox();
+      if (layer.mesh.boundingBox) builtBounds.union(layer.mesh.boundingBox);
+      this.scene.add(layer.mesh);
+    }
     this.chunks = chunks;
+    this.builtBounds.copy(builtBounds);
     // Every instance starts visible, which is what a batch is built as, so the
     // culler starts from "all drawn" and only has to publish the difference.
     this.chunkVisible = new Uint8Array(chunks.length).fill(1);
@@ -600,12 +624,9 @@ export class ActorBatch {
 
   /** The world-space extent of everything drawn, or null when nothing is. */
   worldBounds(): Box3 | null {
-    const total = new Box3().makeEmpty();
-    for (const layer of this.layers) {
-      layer.mesh.computeBoundingBox();
-      if (layer.mesh.boundingBox) total.union(layer.mesh.boundingBox);
-    }
-    return total.isEmpty() ? null : total;
+    // Return a copy so callers cannot corrupt the cache shared by shadow fitting
+    // and camera framing.
+    return this.builtBounds.isEmpty() ? null : this.builtBounds.clone();
   }
 
   /**
@@ -783,7 +804,7 @@ export class ActorBatch {
    */
   makePreview(opacity: number): void {
     for (const layer of this.layers) {
-      applyPreviewOpacity(layer.material, opacity);
+      applyPreviewOpacity(layer.material, opacity, layer.characterSilhouette);
       layer.mesh.renderOrder = SHAPELESS_DRAW_ORDER + 1;
       layer.mesh.layers.disable(DEPTH_PREPASS_LAYER);
       layer.mesh.layers.disable(SHADOW_CASTER_LAYER);
@@ -802,6 +823,7 @@ export class ActorBatch {
     this.layers = [];
     this.pickable = [];
     this.chunks = [];
+    this.builtBounds.makeEmpty();
     this.chunkVisible = new Uint8Array(0);
     this.recordPrefix = null;
     this.visible = 0;

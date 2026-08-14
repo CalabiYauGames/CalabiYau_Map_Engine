@@ -13,7 +13,13 @@
 import { describe, expect, it } from "vitest";
 import { Color, MeshBasicMaterial, ShaderLib, Texture, Vector2 } from "three";
 import type { AssetPart, SurfaceFlame } from "../api/loadAssetMap";
-import { applyFlameShell, flameUniforms, FLAME_FRAGMENT_ANCHOR, isFlameShell } from "../scene/actors/FlameVolume";
+import {
+  applyFlameShell,
+  flameUniforms,
+  FLAME_FRAGMENT_ANCHOR,
+  FLAME_UV_VARYING,
+  isFlameShell,
+} from "../scene/actors/FlameVolume";
 import { createActorMaterial, surfaceKey } from "../scene/actors/ActorMaterial";
 import { ACTOR_UV_VARYING } from "../scene/surfaceCommon";
 
@@ -49,6 +55,7 @@ function surface(overrides: Partial<AssetPart> = {}): AssetPart {
     ormPacking: "ORM",
     tint: [1, 1, 1],
     unlit: false,
+    characterSilhouette: false,
     uvTiling: [1, 1],
     uvPan: [0, 0],
     mask: "",
@@ -155,12 +162,32 @@ describe("applyFlameShell", () => {
     // -- a fine speckle, against the one soft blob the game shows.
     const shader = stockShader();
     applyFlameShell(shader);
-    expect(shader.fragmentShader).toContain("vec2 flameUv = ( vActorUv + flamePan * uvTime ) / flameTiling;");
+    expect(shader.fragmentShader).toContain("vec2 flameUv = ( vFlameUv + flamePan * uvTime ) / flameTiling;");
     expect(shader.fragmentShader).toContain("texture2D( map, flameUv ).r");
-    // Not the cell-tiled varying: that one multiplies, and it is also scaled by
-    // the instance's own size, which would repeat a stretched block's flame
-    // per cell instead of stretching it as the game's material does.
+    // Not three's map varying: the flame divides by a tile size while ordinary
+    // surfaces multiply by a repeat count.
     expect(shader.fragmentShader).not.toContain("texture2D( map, vMapUv )");
+  });
+
+  it("keeps noise density stable when a hazard volume is scaled", () => {
+    const shader = stockShader();
+    applyFlameShell(shader);
+    expect(shader.vertexShader).toContain(FLAME_UV_VARYING);
+    expect(shader.vertexShader).toContain("length( batchingMatrix[ 0 ].xyz )");
+    expect(shader.vertexShader).toContain("vFlameUv *= flameCells;");
+    // The fade must still run once over the whole stretched volume. Using the
+    // scaled varying here would make a new flame head at every metre.
+    expect(shader.fragmentShader).toContain(
+      "diffuseColor.a *= clamp( vActorUv.y * flameGradient.x + flameGradient.y, 0.0, 1.0 );",
+    );
+    expect(shader.fragmentShader).not.toContain("vFlameUv.y * flameGradient.x");
+  });
+
+  it("can preserve mesh UVs for a non-stretchable prefab program", () => {
+    const shader = stockShader();
+    applyFlameShell(shader, false);
+    expect(shader.vertexShader).toContain("vec2 flameCells = vec2( 1.0 );");
+    expect(shader.vertexShader).not.toContain("length( batchingMatrix[ 0 ].xyz )");
   });
 
   it("opens the noise back out before it drives the ramp", () => {
@@ -196,6 +223,7 @@ describe("applyFlameShell", () => {
     applyFlameShell(twice);
     applyFlameShell(twice);
     expect(twice.vertexShader.split(ACTOR_UV_VARYING).length - 1).toBe(1);
+    expect(twice.vertexShader.split(FLAME_UV_VARYING).length - 1).toBe(1);
     expect(twice.vertexShader).toBe(once.vertexShader);
   });
 });

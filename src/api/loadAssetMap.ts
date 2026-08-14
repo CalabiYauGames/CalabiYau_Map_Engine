@@ -47,6 +47,8 @@ export interface AssetPart {
   tint: [number, number, number];
   /** Whether the surface is unlit and outputs its colour directly. */
   unlit: boolean;
+  /** Whether this character mesh is drawn as a flat, solid-colour silhouette. */
+  characterSilhouette: boolean;
   uvTiling: [number, number];
   /** Texture scroll in UV units per second; zero for a still surface. */
   uvPan: [number, number];
@@ -299,6 +301,12 @@ const RANGE_FADE: [number, number] = [10, 28];
  */
 const RANGE_VOLUME_OPACITY = 0.22;
 
+/** Character meshes authored as flat team-colour silhouettes. */
+const CHARACTER_SILHOUETTE_MESHES = new Set([
+  "/Game/PaperMan/Effects/Meshes/MS_KokonaShiki_S206.MS_KokonaShiki_S206",
+  "/Game/PaperMan/Effects/Meshes/SM_Kanami_WZ_001.SM_Kanami_WZ_001",
+]);
+
 function pair(value: unknown, fallback: [number, number]): [number, number] {
   return Array.isArray(value) && value.length >= 2 && value.slice(0, 2).every((part) => Number.isFinite(part))
     ? [Number(value[0]), Number(value[1])]
@@ -379,6 +387,7 @@ function waterOf(water: PartWater | null | undefined): SurfaceWater | null {
 function surfaceOf(part: MeshPlacement): AssetPart {
   const mode = SURFACE_MODES[part.blendMode] ?? "opaque";
   const unlit = part.unlit === true;
+  const characterSilhouette = CHARACTER_SILHOUETTE_MESHES.has(part.mesh);
   const diffuse = typeof part.diffuse === "string" ? part.diffuse : "";
   const mask = typeof part.mask === "string" ? part.mask : "";
   // The alpha channel of the tint is the emitter's own, and multiplies the
@@ -408,6 +417,7 @@ function surfaceOf(part: MeshPlacement): AssetPart {
     ormPacking: part.ormPacking === "RMO" ? "RMO" : "ORM",
     tint: tintOf(part, unlit),
     unlit,
+    characterSilhouette,
     uvTiling: pair(part.uvTiling, [1, 1]),
     uvPan: pair(part.uvPan, [0, 0]),
     mask,
