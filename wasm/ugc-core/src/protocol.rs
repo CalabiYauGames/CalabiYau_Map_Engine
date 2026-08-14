@@ -19,9 +19,12 @@ const COMPILE_RESPONSE: u8 = 0x81;
 const BUILD_RESPONSE: u8 = 0x82;
 const ERROR_RESPONSE: u8 = 0xff;
 const MAX_PROTOCOL_ENTRIES: usize = 1_000_000;
-const MAX_PROTOCOL_VALUES: usize = MAX_PROTOCOL_ENTRIES * 3;
+const MAX_ACTOR_SPECS: usize = 2_000_000;
+const MAX_ACTOR_EDITS: usize = 2_000_000;
+const MAX_PROTOCOL_VALUES: usize = MAX_ACTOR_SPECS * 3;
 const MAX_BATCHES: usize = 1_024;
 const MAX_STRING_UNITS: usize = 1_000_000;
+const MAX_REQUEST_PAYLOAD_BYTES: usize = 768 * 1024 * 1024;
 
 #[repr(u16)]
 #[derive(Clone, Copy)]
@@ -86,33 +89,40 @@ fn decode_error(error: Error, build: bool) -> BoundaryError {
     BoundaryError::new(code, i64::from(error.code), error.a)
 }
 
-fn frame(kind: u8, payload: Writer) -> core::result::Result<Vec<u8>, BoundaryError> {
-    let payload = payload.into_inner();
-    let payload_length = u32::try_from(payload.len())
-        .map_err(|_| BoundaryError::new(BoundaryCode::Internal, as_i64(payload.len()), 0))?;
-    let mut output = Writer::with_capacity(HEADER_SIZE.saturating_add(payload.len()));
+fn frame_writer(kind: u8, payload_capacity: usize) -> core::result::Result<Writer, BoundaryError> {
+    let mut output = Writer::with_capacity(HEADER_SIZE.saturating_add(payload_capacity));
     output
         .write_bytes(MAGIC)
         .and_then(|_| output.write_u16(VERSION))
         .and_then(|_| output.write_u8(kind))
         .and_then(|_| output.write_u8(0))
-        .and_then(|_| output.write_u32(payload_length))
-        .and_then(|_| output.write_bytes(&payload))
+        .and_then(|_| output.write_u32(0))
         .map_err(|error| map_binary_error(error, false))?;
-    Ok(output.into_inner())
+    Ok(output)
+}
+
+fn finish_frame(output: Writer) -> core::result::Result<Vec<u8>, BoundaryError> {
+    let mut bytes = output.into_inner();
+    let payload_length = bytes.len().saturating_sub(HEADER_SIZE);
+    let payload_length = u32::try_from(payload_length)
+        .map_err(|_| BoundaryError::new(BoundaryCode::Internal, as_i64(payload_length), 0))?;
+    bytes[8..12].copy_from_slice(&payload_length.to_le_bytes());
+    Ok(bytes)
 }
 
 fn error_frame(error: BoundaryError) -> Vec<u8> {
-    let mut payload = Writer::with_capacity(18);
-    if payload
+    let Ok(mut output) = frame_writer(ERROR_RESPONSE, 18) else {
+        return Vec::new();
+    };
+    if output
         .write_u16(error.code as u16)
-        .and_then(|_| payload.write_i64(error.a))
-        .and_then(|_| payload.write_i64(error.b))
+        .and_then(|_| output.write_i64(error.a))
+        .and_then(|_| output.write_i64(error.b))
         .is_err()
     {
         return Vec::new();
     }
-    frame(ERROR_RESPONSE, payload).unwrap_or_default()
+    finish_frame(output).unwrap_or_default()
 }
 
 fn limited_count(reader: &mut Reader<'_>, maximum: usize, item_size: usize) -> Result<usize> {
@@ -148,10 +158,17 @@ fn reserved_vec<T>(count: usize) -> Result<Vec<T>> {
     Ok(values)
 }
 
-fn read_blob<'a>(reader: &mut Reader<'a>) -> Result<&'a [u8]> {
+fn read_blob<'a>(reader: &mut Reader<'a>, maximum: usize) -> Result<&'a [u8]> {
     let raw = reader.read_u32()?;
     let length =
         usize::try_from(raw).map_err(|_| Error::new(ErrorCode::SizeOverflow, i64::from(raw), 0))?;
+    if length > maximum {
+        return Err(Error::new(
+            ErrorCode::CountLimit,
+            as_i64(length),
+            as_i64(maximum),
+        ));
+    }
     reader.read_bytes(length)
 }
 
@@ -334,7 +351,7 @@ fn read_actor(reader: &mut Reader<'_>) -> Result<ActorSpec> {
 
 fn read_actors(reader: &mut Reader<'_>) -> Result<Vec<ActorSpec>> {
     // Axis-aligned transform (16), item ID (8), and option mask (1).
-    let count = limited_count(reader, MAX_PROTOCOL_ENTRIES, 25)?;
+    let count = limited_count(reader, MAX_ACTOR_SPECS, 25)?;
     let mut actors = reserved_vec(count)?;
     for _ in 0..count {
         actors.push(read_actor(reader)?);
@@ -360,7 +377,7 @@ fn read_links(reader: &mut Reader<'_>) -> Result<Links> {
 }
 
 fn read_actor_edits(reader: &mut Reader<'_>) -> Result<Vec<ActorEdit>> {
-    let count = limited_count(reader, MAX_PROTOCOL_ENTRIES, 9)?;
+    let count = limited_count(reader, MAX_ACTOR_EDITS, 9)?;
     let mut edits = reserved_vec(count)?;
     for _ in 0..count {
         let index = reader.read_f64()?;
@@ -542,34 +559,39 @@ fn write_map_links(writer: &mut Writer, links: &MapLinks) -> Result<()> {
 }
 
 fn compile_response(output: CompileOutput) -> core::result::Result<Vec<u8>, BoundaryError> {
-    let mut payload = Writer::new();
+    let capacity = output
+        .actors
+        .len()
+        .saturating_add(output.nav.len())
+        .saturating_add(512);
+    let mut response = frame_writer(COMPILE_RESPONSE, capacity)?;
     let result: Result<()> = (|| {
-        payload.write_u8(output.game_mode)?;
-        payload.write_i32(output.file_version)?;
-        payload.write_u8(output.map_size)?;
-        payload.write_u32(output.actor_count)?;
-        payload.write_u32(output.distinct_item_id_count)?;
-        payload.write_u32(output.tile_count)?;
-        payload.write_u32(output.triangle_count)?;
-        payload.write_i32(output.sky_level_name_index)?;
-        payload.write_i32(output.ground_name_index)?;
-        payload.write_bytes(&output.source_sha256)?;
-        payload.write_bytes(&output.scene_key)?;
-        payload.write_bytes(&output.actor_sha)?;
-        payload.write_bytes(&output.nav_sha)?;
-        write_utf16(&mut payload, &output.map_name)?;
-        write_bounds(&mut payload, output.origin_bounds)?;
-        write_bounds(&mut payload, output.actor_bounds)?;
-        write_bounds(&mut payload, output.scene_bounds)?;
+        response.write_u8(output.game_mode)?;
+        response.write_i32(output.file_version)?;
+        response.write_u8(output.map_size)?;
+        response.write_u32(output.actor_count)?;
+        response.write_u32(output.distinct_item_id_count)?;
+        response.write_u32(output.tile_count)?;
+        response.write_u32(output.triangle_count)?;
+        response.write_i32(output.sky_level_name_index)?;
+        response.write_i32(output.ground_name_index)?;
+        response.write_bytes(&output.source_sha256)?;
+        response.write_bytes(&output.scene_key)?;
+        response.write_bytes(&output.actor_sha)?;
+        response.write_bytes(&output.nav_sha)?;
+        write_utf16(&mut response, &output.map_name)?;
+        write_bounds(&mut response, output.origin_bounds)?;
+        write_bounds(&mut response, output.actor_bounds)?;
+        write_bounds(&mut response, output.scene_bounds)?;
         match output.nav_bounds {
             Some(bounds) => {
-                payload.write_u8(1)?;
-                write_bounds(&mut payload, bounds)?;
+                response.write_u8(1)?;
+                write_bounds(&mut response, bounds)?;
             }
-            None => payload.write_u8(0)?,
+            None => response.write_u8(0)?,
         }
-        write_map_links(&mut payload, &output.links)?;
-        payload.write_u32(u32::try_from(output.custom_params.len()).map_err(|_| {
+        write_map_links(&mut response, &output.links)?;
+        response.write_u32(u32::try_from(output.custom_params.len()).map_err(|_| {
             Error::new(
                 ErrorCode::SizeOverflow,
                 as_i64(output.custom_params.len()),
@@ -577,21 +599,21 @@ fn compile_response(output: CompileOutput) -> core::result::Result<Vec<u8>, Boun
             )
         })?)?;
         for (index, values) in &output.custom_params {
-            payload.write_u32(*index)?;
-            payload.write_u32(
+            response.write_u32(*index)?;
+            response.write_u32(
                 u32::try_from(values.len())
                     .map_err(|_| Error::new(ErrorCode::SizeOverflow, as_i64(values.len()), 0))?,
             )?;
             for value in values {
-                payload.write_f32(*value)?;
+                response.write_f32(*value)?;
             }
         }
-        write_blob(&mut payload, &output.actors)?;
-        write_blob(&mut payload, &output.nav)?;
+        write_blob(&mut response, &output.actors)?;
+        write_blob(&mut response, &output.nav)?;
         Ok(())
     })();
     result.map_err(|error| map_binary_error(error, false))?;
-    frame(COMPILE_RESPONSE, payload)
+    finish_frame(response)
 }
 
 fn optional_count(value: Option<u32>) -> Result<i32> {
@@ -608,24 +630,24 @@ fn optional_count(value: Option<u32>) -> Result<i32> {
 }
 
 fn build_response(output: BuildOutput) -> core::result::Result<Vec<u8>, BoundaryError> {
-    let mut payload = Writer::new();
+    let mut response = frame_writer(BUILD_RESPONSE, output.bytes.len().saturating_add(64))?;
     let result: Result<()> = (|| {
-        payload.write_u32(output.actor_count)?;
-        payload.write_i32(output.map_size)?;
-        payload.write_u8(output.game_mode)?;
-        payload.write_i32(output.file_version)?;
-        payload.write_i32(optional_count(output.source_actor_count)?)?;
-        payload.write_i32(optional_count(output.deleted_count)?)?;
-        payload.write_i32(optional_count(output.edited_count)?)?;
-        payload.write_i32(optional_count(output.added_count)?)?;
-        payload.write_i32(optional_count(output.repaired_count)?)?;
-        payload.write_i32(optional_count(output.pair_count)?)?;
-        payload.write_i32(optional_count(output.group_count)?)?;
-        write_blob(&mut payload, &output.bytes)?;
+        response.write_u32(output.actor_count)?;
+        response.write_i32(output.map_size)?;
+        response.write_u8(output.game_mode)?;
+        response.write_i32(output.file_version)?;
+        response.write_i32(optional_count(output.source_actor_count)?)?;
+        response.write_i32(optional_count(output.deleted_count)?)?;
+        response.write_i32(optional_count(output.edited_count)?)?;
+        response.write_i32(optional_count(output.added_count)?)?;
+        response.write_i32(optional_count(output.repaired_count)?)?;
+        response.write_i32(optional_count(output.pair_count)?)?;
+        response.write_i32(optional_count(output.group_count)?)?;
+        write_blob(&mut response, &output.bytes)?;
         Ok(())
     })();
     result.map_err(|error| map_binary_error(error, true))?;
-    frame(BUILD_RESPONSE, payload)
+    finish_frame(response)
 }
 
 fn dispatch(kind: u8, payload: &[u8]) -> core::result::Result<Vec<u8>, BoundaryError> {
@@ -636,7 +658,8 @@ fn dispatch(kind: u8, payload: &[u8]) -> core::result::Result<Vec<u8>, BoundaryE
             reader
                 .read_utf16_units(MAX_STRING_UNITS)
                 .map_err(|error| decode_error(error, false))?;
-            let source = read_blob(&mut reader).map_err(|error| decode_error(error, false))?;
+            let source = read_blob(&mut reader, limits.max_source_bytes)
+                .map_err(|error| decode_error(error, false))?;
             finish(&reader).map_err(|error| decode_error(error, false))?;
             let output = crate::scene::compile(source, &limits)
                 .map_err(|error| map_binary_error(error, false))?;
@@ -664,7 +687,8 @@ fn dispatch(kind: u8, payload: &[u8]) -> core::result::Result<Vec<u8>, BoundaryE
             build_response(output)
         }
         APPEND_REQUEST => {
-            let source = read_blob(&mut reader).map_err(|error| decode_error(error, true))?;
+            let source = read_blob(&mut reader, limits.max_source_bytes)
+                .map_err(|error| decode_error(error, true))?;
             let batches = read_batches(&mut reader).map_err(|error| decode_error(error, true))?;
             let params =
                 read_item_params(&mut reader).map_err(|error| decode_error(error, true))?;
@@ -674,7 +698,8 @@ fn dispatch(kind: u8, payload: &[u8]) -> core::result::Result<Vec<u8>, BoundaryE
             build_response(output)
         }
         EDIT_REQUEST => {
-            let source = read_blob(&mut reader).map_err(|error| decode_error(error, true))?;
+            let source = read_blob(&mut reader, limits.max_source_bytes)
+                .map_err(|error| decode_error(error, true))?;
             let plan = read_edit_plan(&mut reader).map_err(|error| decode_error(error, true))?;
             finish(&reader).map_err(|error| decode_error(error, true))?;
             let output = writer::apply_edits(source, &plan, &limits)
@@ -732,6 +757,13 @@ fn process(input: &[u8]) -> core::result::Result<Vec<u8>, BoundaryError> {
         .map_err(|_| BoundaryError::simple(BoundaryCode::InvalidFrame))?;
     let payload_length = usize::try_from(payload_length)
         .map_err(|_| BoundaryError::simple(BoundaryCode::InvalidFrame))?;
+    if payload_length > MAX_REQUEST_PAYLOAD_BYTES {
+        return Err(BoundaryError::new(
+            BoundaryCode::Limit,
+            as_i64(payload_length),
+            as_i64(MAX_REQUEST_PAYLOAD_BYTES),
+        ));
+    }
     if payload_length != reader.remaining() {
         return Err(BoundaryError::new(
             BoundaryCode::InvalidFrame,
@@ -751,7 +783,11 @@ pub fn run(input: &[u8]) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ERROR_RESPONSE, HEADER_SIZE, MAGIC, VERSION, run};
+    use super::{
+        ERROR_RESPONSE, HEADER_SIZE, MAGIC, MAX_ACTOR_EDITS, MAX_ACTOR_SPECS, VERSION,
+        read_actor_edits, read_actors, run,
+    };
+    use crate::binary::{ErrorCode, Reader};
 
     fn kind(frame: &[u8]) -> u8 {
         assert!(frame.len() >= HEADER_SIZE);
@@ -767,5 +803,26 @@ mod tests {
         frame.extend_from_slice(&[0x77, 0]);
         frame.extend_from_slice(&0_u32.to_le_bytes());
         assert_eq!(kind(&run(&frame)), ERROR_RESPONSE);
+    }
+
+    #[test]
+    fn actor_and_edit_protocol_counts_reject_two_million_and_one() {
+        let actor_count = u32::try_from(MAX_ACTOR_SPECS + 1).expect("actor count");
+        let actor_bytes = actor_count.to_le_bytes();
+        assert_eq!(
+            read_actors(&mut Reader::new(&actor_bytes))
+                .expect_err("actor limit")
+                .code,
+            ErrorCode::CountLimit as u16
+        );
+
+        let edit_count = u32::try_from(MAX_ACTOR_EDITS + 1).expect("edit count");
+        let edit_bytes = edit_count.to_le_bytes();
+        assert_eq!(
+            read_actor_edits(&mut Reader::new(&edit_bytes))
+                .expect_err("edit limit")
+                .code,
+            ErrorCode::CountLimit as u16
+        );
     }
 }

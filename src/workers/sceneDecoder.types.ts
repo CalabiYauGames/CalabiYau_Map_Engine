@@ -8,8 +8,26 @@ export interface DecodedChunk {
   bounds: [number, number, number, number, number, number];
 }
 
+/** Compact, chunk-local sources for the voxel meshing path. */
+export interface VoxelSourceBatch {
+  key: string;
+  /** Global integer cell represented by local cell `[0, 0, 0]`. */
+  origin: [number, number, number];
+  /** Original UGCA record indexes; these remain stable editor/source ids. */
+  recordIndexes: Uint32Array;
+  /** X/Y/Z local cell triples, each in `[0, 15]`. */
+  cells: Uint16Array;
+  itemIds: Uint16Array;
+  /** Resolved instance colour as RGB bytes. */
+  colors: Uint8Array;
+  /** Reserved cube-orientation code. Currently zero until its game mapping is proven. */
+  rotations: Uint8Array;
+}
+
 export interface DecodeResult {
   chunks: DecodedChunk[];
+  /** Present on Worker decode results; optional for the legacy synchronous path. */
+  voxelBatches?: VoxelSourceBatch[];
   count: number;
 }
 
@@ -26,16 +44,22 @@ export interface DecodeRequest {
    * dye and needs no entry. See `instanceColor`.
    */
   dyeMasks: [number, number][] | null;
+  /** Strict resource whitelist; records still have to pass transform checks. */
+  eligibleItemIds: number[] | null;
 }
 
 export interface DecodeResponse {
   type: "decoded";
   generation: number;
+  /** Returned ownership of the source transferred with `DecodeRequest`. */
+  actorBuffer: ArrayBuffer;
   result: DecodeResult;
 }
 
 export interface DecodeFailure {
   type: "error";
   generation: number;
+  /** Returned when decoding failed normally; a terminated Worker cannot return it. */
+  actorBuffer: ArrayBuffer;
   message: string;
 }

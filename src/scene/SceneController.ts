@@ -1,5 +1,4 @@
 import {
-  BatchedMesh,
   BoxGeometry,
   Clock,
   Color,
@@ -7,7 +6,6 @@ import {
   LineBasicMaterial,
   LineSegments,
   Box3,
-  Matrix3,
   Matrix4,
   PerspectiveCamera,
   Quaternion,
@@ -68,16 +66,23 @@ import {
   type TransformMode,
 } from "../editor/gizmo";
 import type { OverlayArtifact } from "../editor/overlay";
-import { mode3ScaleResult, type TransformCapabilities } from "../editor/actors";
+import { mode3ScaleResult, type EditorActor, type TransformCapabilities } from "../editor/actors";
+import {
+  revisionVectorsEqual,
+  type RenderDelta,
+  type RevisionVector,
+} from "../editor/editDelta";
 import { partScaleResolver } from "./actors/partScale";
 import { DEFAULT_SETTINGS, type ViewerSettings } from "../state/settingsStore";
 import { shortcutMatches, useShortcutStore } from "../state/shortcutStore";
 import { decodeActors } from "../workers/decodeActors";
 import type { DecodeResult } from "../workers/sceneDecoder.types";
 import { ActorBatch, DEPTH_PREPASS_LAYER, SHADOW_CASTER_LAYER } from "./actors/ActorBatch";
+import { EditableActorOverlay } from "./actors/EditableActorOverlay";
+import { FreeActorBVH } from "./actors/FreeActorBVH";
 import { advanceActorTime, clearSceneDepth, setSceneDepth } from "./actors/ActorMaterial";
 import { FreeCameraController } from "./camera/FreeCameraController";
-import { fitClipPlanes, homeCameraPose, type CameraPose } from "./camera/frameBounds";
+import { boundsToBox, fitClipPlanes, homeCameraPose, type CameraPose } from "./camera/frameBounds";
 import { createRenderer } from "./createRenderer";
 import { EditGizmos, type HoverTone, type PairLinkSegment } from "./edit/EditGizmos";
 import type { RoundBrushOutline, SceneAxis } from "./edit/roundBrushGeometry";
@@ -90,10 +95,13 @@ import { GridLayer } from "./helpers/GridLayer";
 import { skyAmbientColor, skyAmbientTint, SceneLighting } from "./lighting";
 import { NavMeshLayer } from "./navmesh/NavMeshLayer";
 import { ScenePost } from "./postprocess";
+import { RenderInvalidation } from "./renderInvalidation";
 import { SceneDepth } from "./SceneDepth";
 import { SunShadow } from "./shadows/SunShadow";
 import { setReflectionsEnabled } from "./reflectionRange";
 import { AmbientOcclusion } from "./ssao/AmbientOcclusion";
+import { VoxelScene } from "./voxels/VoxelScene";
+import { VoxelRenderRegistry } from "./voxels/voxelRenderRegistry";
 import { viewportKeyboardBlocked } from "../ui/keyboardGuards";
 import {
   buildPlaneSceneNormal,
@@ -105,9 +113,6 @@ import {
 /** How solid the placement preview is drawn. */
 const GHOST_OPACITY = 0.55;
 
-// The placeholder box, used when a picked instance has no bounds to read.
-const SELECTION_FALLBACK_CENTER = new Vector3(0, 0.5, 0);
-const SELECTION_FALLBACK_SIZE = new Vector3(1, 1, 1);
 const SELECTION_MIN_EXTENT = 0.02;
 const SELECTION_INFLATE = 1.03;
 const SELECTION_MIN_FOCUS_RADIUS = 0.25;
@@ -130,6 +135,10 @@ const COMPATIBILITY_ANISOTROPY = 1;
  * rather than clamped so that turning acceleration back on restores it.
  */
 const COMPATIBILITY_PIXEL_RATIO = 1;
+
+/** Maximum cadence for rebuilding cached passes while voxel pages stream in. */
+const VOXEL_AUX_PASS_REFRESH_INTERVAL_MS = 250;
+const VOXEL_AUX_PASS_SETTLE_QUIET_MS = 125;
 
 /**
  * When a lift stops being draggable along its own axis on screen.
@@ -327,6 +336,11 @@ export class SceneController {
   /** The sun's cascades, and the screen-space occlusion that reads the same depth. */
   private readonly shadows = new SunShadow();
   private readonly occlusion = new AmbientOcclusion();
+  /** Revision stamps for reusable offscreen passes. */
+  private readonly invalidation = new RenderInvalidation();
+  private readonly cachedViewMatrix = new Matrix4();
+  private readonly cachedProjectionMatrix = new Matrix4();
+  private cameraSnapshotReady = false;
   /** The radiance map every lit surface reflects; rebuilt with the renderer. */
   private environment: Texture | null = null;
   private readonly lighting = new SceneLighting();
@@ -364,6 +378,7 @@ export class SceneController {
   private shadowResolution = DEFAULT_SETTINGS.shadowResolution;
   private ambientOcclusion = DEFAULT_SETTINGS.ambientOcclusion;
   private bloom = DEFAULT_SETTINGS.bloom;
+  private actorsVisible = true;
   /** Kept so a renderer swap can re-apply filtering to the same textures. */
   private textures: TextureLibrary | null = null;
   private animationFrame = 0;
@@ -373,6 +388,11 @@ export class SceneController {
   private viewportHeight = 0;
   private lastMetricsAt = 0;
   private frames = 0;
+  private shadowPassDraws = 0;
+  private depthPassDraws = 0;
+  private aoPassDraws = 0;
+  private voxelAuxPassRefreshes = 0;
+  private immediateEditGeometryRefreshes = 0;
   private readonly scratchMatrix = new Matrix4();
   private readonly selectionMatrix = new Matrix4();
   private readonly selectionBounds = new Box3();
@@ -383,8 +403,19 @@ export class SceneController {
   private readonly scratchExtent = new Vector3();
   private readonly scratchSize = new Vector2();
   /* ---- edit mode ---------------------------------------------------------- */
-  /** Edited and newly placed actors, drawn over the base batch. */
-  private readonly overlay: ActorBatch;
+  /** Edited and newly placed actors, updated by RenderDelta. */
+  private overlay: EditableActorOverlay | null = null;
+  /** Strict unit cubes rendered as greedy chunk meshes instead of instances. */
+  private voxels: VoxelScene | null = null;
+  private voxelSession = 0;
+  /** A visible voxel commit not yet published to the cached render passes. */
+  private voxelAuxPassDirty = false;
+  private lastVoxelAuxPassRefreshAt = Number.NEGATIVE_INFINITY;
+  private lastVoxelCommitAt = Number.NEGATIVE_INFINITY;
+  private voxelEditJobActive = false;
+  /** Broadphase for every ordinary source/overlay actor left outside the voxel grid. */
+  private readonly freeActors = new FreeActorBVH();
+  private sourceFreeActorIds = new Set<number>();
   /** The actors the place tool is about to write. */
   private readonly ghost: ActorBatch;
   /** Number of leading kit actors that stay drawn without a valid hover cell. */
@@ -396,12 +427,11 @@ export class SceneController {
   private mapGrid: MapGrid | null = null;
   private readonly buildPlaneValues: Record<BuildPlaneAxis, number> = { 0: 0, 2: 0 };
   private hoverTone: HoverTone = "add";
-  /** Overlay record index -> editor id, and back. */
-  private overlayIds: number[] = [];
-  private overlayIndexById = new Map<number, number>();
-  /** Overlay actor IDs, parallel to `overlayIds`, for stable link styling. */
-  private overlayActorIds: number[] = [];
-  private overlayMeshes = new Set<BatchedMesh>();
+  /** Delta continuity accepted by the incremental overlay. */
+  private overlaySession: number | null = null;
+  private overlayRevisions: RevisionVector = { actors: 0, selection: 0, links: 0, header: 0 };
+  /** Stored Actor IDs are used to keep pair-link styling stable. */
+  private overlayActorIds = new Map<number, number>();
   /** The libraries `load` was given, so the overlay can be rebuilt from them. */
   private assets: AssetLookup | null = null;
   private library: MeshLibrary | null = null;
@@ -467,7 +497,6 @@ export class SceneController {
   private readonly liftForward = new Vector3();
   private readonly liftFrom = new Vector3();
   private readonly liftTo = new Vector3();
-  private readonly normalMatrix = new Matrix3();
   private readonly scratchNormal = new Vector3();
   /** The surface normal of the newest hover, which is what locks a stroke. */
   private readonly hitNormal = new Vector3(0, 1, 0);
@@ -759,6 +788,7 @@ export class SceneController {
   };
   private readonly onContextRestored = () => {
     this.contextLost = false;
+    this.invalidation.contextChanged();
     this.callbacks.onContextState("restored");
     this.clock.start();
     this.animate();
@@ -783,7 +813,6 @@ export class SceneController {
     this.preview = new EnvironmentLayer(this.scene);
     this.applyEnvironment();
     this.actors = new ActorBatch(this.scene);
-    this.overlay = new ActorBatch(this.scene);
     this.ghost = new ActorBatch(this.scene);
     this.gizmos = new EditGizmos(this.scene);
     this.navmesh = new NavMeshLayer(this.scene);
@@ -888,6 +917,7 @@ export class SceneController {
     if (this.environmentLibrary) this.sharpen(this.environmentLibrary.byPath);
     // Whatever the old context's state was, the new one is live.
     this.contextLost = false;
+    this.invalidation.contextChanged();
     // Force `resize` to redo the work the new renderer has not been told about.
     this.viewportWidth = 0;
     this.viewportHeight = 0;
@@ -929,6 +959,21 @@ export class SceneController {
     this.dyeMasks = dyeMasks;
     this.customParams = new Map((loaded.manifest.customParams ?? []).map((entry) => [entry.index, entry.values]));
     this.categories = catalog ? new Map([...catalog.byId].map(([id, item]) => [id, item.category])) : null;
+    this.overlay?.dispose();
+    this.voxels?.dispose();
+    this.voxels = null;
+    this.resetVoxelAuxPassState();
+    this.overlay = new EditableActorOverlay(this.scene, {
+      assets,
+      library,
+      textures,
+      catalog,
+      dyeMasks,
+    });
+    this.overlay.setVisible(this.actorsVisible);
+    this.overlaySession = null;
+    this.overlayRevisions = { actors: 0, selection: 0, links: 0, header: 0 };
+    this.overlayActorIds.clear();
     if (textures) this.applyAnisotropy(textures);
     // An asset with no baked geometry falls back to a marker box, so a missing
     // or partial library degrades per asset instead of failing. The catalog is
@@ -941,10 +986,31 @@ export class SceneController {
       this.categories,
       partScaleResolver(catalog?.byId ?? null, (record) => this.customParams.get(record)),
     );
-    this.setOverlay(null);
+    this.actors.setVisible(this.actorsVisible);
+    this.sourceFreeActorIds = new Set(decoded.chunks.flatMap((chunk) => Array.from(chunk.recordIndexes)));
+    this.freeActors.build(Array.from(this.sourceFreeActorIds, (id) => {
+      const bounds = new Box3();
+      return this.actors.worldBoundsOf(id, bounds) ? { id, bounds } : null;
+    }).filter((entry): entry is { id: number; bounds: Box3 } => entry !== null));
+    if (decoded.voxelBatches?.length) {
+      const voxelRegistry = new VoxelRenderRegistry({ assets, library, textures, catalog, dyeMasks });
+      this.voxels = new VoxelScene(
+        this.scene,
+        this.homeGrid,
+        voxelRegistry,
+        decoded.voxelBatches,
+        {
+          session: ++this.voxelSession,
+          materialFactory: voxelRegistry.createMaterial,
+          onError: (error) => console.error("Voxel meshing failed", error),
+        },
+      );
+      this.voxels.setVisible(this.actorsVisible);
+    }
     this.setGhost(null);
     if (loaded.navmesh) this.navmesh.load(loaded.navmesh);
     else this.navmesh.dispose();
+    this.invalidation.invalidateGeometry();
     this.updateDepthPass();
     this.clearSelection();
     if (this.frameOnLoad && !keepCamera) this.home();
@@ -961,8 +1027,12 @@ export class SceneController {
    * rasteriser can find the time for.
    */
   private updateDepthPass(): void {
+    const depthWasActive = this.depth.active;
+    const depthWasWidth = depthWasActive ? this.depth.resolution.x : 0;
+    const depthWasHeight = depthWasActive ? this.depth.resolution.y : 0;
+    const occlusionWasActive = this.occlusion.active;
     const occluding = this.ambientOcclusion && this.gamePost !== null;
-    const fading = this.softParticles && this.actors.needsSceneDepth;
+    const fading = this.softParticles && (this.actors.needsSceneDepth || (this.overlay?.needsSceneDepth ?? false));
     this.depth.setEnabled(this.accelerated && (fading || occluding));
     this.occlusion.setEnabled(this.accelerated && occluding);
     // Sized unconditionally: the target is allocated by the first `setSize`
@@ -970,7 +1040,15 @@ export class SceneController {
     // this on `active` would leave the pass permanently unbuilt.
     this.renderer.getDrawingBufferSize(this.scratchSize);
     this.depth.setSize(this.scratchSize.x, this.scratchSize.y);
-    this.occlusion.setSize(this.depth.resolution.x, this.depth.resolution.y);
+    const depthResolution = this.depth.resolution;
+    this.occlusion.setSize(depthResolution.x, depthResolution.y);
+    const depthTargetChanged = depthWasActive !== this.depth.active
+      || (this.depth.active && (depthWasWidth !== depthResolution.x || depthWasHeight !== depthResolution.y));
+    if (depthTargetChanged) this.invalidation.invalidatePass("depth");
+    if (
+      occlusionWasActive !== this.occlusion.active
+      || (this.occlusion.active && depthTargetChanged)
+    ) this.invalidation.invalidatePass("ao");
     if (!this.depth.active) clearSceneDepth();
   }
 
@@ -984,17 +1062,25 @@ export class SceneController {
    */
   private drawSceneDepth(): void {
     if (!this.depth.active) return;
-    const layers = this.camera.layers.mask;
-    this.camera.layers.set(DEPTH_PREPASS_LAYER);
-    try {
-      this.depth.render(this.renderer, this.scene, this.camera);
-    } finally {
-      this.camera.layers.mask = layers;
+    const renderDepth = this.invalidation.shouldRender("depth");
+    if (renderDepth) {
+      const layers = this.camera.layers.mask;
+      this.camera.layers.set(DEPTH_PREPASS_LAYER);
+      try {
+        this.depth.render(this.renderer, this.scene, this.camera);
+        this.depthPassDraws += 1;
+      } finally {
+        this.camera.layers.mask = layers;
+      }
     }
     const texture = this.depth.texture;
     if (!texture) return;
     setSceneDepth(texture, this.depth.viewport.x, this.depth.viewport.y, this.camera.near, this.camera.far);
+    if (renderDepth) this.invalidation.markRendered("depth");
+    if (!this.occlusion.active || !this.invalidation.shouldRender("ao")) return;
     this.occlusion.render(this.renderer, texture, this.camera, this.depth.viewport);
+    this.aoPassDraws += 1;
+    this.invalidation.markRendered("ao");
   }
 
   /**
@@ -1006,9 +1092,19 @@ export class SceneController {
    * back towards the sun as far as the map is tall.
    */
   private drawSunShadows(): void {
-    if (!this.shadows.active) return;
-    this.shadows.update(this.camera, this.lighting.sunTravel, this.actors.worldBounds());
+    if (!this.shadows.active || !this.invalidation.shouldRender("shadow")) return;
+    this.shadows.update(this.camera, this.lighting.sunTravel, this.shadowCasterBounds());
     this.shadows.render(this.renderer, this.scene, SHADOW_CASTER_LAYER);
+    this.shadowPassDraws += 1;
+    this.invalidation.markRendered("shadow");
+  }
+
+  /** Include voxel actors retained only by the manifest after decode splitting. */
+  private shadowCasterBounds(): Box3 | null {
+    const actors = this.actors.worldBounds();
+    if (!this.sceneBounds) return actors;
+    const manifest = boundsToBox(this.sceneBounds);
+    return actors ? manifest.union(actors) : manifest;
   }
 
   /**
@@ -1044,9 +1140,11 @@ export class SceneController {
    * session, including while a preset is already selected.
    */
   setEnvironmentLibrary(library: EnvironmentLibrary | null): void {
+    const changed = this.environmentLibrary !== library;
     this.environmentLibrary = library;
     if (library) this.sharpen(library.byPath);
     this.preview.setLibrary(library);
+    if (changed) this.invalidation.invalidateGeometry();
     this.applySkyLighting();
   }
 
@@ -1061,7 +1159,10 @@ export class SceneController {
   setEnvironmentPreview(sky: number | null, ground: number | null, grid: MapGrid): void {
     // Only when something moved: the relight below rebuilds a radiance map, and
     // this is called again for every settings change the panel makes.
-    if (this.preview.apply(sky, ground, grid)) this.applySkyLighting();
+    if (this.preview.apply(sky, ground, grid)) {
+      this.invalidation.invalidateGeometry();
+      this.applySkyLighting();
+    }
   }
 
   /**
@@ -1097,6 +1198,8 @@ export class SceneController {
     this.shadows.configure(sky?.sun?.shadow ?? null, this.accelerated ? this.shadowResolution : 0);
     this.occlusion.configure(this.gamePost);
     this.post.setUnrealPost(this.gamePost);
+    this.invalidation.invalidateLight();
+    this.invalidation.invalidatePass("ao");
     this.updateDepthPass();
   }
 
@@ -1118,14 +1221,20 @@ export class SceneController {
    */
   clear(): void {
     this.actors.dispose();
-    this.overlay.dispose();
+    this.overlay?.dispose();
+    this.overlay = null;
+    this.voxels?.dispose();
+    this.voxels = null;
+    this.resetVoxelAuxPassState();
+    this.freeActors.clear();
+    this.sourceFreeActorIds.clear();
     this.ghost.dispose();
     this.navmesh.dispose();
     this.setEditing(false, null);
-    this.overlayIds = [];
-    this.overlayActorIds = [];
-    this.overlayIndexById.clear();
-    this.overlayMeshes.clear();
+    this.overlaySession = null;
+    this.overlayRevisions = { actors: 0, selection: 0, links: 0, header: 0 };
+    this.overlayActorIds.clear();
+    this.invalidation.invalidateGeometry();
     this.updateDepthPass();
     this.clearSelection();
     this.actorBuffer = null;
@@ -1643,6 +1752,7 @@ export class SceneController {
   /** Stop drawing these records from the compiled map; the overlay has them now. */
   setHiddenRecords(records: Iterable<number>): void {
     this.actors.setHiddenRecords(records);
+    this.invalidation.invalidateGeometry();
     this.invalidateHover();
   }
 
@@ -1663,14 +1773,143 @@ export class SceneController {
     return true;
   }
 
-  /** Draw the model's edited and newly placed actors. */
-  setOverlay(artifact: OverlayArtifact | null): void {
-    this.buildInto(this.overlay, artifact);
-    this.overlayIds = artifact?.ids ?? [];
-    this.overlayActorIds = artifact?.ids.map((_, index) => readActorRecord(artifact.buffer, index).actorId) ?? [];
-    this.overlayIndexById = new Map(this.overlayIds.map((id, index) => [id, index]));
-    this.overlayMeshes = new Set(this.overlay.meshes);
+  /** Drop all session-owned geometry while keeping the loaded source batch. */
+  clearEditOverlay(): void {
+    this.overlay?.clear();
+    this.voxels?.resetEdits([], []);
+    this.actors.setHiddenRecords([]);
+    this.freeActors.build(Array.from(this.sourceFreeActorIds, (id) => {
+      const bounds = new Box3();
+      return this.actors.worldBoundsOf(id, bounds) ? { id, bounds } : null;
+    }).filter((entry): entry is { id: number; bounds: Box3 } => entry !== null));
+    this.overlayActorIds.clear();
+    this.overlaySession = null;
+    this.overlayRevisions = { actors: 0, selection: 0, links: 0, header: 0 };
+    this.invalidation.invalidateGeometry();
+    this.updateDepthPass();
     this.invalidateHover();
+  }
+
+  /** Rebase the incremental renderer after a load, revision gap, or session switch. */
+  resetEditOverlay(
+    session: number,
+    revisions: RevisionVector,
+    actors: readonly EditorActor[],
+    hiddenSourceRecords: Iterable<number>,
+  ): boolean {
+    const overlay = this.overlay;
+    if (!overlay) return false;
+    const hidden = [...hiddenSourceRecords];
+    this.voxels?.resetEdits(actors, hidden);
+    overlay.clear();
+    this.overlayActorIds.clear();
+    for (const actor of actors) {
+      if (this.voxels?.has(actor.id)) continue;
+      overlay.upsert(actor);
+      this.overlayActorIds.set(actor.id, actor.actorId);
+    }
+    this.actors.setHiddenRecords(hidden);
+    const hiddenSet = new Set(hidden);
+    const freeEntries: { id: number; bounds: Box3 }[] = [];
+    for (const id of this.sourceFreeActorIds) {
+      if (hiddenSet.has(id)) continue;
+      const bounds = new Box3();
+      if (this.actors.worldBoundsOf(id, bounds)) freeEntries.push({ id, bounds });
+    }
+    for (const actor of actors) {
+      if (this.voxels?.has(actor.id)) continue;
+      const bounds = new Box3();
+      if (overlay.boundsOf(actor.id, bounds)) freeEntries.push({ id: actor.id, bounds });
+    }
+    this.freeActors.build(freeEntries);
+    this.overlaySession = session;
+    this.overlayRevisions = { ...revisions };
+    this.invalidation.invalidateGeometry();
+    this.updateDepthPass();
+    this.invalidateHover();
+    return true;
+  }
+
+  /** Apply one contiguous model patch without rebuilding unrelated instances. */
+  applyEditDelta(delta: RenderDelta | null): boolean {
+    const overlay = this.overlay;
+    if (
+      !overlay
+      || !delta
+      || delta.requiresReset
+      || this.overlaySession !== delta.session
+      || !revisionVectorsEqual(this.overlayRevisions, delta.from)
+    ) return false;
+
+    const hide: number[] = [];
+    const show: number[] = [];
+    const voxelizedBefore = new Set<number>();
+    let immediateGeometryChanged = false;
+    try {
+      if (this.voxels) {
+        for (const change of delta.actors) {
+          if (this.voxels.has(change.id)) voxelizedBefore.add(change.id);
+        }
+      }
+      this.voxels?.applyChanges(delta.actors);
+      for (const change of delta.actors) {
+        const voxelized = this.voxels?.has(change.id) ?? false;
+        // Voxel ownership changes the world immediately but keeps the previous
+        // GPU page visible until its Worker result commits. Ordinary source or
+        // overlay geometry, by contrast, changes synchronously in this loop.
+        if (
+          (change.before.kind !== "absent" && !voxelizedBefore.has(change.id))
+          || (change.after.kind !== "absent" && !voxelized)
+        ) immediateGeometryChanged = true;
+        if (change.after.kind === "overlay" && !voxelized) {
+          overlay.upsert(change.after.actor);
+          this.overlayActorIds.set(change.id, change.after.actor.actorId);
+          if (change.id >= 0) hide.push(change.id);
+        } else {
+          overlay.remove(change.id);
+          this.overlayActorIds.delete(change.id);
+          if (change.id >= 0) {
+            if (change.after.kind === "source") show.push(change.id);
+            else hide.push(change.id);
+          }
+        }
+
+        if (voxelized || change.after.kind === "absent") {
+          this.freeActors.remove(change.id);
+        } else {
+          const bounds = new Box3();
+          if (change.after.kind === "source") {
+            if (this.sourceFreeActorIds.has(change.id) && this.actors.worldBoundsOf(change.id, bounds)) {
+              this.freeActors.upsert(change.id, bounds);
+            } else this.freeActors.remove(change.id);
+          } else if (overlay.boundsOf(change.id, bounds)) {
+            this.freeActors.upsert(change.id, bounds);
+          }
+        }
+      }
+    } catch {
+      // The caller immediately follows a false result with a full reset. Mark
+      // continuity invalid so no later patch can build on this partial state.
+      this.overlaySession = null;
+      return false;
+    }
+
+    this.actors.applyHiddenDiff(hide, show);
+    this.overlayRevisions = { ...delta.to };
+    if (delta.actors.length > 0) {
+      if (immediateGeometryChanged) {
+        this.immediateEditGeometryRefreshes += 1;
+        if (this.voxelEditJobActive) {
+          this.voxelAuxPassDirty = true;
+          this.lastVoxelCommitAt = performance.now();
+        } else {
+          this.invalidation.invalidateGeometry();
+        }
+        this.updateDepthPass();
+      }
+      this.invalidateHover();
+    }
+    return true;
   }
 
   /** Scene geometry changed under a still pointer, so its cached raycast is stale. */
@@ -1713,9 +1952,9 @@ export class SceneController {
           this.linkScratch.z,
         ];
         if (link.kind === "pair") {
-          const overlayIndex = this.overlayIndexById.get(link.main);
-          const storedActorId = overlayIndex !== undefined
-            ? this.overlayActorIds[overlayIndex]
+          const overlayActorId = this.overlayActorIds.get(link.main);
+          const storedActorId = overlayActorId !== undefined
+            ? overlayActorId
             : link.main >= 0 && this.actorBuffer
               ? readActorRecord(this.actorBuffer, link.main).actorId
               : 0;
@@ -1750,8 +1989,14 @@ export class SceneController {
 
   /** An actor's world box, from whichever batch is currently drawing it. */
   private boundsOf(id: number, target: Box3): boolean {
-    const overlayIndex = this.overlayIndexById.get(id);
-    if (overlayIndex !== undefined) return this.overlay.worldBoundsOf(overlayIndex, target);
+    if (this.overlay?.boundsOf(id, target)) return true;
+    const voxelCell = this.voxels?.cellOf(id);
+    if (voxelCell) {
+      const bounds = boxBounds(cellBox(voxelCell, voxelCell));
+      target.min.set(...bounds.min);
+      target.max.set(...bounds.max);
+      return true;
+    }
     return id >= 0 && this.actors.worldBoundsOf(id, target);
   }
 
@@ -1803,25 +2048,32 @@ export class SceneController {
     // Not `meshes`: 防御塔's range ball is a readout about the actor at its
     // centre, and one big enough to matter covers every cell a builder would
     // want to click. A click has to reach the ground through it.
-    const targets = [...this.actors.pickableMeshes, ...this.overlay.pickableMeshes];
-    const hit = this.raycaster.intersectObjects(targets, false)[0];
-    const mesh = hit?.object as BatchedMesh | undefined;
-    const instanceId = (hit as { batchId?: number } | undefined)?.batchId;
-    if (hit && mesh && instanceId !== undefined && hit.face) {
-      const batch = this.overlayMeshes.has(mesh) ? this.overlay : this.actors;
-      const record = batch.recordIndexAt(mesh, instanceId);
-      if (record !== undefined && batch.matrixAt(mesh, instanceId, this.scratchMatrix)) {
-        this.scratchNormal.copy(hit.face.normal).applyMatrix3(this.normalMatrix.getNormalMatrix(this.scratchMatrix)).normalize();
-        this.scratchPoint.copy(hit.point);
-        this.hitNormal.copy(this.scratchNormal);
-        return {
-          id: batch === this.overlay ? this.overlayIds[record] : record,
-          cell: cellFromHit(this.scratchPoint, this.scratchNormal, "adjacent"),
-          hitCell: cellFromHit(this.scratchPoint, this.scratchNormal, "hit"),
-          onSurface: true,
-          planeAxis: brushPlaneAxis(this.scratchNormal),
-        };
-      }
+    const voxelHit = this.voxels?.raycast(this.raycaster.ray) ?? null;
+    const freeHit = this.freeActors.raycastNearest(
+      this.raycaster.ray,
+      voxelHit?.distance ?? Number.POSITIVE_INFINITY,
+    );
+    if (freeHit) {
+      this.raycaster.ray.at(freeHit.distance, this.scratchPoint);
+      this.scratchNormal.set(...freeHit.normal);
+      this.hitNormal.copy(this.scratchNormal);
+      return {
+        id: freeHit.id,
+        cell: cellFromHit(this.scratchPoint, this.scratchNormal, "adjacent"),
+        hitCell: cellFromHit(this.scratchPoint, this.scratchNormal, "hit"),
+        onSurface: true,
+        planeAxis: brushPlaneAxis(this.scratchNormal),
+      };
+    }
+    if (voxelHit) {
+      this.hitNormal.set(...voxelHit.normal);
+      return {
+        id: voxelHit.id,
+        cell: voxelHit.adjacentCell,
+        hitCell: voxelHit.hitCell,
+        onSurface: true,
+        planeAxis: brushPlaneAxis(this.hitNormal),
+      };
     }
     const planeHit = nearestBuildPlaneHit(this.raycaster.ray, this.mapGrid, this.buildPlaneValues);
     if (!planeHit) return null;
@@ -2200,8 +2452,12 @@ export class SceneController {
   }
   setNavmeshVisible(value: boolean): void { this.navmesh.setVisible(value); }
   setActorsVisible(value: boolean): void {
+    if (this.actorsVisible === value) return;
+    this.actorsVisible = value;
     this.actors.setVisible(value);
-    this.overlay.setVisible(value);
+    this.overlay?.setVisible(value);
+    this.voxels?.setVisible(value);
+    this.invalidation.invalidateGeometry();
   }
   get navmeshAvailable(): boolean { return this.navmesh.available; }
   get speed(): number { return this.controls.currentSpeed; }
@@ -2279,6 +2535,7 @@ export class SceneController {
     if (this.renderer.getPixelRatio() !== pixelRatio) {
       this.renderer.setPixelRatio(pixelRatio);
       this.post.setSize(Math.max(1, this.viewportWidth), Math.max(1, this.viewportHeight));
+      this.invalidation.resized();
     }
     // Acceleration and the soft-particle preference gate the prepass, and the
     // pixel ratio decides how large it is, so it is re-evaluated after all three
@@ -2303,6 +2560,29 @@ export class SceneController {
       texturedLayers: this.actors.texturedLayerCount,
       markers: this.actors.markerCount,
     };
+  }
+
+  /** Publish coarse voxel lifecycle counters without retaining controller internals globally. */
+  private publishVoxelDiagnostics(): void {
+    const voxels = this.voxels;
+    const dataset = this.renderer.domElement.dataset;
+    dataset.gpuAccelerated = String(this.accelerated);
+    dataset.voxelActors = String(voxels?.actorCount ?? 0);
+    dataset.voxelChunks = String(voxels?.activeChunkCount ?? 0);
+    dataset.voxelExpectedChunks = String(voxels?.expectedChunkCount ?? 0);
+    dataset.voxelPages = String(voxels?.activePageCount ?? 0);
+    dataset.pendingUploadBytes = String(voxels?.pendingUploadBytes ?? 0);
+    dataset.pendingVoxelGroups = String(voxels?.pendingGroupCount ?? 0);
+    dataset.pendingVoxelMeshes = String(voxels?.pendingMeshCount ?? 0);
+    dataset.staleVoxelChunks = String(voxels?.staleChunkCount ?? 0);
+    dataset.shadowPassDraws = String(this.shadowPassDraws);
+    dataset.depthPassDraws = String(this.depthPassDraws);
+    dataset.aoPassDraws = String(this.aoPassDraws);
+    dataset.voxelAuxPassRefreshes = String(this.voxelAuxPassRefreshes);
+    dataset.immediateEditGeometryRefreshes = String(this.immediateEditGeometryRefreshes);
+    dataset.geometryRevision = String(this.invalidation.revisions.geometry);
+    dataset.voxelEditJobActive = String(this.voxelEditJobActive);
+    dataset.voxelSettled = String(voxels?.settled ?? true);
   }
 
   home(): void {
@@ -2376,19 +2656,18 @@ export class SceneController {
     const rect = this.renderer.domElement.getBoundingClientRect();
     this.pointer.set(((event.clientX - rect.left) / rect.width) * 2 - 1, -((event.clientY - rect.top) / rect.height) * 2 + 1);
     this.raycaster.setFromCamera(this.pointer, this.camera);
-    const hit = this.raycaster.intersectObjects(this.actors.pickableMeshes, false)[0];
-    const picked = hit?.object as BatchedMesh | undefined;
-    const instanceId = (hit as { batchId?: number } | undefined)?.batchId;
-    const recordIndex = picked && instanceId !== undefined ? this.actors.recordIndexAt(picked, instanceId) : undefined;
-    if (!picked || instanceId === undefined || recordIndex === undefined) {
+    const voxelHit = this.voxels?.raycast(this.raycaster.ray) ?? null;
+    const freeHit = this.freeActors.raycastNearest(
+      this.raycaster.ray,
+      voxelHit?.distance ?? Number.POSITIVE_INFINITY,
+      (id) => id >= 0,
+    );
+    const recordIndex = freeHit?.id ?? voxelHit?.id;
+    if (recordIndex === undefined || recordIndex < 0 || !this.boundsOf(recordIndex, this.scratchBox)) {
       this.clearSelection();
       return;
     }
     this.selectedIndex = recordIndex;
-    this.actors.matrixAt(picked, instanceId, this.scratchMatrix);
-    const local = this.actors.localBoundsAt(picked, instanceId);
-    if (local && !local.isEmpty()) this.scratchBox.copy(local);
-    else this.scratchBox.setFromCenterAndSize(SELECTION_FALLBACK_CENTER, SELECTION_FALLBACK_SIZE);
     this.scratchBox.getCenter(this.scratchCenter);
     this.scratchBox.getSize(this.scratchExtent);
     // A hair larger than the asset so the outline reads against its own faces,
@@ -2401,11 +2680,11 @@ export class SceneController {
     this.selectionMatrix
       .makeTranslation(this.scratchCenter.x, this.scratchCenter.y, this.scratchCenter.z)
       .scale(this.scratchExtent);
-    this.selection.matrix.multiplyMatrices(this.scratchMatrix, this.selectionMatrix);
+    this.selection.matrix.copy(this.selectionMatrix);
     this.selection.matrixAutoUpdate = false;
     this.selection.matrixWorldNeedsUpdate = true;
     this.selection.visible = true;
-    this.selectionBounds.copy(this.scratchBox).applyMatrix4(this.scratchMatrix);
+    this.selectionBounds.copy(this.scratchBox);
     this.callbacks.onSelection(readActorRecord(this.actorBuffer, recordIndex));
   }
 
@@ -2414,6 +2693,54 @@ export class SceneController {
     this.selectionBounds.makeEmpty();
     this.selection.visible = false;
     this.callbacks.onSelection(null);
+  }
+
+  /** Advance the camera revision only when a pass-visible matrix really moved. */
+  private trackCameraChanges(): void {
+    const unchanged = this.cameraSnapshotReady
+      && this.cachedViewMatrix.equals(this.camera.matrixWorldInverse)
+      && this.cachedProjectionMatrix.equals(this.camera.projectionMatrix);
+    if (unchanged) return;
+    this.cachedViewMatrix.copy(this.camera.matrixWorldInverse);
+    this.cachedProjectionMatrix.copy(this.camera.projectionMatrix);
+    this.cameraSnapshotReady = true;
+    this.invalidation.invalidateCamera();
+  }
+
+  private get animatedAppearance(): boolean {
+    return this.actorsVisible && (this.actors.needsAnimation || (this.overlay?.needsAnimation ?? false));
+  }
+
+  private resetVoxelAuxPassState(): void {
+    this.voxelAuxPassDirty = false;
+    this.lastVoxelAuxPassRefreshAt = Number.NEGATIVE_INFINITY;
+    this.lastVoxelCommitAt = Number.NEGATIVE_INFINITY;
+  }
+
+  /** Upload voxel work every frame, but rebuild its cached passes at a bounded cadence. */
+  private flushVoxelFrame(now: number): void {
+    const voxels = this.voxels;
+    const result = voxels?.flushFrame();
+    if (result && result.committedTransactions.length > 0) {
+      this.voxelAuxPassDirty = true;
+      this.lastVoxelCommitAt = now;
+    }
+    if (!this.voxelAuxPassDirty) return;
+
+    const intervalElapsed = now - this.lastVoxelAuxPassRefreshAt >= VOXEL_AUX_PASS_REFRESH_INTERVAL_MS;
+    const settledAndQuiet = !this.voxelEditJobActive
+      && (voxels?.settled ?? true)
+      && now - this.lastVoxelCommitAt >= VOXEL_AUX_PASS_SETTLE_QUIET_MS;
+    if (!intervalElapsed && !settledAndQuiet) return;
+    this.invalidation.invalidateGeometry();
+    this.voxelAuxPassRefreshes += 1;
+    this.voxelAuxPassDirty = false;
+    this.lastVoxelAuxPassRefreshAt = now;
+  }
+
+  /** Keep streamed editor chunks inside one auxiliary-pass refresh window. */
+  setEditJobActive(value: boolean): void {
+    this.voxelEditJobActive = value;
   }
 
   /**
@@ -2436,6 +2763,12 @@ export class SceneController {
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(width, height, false);
     this.post.setSize(width, height);
+    this.invalidation.resized();
+    this.camera.updateMatrixWorld();
+    this.camera.matrixWorldInverse.copy(this.camera.matrixWorld).invert();
+    this.trackCameraChanges();
+    this.actors.updateCulling(this.camera);
+    this.overlay?.updateCulling(this.camera);
     this.updateDepthPass();
     if (!this.disposed && !this.contextLost) {
       this.drawSunShadows();
@@ -2455,11 +2788,15 @@ export class SceneController {
     // long as the camera keeps turning towards it.
     this.camera.updateMatrixWorld();
     this.camera.matrixWorldInverse.copy(this.camera.matrixWorld).invert();
+    this.trackCameraChanges();
     // Before the hover as well as before the draw: what a ray can hit is what
     // is being drawn, and an instance the culler has just put away is one the
     // raycast no longer has to consider.
     this.actors.updateCulling(this.camera);
-    this.overlay.updateCulling(this.camera);
+    this.overlay?.updateCulling(this.camera);
+    // Worker results are uploaded under a strict byte/time budget so a large
+    // edit cannot turn one frame into an unbounded GPU transfer.
+    this.flushVoxelFrame(performance.now());
     // The sky is a backdrop, so it travels with the eye rather than standing
     // somewhere the camera could leave behind.
     this.preview.follow(this.camera);
@@ -2472,6 +2809,7 @@ export class SceneController {
     // The scrolling surfaces read one shared clock, so it is advanced with the
     // camera rather than per material.
     advanceActorTime(delta);
+    this.invalidation.beginFrame(delta > 0 && this.animatedAppearance);
     // Before the scene pass, and necessarily: the fade reads the depth of the
     // geometry the scene pass is about to draw over, and both the shadow and
     // the occlusion are already applied by the time it draws.
@@ -2494,6 +2832,7 @@ export class SceneController {
         totalChunks: this.actors.totalChunks,
         camera: [position.x, position.y, position.z],
       });
+      this.publishVoxelDiagnostics();
       this.frames = 0;
       this.lastMetricsAt = now;
     }
@@ -2579,7 +2918,12 @@ export class SceneController {
     this.environment = null;
     this.scene.environment = null;
     this.actors.disposeResources();
-    this.overlay.disposeResources();
+    this.overlay?.dispose();
+    this.overlay = null;
+    this.voxels?.dispose();
+    this.voxels = null;
+    this.freeActors.clear();
+    this.sourceFreeActorIds.clear();
     this.ghost.disposeResources();
     this.gizmos.dispose();
     this.navmesh.dispose();

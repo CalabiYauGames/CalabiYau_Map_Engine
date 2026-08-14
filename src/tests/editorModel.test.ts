@@ -1,14 +1,14 @@
 // @vitest-environment node
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { readActorRecord } from "../data/ActorRecordReader";
 import type { SceneManifest } from "../api/contracts";
 import type { ActorSpec } from "../data/compileInWorker";
 import { actorFromRecord, mirrorSlopeHorizontalTransform, transformsEqual, type EditorActor } from "../editor/actors";
 import type { Cell } from "../editor/cells";
 import { quaternionFromAxisAngle, ueRotationToQuaternion } from "../editor/transform";
-import { EditorModel } from "../editor/model";
+import { EditorModel, SourceActors } from "../editor/model";
 import { encodeOverlay } from "../editor/overlay";
 import { loadWasmPack, type WasmPack } from "./wasmPackHarness";
 
@@ -288,6 +288,27 @@ describe("undo", () => {
   });
 });
 
+describe("source actor indexing", () => {
+  it("retains only requested Ords while still indexing every actor and the maximum Ord", () => {
+    const { buffer } = encodeOverlay([
+      { id: 0, ...grid([0, 0, 0]), actorId: 7 },
+      { id: 1, ...grid([1, 0, 0]), actorId: 7 },
+      { id: 2, ...grid([2, 0, 0]), actorId: 9_000 },
+    ]);
+    const source = new SourceActors(buffer);
+
+    const linked = source.index(new Set([7, 404]));
+    expect([...linked.byActorId]).toEqual([[7, 0]]);
+    expect(linked.maxActorId).toBe(9_000);
+    expect(linked.cells.get([2, 0, 0])).toBe(2);
+
+    const unlinked = source.index(new Set());
+    expect(unlinked.byActorId.size).toBe(0);
+    expect(unlinked.maxActorId).toBe(9_000);
+    expect(unlinked.cells.size).toBe(3);
+  });
+});
+
 describe("autosave checkpoints", () => {
   it("marks content clean without changing selection, undo history, or render revision", () => {
     const model = modelOf([grid([0, 0, 0])]);
@@ -325,6 +346,29 @@ describe("autosave checkpoints", () => {
     expect(model.redo()).toBe(true);
     expect(model.contentRevision).toBe(checkpoint);
     expect(model.dirty).toBe(false);
+  });
+
+  it("maintains counts without rescanning growing source overrides", () => {
+    const model = modelOf(Array.from({ length: 256 }, (_, id) => grid([id, 0, 0])));
+    const ids = Array.from({ length: 256 }, (_, id) => id);
+    expect(model.paint(ids, [1, 2, 3])).toBe(true);
+    expect(model.counts()).toEqual({ added: 0, removed: 0, modified: 256, total: 256 });
+
+    const sourceAt = vi.spyOn(model.source, "at");
+    for (let index = 0; index < 1_000; index += 1) {
+      expect(model.counts().modified).toBe(256);
+      expect(model.dirty).toBe(true);
+    }
+    expect(sourceAt).not.toHaveBeenCalled();
+
+    expect(model.erase(ids.slice(0, 64))).toBe(true);
+    expect(model.counts()).toEqual({ added: 0, removed: 64, modified: 192, total: 192 });
+    expect(model.undo()).toBe(true);
+    expect(model.counts()).toEqual({ added: 0, removed: 0, modified: 256, total: 256 });
+    expect(model.undo()).toBe(true);
+    expect(model.counts()).toEqual({ added: 0, removed: 0, modified: 0, total: 256 });
+    expect(model.redo()).toBe(true);
+    expect(model.counts()).toEqual({ added: 0, removed: 0, modified: 256, total: 256 });
   });
 
   it("keeps edits made after an in-flight snapshot dirty", () => {
@@ -998,6 +1042,8 @@ describe("connecting actors", () => {
     const { buffer } = encodeOverlay([
       { id: 0, itemId: 112, actorId: 7, color: null, params: [], transform: { mode: 1, cell: [0, 0, 0], rotationIndex: 0 } },
       { id: 1, itemId: 113, actorId: 8, color: null, params: [], transform: { mode: 1, cell: [1, 0, 0], rotationIndex: 0 } },
+      { id: 2, itemId: 137, actorId: 9_000, color: null, params: [], transform: { mode: 1, cell: [2, 0, 0], rotationIndex: 0 } },
+      { id: 3, itemId: 136, actorId: 0, color: null, params: [], transform: { mode: 1, cell: [3, 0, 0], rotationIndex: 0 } },
     ]);
     const model = new EditorModel(buffer, GRID, {
       pairs: [[7, 8], [7, 999]],
@@ -1007,6 +1053,10 @@ describe("connecting actors", () => {
     // Two dropped: the pair naming 999, and the group child naming 4242.
     expect(model.droppedLinkCount).toBe(2);
     expect(model.linkFor(1)).toEqual({ kind: "pair", main: 0, children: [1] });
+    // The unreferenced high Ord is absent from the sparse lookup but still
+    // reserves the next value, so a new relationship cannot reuse it.
+    expect(model.connect(2, [3])).toBe(true);
+    expect(model.actor(3)?.actorId).toBe(9_001);
   });
 });
 

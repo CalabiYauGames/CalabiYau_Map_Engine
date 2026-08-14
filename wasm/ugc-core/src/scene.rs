@@ -2,9 +2,9 @@ use std::collections::BTreeSet;
 
 use libm::{cos, sin, sqrt};
 
-use crate::binary::{Error, ErrorCode, Result, Writer};
-use crate::crypto::sha256_bytes;
-use crate::map::{self, Limits, Links, Map, NavTile};
+use crate::binary::{Error, ErrorCode, Reader, Result, Writer};
+use crate::crypto::{decrypt_file, sha256_bytes};
+use crate::map::{self, Actor, Limits, Links, NavMesh, NavTile};
 
 const UGCA_HEADER_SIZE: usize = 16;
 const UGCA_RECORD_STRIDE: usize = 60;
@@ -260,66 +260,67 @@ fn paint_color(params: &[f32]) -> (Vector3, bool) {
     (color, true)
 }
 
-fn placements(map: &Map) -> Result<Vec<Placement>> {
-    let mut placements = Vec::with_capacity(map.actors.len());
-    for actor in &map.actors {
-        let (color, has_color) = paint_color(&actor.params);
-        placements.push(Placement {
-            actor_id: actor.actor_id,
-            item_id: actor.item_id,
-            transform_mode: actor.transform.mode,
-            position: actor_position_to_three(actor.transform.location)?,
-            quaternion: actor_rotation_to_three(actor.transform.rotation)?,
-            scale: actor_scale_to_three(actor.transform.scale)?,
-            color,
-            has_color,
-        });
-    }
-    Ok(placements)
+fn placement(actor: &Actor) -> Result<Placement> {
+    let (color, has_color) = paint_color(&actor.params);
+    Ok(Placement {
+        actor_id: actor.actor_id,
+        item_id: actor.item_id,
+        transform_mode: actor.transform.mode,
+        position: actor_position_to_three(actor.transform.location)?,
+        quaternion: actor_rotation_to_three(actor.transform.rotation)?,
+        scale: actor_scale_to_three(actor.transform.scale)?,
+        color,
+        has_color,
+    })
 }
 
-fn encode_actor_binary(placements: &[Placement]) -> Result<Vec<u8>> {
-    let count = u32::try_from(placements.len()).map_err(|_| {
+fn actor_binary_writer(actor_count: usize, maximum_bytes: usize) -> Result<Writer> {
+    let count = u32::try_from(actor_count).map_err(|_| {
         Error::new(
             ErrorCode::CountLimit,
-            as_i64(placements.len()),
+            as_i64(actor_count),
             i64::from(u32::MAX),
         )
     })?;
-    let capacity = checked_artifact_size(UGCA_HEADER_SIZE, placements.len(), UGCA_RECORD_STRIDE)?;
+    let capacity = checked_artifact_size(UGCA_HEADER_SIZE, actor_count, UGCA_RECORD_STRIDE)?;
+    if capacity > maximum_bytes {
+        return Err(Error::new(
+            ErrorCode::CountLimit,
+            as_i64(capacity),
+            as_i64(maximum_bytes),
+        ));
+    }
     let mut writer = Writer::with_capacity(capacity);
     writer.write_bytes(b"UGCA")?;
     writer.write_u16(UGCA_VERSION)?;
     writer.write_u16(UGCA_HEADER_SIZE as u16)?;
     writer.write_u32(count)?;
     writer.write_u32(UGCA_RECORD_STRIDE as u32)?;
-    for placement in placements {
-        writer.write_i32(placement.actor_id)?;
-        writer.write_u16(placement.item_id)?;
-        writer.write_u8(placement.transform_mode)?;
-        writer.write_u8(if placement.has_color {
-            UGCA_FLAG_HAS_COLOR
-        } else {
-            0
-        })?;
-        for value in placement.position {
-            writer.write_f32(value as f32)?;
-        }
-        for value in placement.quaternion {
-            writer.write_f32(value as f32)?;
-        }
-        for value in placement.scale {
-            writer.write_f32(value as f32)?;
-        }
-        for value in placement.color {
-            writer.write_f32(value as f32)?;
-        }
+    Ok(writer)
+}
+
+fn write_placement(writer: &mut Writer, placement: Placement) -> Result<()> {
+    writer.write_i32(placement.actor_id)?;
+    writer.write_u16(placement.item_id)?;
+    writer.write_u8(placement.transform_mode)?;
+    writer.write_u8(if placement.has_color {
+        UGCA_FLAG_HAS_COLOR
+    } else {
+        0
+    })?;
+    for value in placement.position {
+        writer.write_f32(value as f32)?;
     }
-    let bytes = writer.into_inner();
-    if bytes.len() != capacity {
-        return Err(invalid(as_i64(bytes.len()), as_i64(capacity)));
+    for value in placement.quaternion {
+        writer.write_f32(value as f32)?;
     }
-    Ok(bytes)
+    for value in placement.scale {
+        writer.write_f32(value as f32)?;
+    }
+    for value in placement.color {
+        writer.write_f32(value as f32)?;
+    }
+    Ok(())
 }
 
 fn detail_vertex(tile: &NavTile, polygon: usize, corner: usize) -> Result<Vector3> {
@@ -386,14 +387,13 @@ fn extend_bounds(bounds: &mut Option<Bounds>, value: Vector3) {
     }
 }
 
-fn nav_triangle_count(map: &Map) -> Result<usize> {
+fn nav_tiles(navmesh: Option<&NavMesh>) -> &[NavTile] {
+    navmesh.map(|value| value.tiles.as_slice()).unwrap_or(&[])
+}
+
+fn nav_triangle_count(navmesh: Option<&NavMesh>) -> Result<usize> {
     let mut total = 0_usize;
-    for tile in map
-        .navmesh
-        .as_ref()
-        .map(|navmesh| navmesh.tiles.as_slice())
-        .unwrap_or(&[])
-    {
+    for tile in nav_tiles(navmesh) {
         if tile.off_mesh_base > tile.detail_triangle_count.len() {
             return Err(invalid(
                 as_i64(tile.off_mesh_base),
@@ -411,8 +411,8 @@ fn nav_triangle_count(map: &Map) -> Result<usize> {
     Ok(total)
 }
 
-fn encode_navmesh_binary(map: &Map) -> Result<ExpandedNav> {
-    let total = nav_triangle_count(map)?;
+fn encode_navmesh_binary(navmesh: Option<&NavMesh>) -> Result<ExpandedNav> {
+    let total = nav_triangle_count(navmesh)?;
     let triangle_count = u32::try_from(total)
         .map_err(|_| Error::new(ErrorCode::CountLimit, as_i64(total), i64::from(u32::MAX)))?;
     let capacity = checked_artifact_size(UGCN_HEADER_SIZE, total, UGCN_RECORD_STRIDE)?;
@@ -424,12 +424,7 @@ fn encode_navmesh_binary(map: &Map) -> Result<ExpandedNav> {
     writer.write_u32(UGCN_RECORD_STRIDE as u32)?;
     let mut bounds = None;
 
-    let tiles = map
-        .navmesh
-        .as_ref()
-        .map(|navmesh| navmesh.tiles.as_slice())
-        .unwrap_or(&[]);
-    for (tile_index, tile) in tiles.iter().enumerate() {
+    for (tile_index, tile) in nav_tiles(navmesh).iter().enumerate() {
         let tile_index_u32 = u32::try_from(tile_index)
             .map_err(|_| invalid(as_i64(tile_index), i64::from(u32::MAX)))?;
         let triangle_slots = tile.detail_triangles.len() / 4;
@@ -553,34 +548,17 @@ fn union_bounds(left: Bounds, right: Bounds) -> Bounds {
     }
 }
 
-fn origin_bounds(placements: &[Placement]) -> Option<Bounds> {
-    let first = placements.first()?;
-    let mut bounds = Bounds {
-        min: first.position,
-        max: first.position,
-    };
-    for placement in placements {
-        for axis in 0..3 {
-            if placement.position[axis] < bounds.min[axis] {
-                bounds.min[axis] = placement.position[axis];
-            }
-            if placement.position[axis] > bounds.max[axis] {
-                bounds.max[axis] = placement.position[axis];
-            }
-        }
-    }
-    Some(bounds)
-}
-
-fn actor_bounds(placements: &[Placement]) -> Bounds {
-    let Some(first) = placements.first().copied() else {
-        return ZERO;
-    };
-    let mut bounds = placeholder_bounds(first);
-    for placement in &placements[1..] {
-        bounds = union_bounds(bounds, placeholder_bounds(*placement));
-    }
-    bounds
+fn extend_placement_bounds(
+    origins: &mut Option<Bounds>,
+    actors: &mut Option<Bounds>,
+    placement: Placement,
+) {
+    extend_bounds(origins, placement.position);
+    let placement_bounds = placeholder_bounds(placement);
+    *actors = Some(match actors.take() {
+        Some(bounds) => union_bounds(bounds, placement_bounds),
+        None => placement_bounds,
+    });
 }
 
 fn hex_lower(input: &[u8]) -> Vec<u8> {
@@ -604,51 +582,77 @@ fn scene_key(source_sha256: &[u8; 32]) -> [u8; 32] {
     sha256_bytes(&contract)
 }
 
-fn custom_params(map: &Map) -> Result<Vec<(u32, Vec<f32>)>> {
-    let mut output = Vec::new();
-    for (index, actor) in map.actors.iter().enumerate() {
-        if actor.params.len() > DYE_PARAM_COUNT {
-            let index =
-                u32::try_from(index).map_err(|_| invalid(as_i64(index), i64::from(u32::MAX)))?;
-            output.push((index, actor.params[DYE_PARAM_COUNT..].to_vec()));
-        }
-    }
-    Ok(output)
-}
-
 /// Compile an authenticated `.data` source into flat scene artifacts and metadata.
 ///
 /// 如果你想知道原理或代码可以联系我主页的邮箱：[https://www.miyo.wiki](https://www.miyo.wiki)
 pub fn compile(source: &[u8], limits: &Limits) -> Result<CompileOutput> {
+    map::validate_source_size(source, limits)?;
     let source_sha256 = sha256_bytes(source);
-    let map = map::parse(source, limits)?;
-    let placements = placements(&map)?;
-    let actors = encode_actor_binary(&placements)?;
-    let nav = encode_navmesh_binary(&map)?;
+    let decrypted = decrypt_file(source)?;
+    let game_mode = decrypted.game_mode;
+    let file_version = decrypted.file_version;
+    map::validate_file_version(file_version)?;
 
-    let origin_bounds = origin_bounds(&placements).unwrap_or(ZERO);
-    let actor_bounds = actor_bounds(&placements);
+    let mut reader = Reader::new(&decrypted.plaintext);
+    let map_name = reader.read_fstring_units(map::MAX_FSTRING_UNITS)?;
+    let map_size = reader.read_u8()?;
+    let actor_count_usize = reader.read_count(limits.max_actors, map::MIN_ACTOR_SIZE)?;
+    let actor_count = u32::try_from(actor_count_usize).map_err(|_| {
+        Error::new(
+            ErrorCode::CountLimit,
+            as_i64(actor_count_usize),
+            i64::from(u32::MAX),
+        )
+    })?;
+    let mut actor_writer = actor_binary_writer(actor_count_usize, limits.max_actor_artifact_bytes)?;
+    let mut item_ids = BTreeSet::new();
+    let mut custom_params = Vec::new();
+    let mut actor_param_bytes = 0;
+    let mut origin_bounds = None;
+    let mut actor_bounds = None;
+    for actor_index in 0..actor_count_usize {
+        let actor = map::read_actor(
+            &mut reader,
+            actor_index,
+            file_version,
+            limits.max_params_per_actor,
+        )?;
+        map::account_actor_param_bytes(&mut actor_param_bytes, actor.params.len(), limits)?;
+        if actor.params.len() > DYE_PARAM_COUNT {
+            custom_params.push((actor_index as u32, actor.params[DYE_PARAM_COUNT..].to_vec()));
+        }
+        item_ids.insert(actor.item_id);
+        let placement = placement(&actor)?;
+        write_placement(&mut actor_writer, placement)?;
+        extend_placement_bounds(&mut origin_bounds, &mut actor_bounds, placement);
+    }
+    let expected_actor_bytes =
+        checked_artifact_size(UGCA_HEADER_SIZE, actor_count_usize, UGCA_RECORD_STRIDE)?;
+    let actors = actor_writer.into_inner();
+    if actors.len() != expected_actor_bytes {
+        return Err(invalid(as_i64(actors.len()), as_i64(expected_actor_bytes)));
+    }
+
+    let sky_level_name_index = reader.read_i32()?;
+    let ground_name_index = reader.read_i32()?;
+    let links = map::read_links(&mut reader, file_version, limits)?;
+    let navmesh = if file_version >= 7 {
+        Some(map::read_navmesh(&mut reader, limits)?)
+    } else {
+        None
+    };
+    map::validate_padding(&mut reader)?;
+
+    let nav = encode_navmesh_binary(navmesh.as_ref())?;
+    let origin_bounds = origin_bounds.unwrap_or(ZERO);
+    let actor_bounds = actor_bounds.unwrap_or(ZERO);
     let scene_bounds = nav
         .bounds
         .map(|nav_bounds| union_bounds(actor_bounds, nav_bounds))
         .unwrap_or(actor_bounds);
-    let actor_count = u32::try_from(placements.len()).map_err(|_| {
-        Error::new(
-            ErrorCode::CountLimit,
-            as_i64(placements.len()),
-            i64::from(u32::MAX),
-        )
-    })?;
-    let distinct_item_id_count = u32::try_from(
-        placements
-            .iter()
-            .map(|placement| placement.item_id)
-            .collect::<BTreeSet<_>>()
-            .len(),
-    )
-    .map_err(|_| Error::simple(ErrorCode::SizeOverflow))?;
-    let tile_count_usize = map
-        .navmesh
+    let distinct_item_id_count =
+        u32::try_from(item_ids.len()).map_err(|_| Error::simple(ErrorCode::SizeOverflow))?;
+    let tile_count_usize = navmesh
         .as_ref()
         .map(|navmesh| navmesh.tiles.len())
         .unwrap_or(0);
@@ -660,18 +664,18 @@ pub fn compile(source: &[u8], limits: &Limits) -> Result<CompileOutput> {
     Ok(CompileOutput {
         source_sha256,
         scene_key: scene_key(&source_sha256),
-        map_name: map.map_name.clone(),
-        game_mode: map.game_mode,
-        file_version: map.file_version,
-        map_size: map.map_size,
-        sky_level_name_index: map.sky_level_name_index,
-        ground_name_index: map.ground_name_index,
+        map_name,
+        game_mode,
+        file_version,
+        map_size,
+        sky_level_name_index,
+        ground_name_index,
         actor_count,
         distinct_item_id_count,
         tile_count,
         triangle_count: nav.triangle_count,
-        links: map.links.clone(),
-        custom_params: custom_params(&map)?,
+        links,
+        custom_params,
         origin_bounds,
         actor_bounds,
         nav_bounds: nav.bounds,
@@ -685,8 +689,11 @@ pub fn compile(source: &[u8], limits: &Limits) -> Result<CompileOutput> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Bounds, ZERO, actor_rotation_to_three, compile, scene_key};
-    use crate::binary::Writer;
+    use super::{
+        Bounds, UGCA_HEADER_SIZE, UGCA_RECORD_STRIDE, ZERO, actor_binary_writer,
+        actor_rotation_to_three, compile, scene_key,
+    };
+    use crate::binary::{ErrorCode, Writer};
     use crate::crypto::{seal_file, sha256_bytes};
     use crate::map::Limits;
 
@@ -735,6 +742,17 @@ mod tests {
                 min: [0.0; 3],
                 max: [0.0; 3]
             }
+        );
+    }
+
+    #[test]
+    fn rejects_actor_artifacts_over_the_byte_budget_before_allocation() {
+        let required = UGCA_HEADER_SIZE + UGCA_RECORD_STRIDE;
+        assert_eq!(
+            actor_binary_writer(1, required - 1)
+                .expect_err("artifact budget")
+                .code,
+            ErrorCode::CountLimit as u16
         );
     }
 }

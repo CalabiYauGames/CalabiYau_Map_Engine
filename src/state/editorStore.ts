@@ -20,6 +20,12 @@ import type { RegionFace } from "../editor/region";
 import { DEFAULT_SNAP, type GizmoSnap, type TransformMode } from "../editor/gizmo";
 import { EditorModel, type FillMode } from "../editor/model";
 import { normalizeBuildPlaneValue } from "../editor/buildPlane";
+import {
+  hasRenderChanges,
+  mergeRenderDeltas,
+  type RenderDelta,
+  type RevisionVector,
+} from "../editor/editDelta";
 
 /**
  * What a click does.
@@ -139,8 +145,14 @@ interface EditorState {
   model: EditorModel | null;
   /** Mirrors `model.revision`; the model is mutable, so views watch this. */
   revision: number;
+  /** Independent model clocks used to validate incremental render patches. */
+  revisions: RevisionVector;
+  /** Moves only when actor, selection, or link rendering may have changed. */
+  renderToken: number;
   /** Changes only when a disk checkpoint moves; it must not rebuild the overlay. */
   checkpointRevision: number;
+  /** A cooperative edit job owns the mutable model between frame-sized chunks. */
+  editJobActive: boolean;
   hover: HoverState | null;
   /** The drag in progress, so the status bar can say how big it has got. */
   drag: EditDrag | null;
@@ -184,6 +196,14 @@ interface EditorState {
   endSession(): void;
   /** Run a mutation and republish, so every view re-reads exactly once. */
   mutate(run: (model: EditorModel) => unknown): void;
+  /** Acquire exclusive model mutation ownership for a cooperative edit job. */
+  beginEditJob(model: EditorModel): boolean;
+  /** Publish one completed job chunk without releasing mutation ownership. */
+  publishEditJob(model: EditorModel): boolean;
+  /** Release job ownership and publish the history state created by endGroup(). */
+  endEditJob(model: EditorModel): void;
+  /** Consume all render patches accumulated for the current session. */
+  takeRenderDelta(): RenderDelta | null;
   /** Publish a save checkpoint without replacing the live editing session. */
   markSaved(model: EditorModel, contentRevision: string): boolean;
   setEnabled(value: boolean): void;
@@ -239,7 +259,19 @@ function withRecent(recent: number[], itemId: number): number[] {
  */
 export const useEditorStore = create<EditorState>()(
   persist(
-    (set, get) => ({
+    (set, get) => {
+      let pendingRenderDelta: RenderDelta | null = null;
+      let activeEditJobModel: EditorModel | null = null;
+      const collectModelDelta = (model: EditorModel): boolean => {
+        const delta = model.drainDelta();
+        if (!delta) return false;
+        const resetWasPending = pendingRenderDelta?.requiresReset ?? false;
+        pendingRenderDelta = mergeRenderDeltas(pendingRenderDelta, delta);
+        return hasRenderChanges(delta)
+          || (!resetWasPending && pendingRenderDelta.requiresReset);
+      };
+
+      return ({
       enabled: false,
       tool: "select",
       itemId: DEFAULT_PAINT_ITEM_ID,
@@ -256,7 +288,10 @@ export const useEditorStore = create<EditorState>()(
       recentItemIds: [],
       model: null,
       revision: 0,
+      revisions: { actors: 0, selection: 0, links: 0, header: 0 },
+      renderToken: 0,
       checkpointRevision: 0,
+      editJobActive: false,
       hover: null,
       drag: null,
       regionBox: null,
@@ -265,11 +300,16 @@ export const useEditorStore = create<EditorState>()(
       connecting: null,
 
       beginSession: (actorBuffer, grid, links, customParams, paintableItemIds, transformModes) => {
+        activeEditJobModel = null;
+        pendingRenderDelta = null;
         const model = new EditorModel(actorBuffer, grid, links, customParams, paintableItemIds, transformModes);
         set({
           model,
           revision: 0,
+          revisions: model.revisions,
+          renderToken: 0,
           checkpointRevision: 0,
+          editJobActive: false,
           hover: null,
           drag: null,
           regionBox: null,
@@ -279,11 +319,30 @@ export const useEditorStore = create<EditorState>()(
         });
         return model;
       },
-      endSession: () => set({ enabled: false, model: null, revision: 0, checkpointRevision: 0, hover: null, drag: null, regionBox: null, regionFace: null, pendingPair: null, connecting: null }),
+      endSession: () => {
+        activeEditJobModel = null;
+        pendingRenderDelta = null;
+        set({
+          enabled: false,
+          model: null,
+          revision: 0,
+          revisions: { actors: 0, selection: 0, links: 0, header: 0 },
+          renderToken: 0,
+          checkpointRevision: 0,
+          editJobActive: false,
+          hover: null,
+          drag: null,
+          regionBox: null,
+          regionFace: null,
+          pendingPair: null,
+          connecting: null,
+        });
+      },
       mutate: (run) => {
         const model = get().model;
-        if (!model) return;
+        if (!model || activeEditJobModel !== null) return;
         run(model);
+        const renderChanged = collectModelDelta(model);
         const state = get();
         const selected = model.selectionSize > 0;
         // The model's own counter, not an increment of ours: an operation that
@@ -292,12 +351,53 @@ export const useEditorStore = create<EditorState>()(
         if (model.revision !== state.revision || (selected && state.regionBox)) {
           set({
             revision: model.revision,
+            revisions: model.revisions,
+            ...(renderChanged ? { renderToken: state.renderToken + 1 } : {}),
             ...(selected && state.regionBox ? { regionBox: null, regionFace: null } : {}),
           });
         }
       },
+      beginEditJob: (model) => {
+        if (activeEditJobModel !== null || get().model !== model) return false;
+        activeEditJobModel = model;
+        set({ editJobActive: true });
+        return true;
+      },
+      publishEditJob: (model) => {
+        if (activeEditJobModel !== model || get().model !== model) return false;
+        const renderChanged = collectModelDelta(model);
+        const state = get();
+        const selected = model.selectionSize > 0;
+        if (model.revision !== state.revision || (selected && state.regionBox)) {
+          set({
+            revision: model.revision,
+            revisions: model.revisions,
+            ...(renderChanged ? { renderToken: state.renderToken + 1 } : {}),
+            ...(selected && state.regionBox ? { regionBox: null, regionFace: null } : {}),
+          });
+        }
+        return true;
+      },
+      endEditJob: (model) => {
+        if (activeEditJobModel !== model) return;
+        activeEditJobModel = null;
+        if (get().model !== model) return;
+        const renderChanged = collectModelDelta(model);
+        const state = get();
+        set({
+          editJobActive: false,
+          revision: model.revision,
+          revisions: model.revisions,
+          ...(renderChanged ? { renderToken: state.renderToken + 1 } : {}),
+        });
+      },
+      takeRenderDelta: () => {
+        const delta = pendingRenderDelta;
+        pendingRenderDelta = null;
+        return delta;
+      },
       markSaved: (model, contentRevision) => {
-        if (get().model !== model) return false;
+        if (get().model !== model || activeEditJobModel !== null) return false;
         if (model.markSaved(contentRevision)) {
           set((state) => ({ checkpointRevision: state.checkpointRevision + 1 }));
         }
@@ -305,15 +405,22 @@ export const useEditorStore = create<EditorState>()(
       },
       setEnabled: (enabled) => {
         const model = get().model;
+        if (activeEditJobModel !== null) return;
         // A selection belongs to edit mode. Clearing it here makes every mode
         // switch (toolbar, panel, or Ctrl+E) synchronous and leaves no edit
         // outline waiting to reappear after the mode has been left.
-        if (!enabled && model?.selectionSize) model.clearSelection();
+        let renderChanged = false;
+        if (!enabled && model?.selectionSize) {
+          model.clearSelection();
+          renderChanged = collectModelDelta(model);
+        }
         set((state) => enabled
           ? { enabled }
           : {
             enabled,
             revision: model?.revision ?? state.revision,
+            revisions: model?.revisions ?? state.revisions,
+            ...(renderChanged ? { renderToken: state.renderToken + 1 } : {}),
             hover: null,
             drag: null,
             regionBox: null,
@@ -360,14 +467,22 @@ export const useEditorStore = create<EditorState>()(
       setConnecting: (connecting) => set({ connecting }),
       setRegionBox: (regionBox, face) => {
         const model = get().model;
-        if (regionBox && model?.selectionSize) model.clearSelection();
+        if (activeEditJobModel !== null) return;
+        let renderChanged = false;
+        if (regionBox && model?.selectionSize) {
+          model.clearSelection();
+          renderChanged = collectModelDelta(model);
+        }
         set((state) => ({
           revision: model?.revision ?? state.revision,
+          revisions: model?.revisions ?? state.revisions,
+          ...(renderChanged ? { renderToken: state.renderToken + 1 } : {}),
           regionBox,
           regionFace: regionBox === null ? null : face === undefined ? state.regionFace : face,
         }));
       },
-    }),
+      });
+    },
     {
       name: EDITOR_STORAGE_KEY,
       version: 1,
@@ -411,7 +526,10 @@ export const useEditorStore = create<EditorState>()(
           model: null,
           enabled: false,
           revision: 0,
+          revisions: { actors: 0, selection: 0, links: 0, header: 0 },
+          renderToken: 0,
           checkpointRevision: 0,
+          editJobActive: false,
           hover: null,
           drag: null,
           regionBox: null,

@@ -144,6 +144,35 @@ describe("autosave interaction state", () => {
     expect(state.regionFace).toEqual(face);
     expect(previous.dirty).toBe(true);
   });
+
+  it("keeps selection and undo history when a foreground save publishes its checkpoint", () => {
+    const { buffer } = encodeOverlay([{
+      id: 0,
+      actorId: 0,
+      itemId: 1,
+      color: null,
+      params: [],
+      transform: { mode: 1 as const, cell: [0, 0, 0] as const, rotationIndex: 0 },
+    }]);
+    const editor = useEditorStore.getState();
+    const model = editor.beginSession(buffer, { x: 16, y: 16, z: 16 });
+    editor.mutate((current) => current.move([0], [1, 0, 0]));
+    editor.mutate((current) => current.select([0]));
+    const selected = model.selection;
+    const revision = useEditorStore.getState().revision;
+
+    expect(editor.markSaved(model, model.contentRevision)).toBe(true);
+    expect(useEditorStore.getState().model).toBe(model);
+    expect(useEditorStore.getState().revision).toBe(revision);
+    expect(model.selection).toEqual(selected);
+    expect(model.dirty).toBe(false);
+    expect(model.canUndo).toBe(true);
+
+    useEditorStore.getState().mutate((current) => current.undo());
+    expect(useEditorStore.getState().model).toBe(model);
+    expect(model.canRedo).toBe(true);
+    expect(model.dirty).toBe(true);
+  });
 });
 
 describe("conflict-free transform shortcuts", () => {

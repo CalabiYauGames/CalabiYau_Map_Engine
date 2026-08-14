@@ -88,4 +88,22 @@ describe("scene replacement flow", () => {
     expect(append).not.toContain("model?.dirty");
     expect(append).toContain("model.plan(");
   });
+
+  it("treats foreground overwrite as a write-only checkpoint", () => {
+    const saveStart = APP_SOURCE.indexOf("const saveEdits");
+    const saveEnd = APP_SOURCE.indexOf("const saveEditsRef", saveStart);
+    const save = APP_SOURCE.slice(saveStart, saveEnd);
+
+    expect(saveStart).toBeGreaterThanOrEqual(0);
+    expect(saveEnd).toBeGreaterThan(saveStart);
+    expect(save).toContain('if (mode === "overwrite" && !model.dirty && !generated) return true;');
+    expect(save.indexOf('if (mode === "overwrite" && !model.dirty && !generated) return true;'))
+      .toBeLessThan(save.indexOf("await copyMapSnapshot(source)"));
+    expect(save).toContain("editor.markSaved(model, contentRevision)");
+    expect(save).toContain("await copyMapSnapshot(source)");
+    expect(save).not.toContain("adoptWrittenFile(");
+    expect(save).not.toContain("compileMapFile(");
+    expect(save).not.toMatch(/\bsourceBytesRef\.current\s*=(?!=)/);
+    expect(save).not.toContain("beginSession(");
+  });
 });

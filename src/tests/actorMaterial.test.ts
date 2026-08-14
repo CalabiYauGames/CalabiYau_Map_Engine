@@ -11,6 +11,7 @@ import {
   createActorMaterial,
   isBlended,
   isShapeless,
+  needsAnimation,
   needsSceneDepth,
   sceneDepthAvailable,
   setSceneDepth,
@@ -403,6 +404,22 @@ describe("actor materials", () => {
       advanceActorTime(0.25);
       advanceActorTime(0.25);
       expect(actorTime() - before).toBeCloseTo(0.5);
+    });
+
+    it("distinguishes every time-varying surface from settled one-shots", () => {
+      const flame: NonNullable<AssetPart["flame"]> = {
+        ramp: [[0, 0, 0], [1, 0, 0], [1, 1, 0]],
+        gradient: [1, 0],
+        tiling: [1, 1],
+        pan: [0.2, 0],
+        contrast: 1,
+      };
+      expect(needsAnimation(surface())).toBe(false);
+      expect(needsAnimation(surface({ diffuse: "map", uvPan: [0.2, 0] }))).toBe(true);
+      expect(needsAnimation(surface({ mask: "mask", maskPan: [0, 0.2] }))).toBe(true);
+      expect(needsAnimation(surface({ flame }))).toBe(true);
+      expect(needsAnimation(surface({ animation: animation(0) }))).toBe(true);
+      expect(needsAnimation(surface({ animation: animation(1) }))).toBe(false);
     });
   });
 

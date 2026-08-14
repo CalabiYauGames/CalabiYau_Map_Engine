@@ -999,13 +999,16 @@ export function createActorMaterial(
 /**
  * Whether this batch has to be redrawn every frame.
  *
- * Only the scrolling surfaces do, and there are a couple of dozen of them
- * against eighty-odd static batches, so the answer is worth asking. A mask
- * scrolls on its own clock, so a still colour map is not on its own an answer.
+ * Scrolling colour/mask maps, flame noise and forever emitters all read the
+ * shared clock. One-shot emitters are pinned to their final sample and stay
+ * static; see `applyParticleAnimation`.
  */
 export function needsAnimation(surface: ActorSurface): boolean {
   const scrollsMask = surface.mask !== "" && (surface.maskPan[0] !== 0 || surface.maskPan[1] !== 0);
-  return (isAnimated(surface) && surface.diffuse !== "") || scrollsMask;
+  const scrollsFlame = isFlameShell(surface.flame)
+    && (surface.flame!.pan[0] !== 0 || surface.flame!.pan[1] !== 0);
+  const loopsEmitter = surface.animation?.loops === 0;
+  return (isAnimated(surface) && surface.diffuse !== "") || scrollsMask || scrollsFlame || loopsEmitter;
 }
 
 /** Whether this surface reads the opaque scene's depth to fade against it. */

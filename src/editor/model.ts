@@ -20,6 +20,7 @@ import { readActorHeader, readActorRecord, UGCA_HEADER_SIZE, UGCA_RECORD_STRIDE 
 import type { ActorEditSpec, EditPlan, ItemParamTable, MapHeaderPatch } from "../data/compileInWorker";
 import type { ActorCustomParams, MapLinks } from "../api/contracts";
 import type { MapGrid } from "../data/mapGrid";
+import { MAP_HEIGHT_CELLS, MAP_SIZE_CELLS } from "../data/mapGrid";
 import type { PlaceBrushPolicy } from "./brush";
 import {
   fromMapLinks,
@@ -32,6 +33,24 @@ import {
   type EditorLink,
 } from "./links";
 import type { StampLink } from "./stamp";
+import { ChunkedCellIndex } from "./chunkedCellIndex";
+import {
+  ByteBudgetHistory,
+  PackedEditCommand,
+  packedEditCommandByteSize,
+  packedCommandFixedByteSize,
+  packedSnapshotByteSize,
+  type EditCommandInput,
+  type HistoryLimits,
+} from "./packedHistory";
+import {
+  actorRenderChange,
+  makeRenderDelta,
+  mergeEditDeltas,
+  type EditDelta,
+  type RenderDeltaChanges,
+  type RevisionVector,
+} from "./editDelta";
 import {
   boxContains,
   boxVolume,
@@ -72,15 +91,45 @@ import {
 } from "./actors";
 import type { Quaternion, Vector3 } from "./transform";
 
-/**
- * How many operations can be taken back.
- *
- * Each entry holds only the actors it touched, so a bulk move of a thousand
- * blocks is one entry a thousand snapshots long while a click is one entry of
- * one. The cap is on entries because that is what a user counts in Ctrl+Z
- * presses.
- */
-const UNDO_LIMIT = 200;
+const MAX_MAP_FOOTPRINT = Math.max(...Object.values(MAP_SIZE_CELLS));
+const CELL_INDEX_GRID: MapGrid = {
+  x: MAX_MAP_FOOTPRINT,
+  y: MAX_MAP_FOOTPRINT,
+  z: MAP_HEIGHT_CELLS,
+};
+
+interface FreeCellBucket {
+  readonly cell: Cell;
+  readonly ids: Set<number>;
+}
+
+/** A collision-free numeric key for every cell the editor can build in. */
+function indexedCellKey(cell: Cell): number | null {
+  if (!cell.every(Number.isSafeInteger)
+    || cell[0] < 0 || cell[0] >= CELL_INDEX_GRID.x
+    || cell[1] < 0 || cell[1] >= CELL_INDEX_GRID.y
+    || cell[2] < 0 || cell[2] >= CELL_INDEX_GRID.z) return null;
+  return (cell[2] * CELL_INDEX_GRID.y + cell[1]) * CELL_INDEX_GRID.x + cell[0];
+}
+
+let nextEditSessionId = 1;
+
+/** Positive actor IDs the file's relationship maps actually need resolved. */
+function referencedActorIds(links: MapLinks): Set<number> {
+  const ids = new Set<number>();
+  const add = (actorId: number): void => {
+    if (actorId > 0) ids.add(actorId);
+  };
+  for (const [main, partner] of links.pairs) {
+    add(main);
+    add(partner);
+  }
+  for (const group of links.groups) {
+    add(group.main);
+    for (const child of group.children) add(child);
+  }
+  return ids;
+}
 
 /** Lazily decoded view of the compiled scene's actors. */
 export class SourceActors {
@@ -110,45 +159,60 @@ export class SourceActors {
 
   /**
    * Where every source actor sits: the grid-aligned ones by cell, the rest as
-   * a plain list -- plus the `Ord` each one carries.
+   * id/cell pairs -- plus the `Ord` each one carries.
    *
    * Read straight out of the artifact rather than through `at`, because this
    * runs over every actor in the map and only needs three fields of each. Only
    * mode 1 records are indexed by cell: a freely placed actor is somewhere
    * inside a cell rather than filling it, and claiming the cell for it would
-   * block placements that are perfectly legal. Listing them separately is what
-   * lets a region still select and delete them -- there are a few hundred of
-   * them in a map with ninety thousand blocks, so a walk is free.
+   * block placements that are perfectly legal. Their rounded cells seed a
+   * multi-owner lookup without decoding every free actor on the main thread.
    *
-   * `byActorId` is how the file's relationship maps are resolved to editor ids,
-   * and `maxActorId` is where fresh ones start. Both come from this walk rather
-   * than a second one for the same reason the cells do.
+   * `byActorId` resolves only the IDs named by the file's relationship maps;
+   * retaining every positive `Ord` costs a large `Map` on million-actor files
+   * even though unlinked actors are never looked up by it. `maxActorId` still
+   * sees every record so fresh IDs start above IDs unrelated to a link.
    */
-  index(): { cells: Map<number, number>; free: number[]; byActorId: Map<number, number>; maxActorId: number } {
+  index(referencedIds: ReadonlySet<number>): {
+    cells: ChunkedCellIndex;
+    free: Array<{ id: number; cell: Cell }>;
+    byActorId: Map<number, number>;
+    maxActorId: number;
+  } {
     const view = new DataView(this.buffer);
-    const cells = new Map<number, number>();
-    const free: number[] = [];
+    const cells = new ChunkedCellIndex(CELL_INDEX_GRID);
+    const free: Array<{ id: number; cell: Cell }> = [];
     const byActorId = new Map<number, number>();
+    // Removing an ID on its first match both preserves first-wins semantics
+    // for malformed duplicate Ords and avoids hashing it again on later rows.
+    const unresolvedIds = new Set(referencedIds);
     let maxActorId = 0;
     for (let record = 0; record < this.count; record += 1) {
       const offset = UGCA_HEADER_SIZE + record * UGCA_RECORD_STRIDE;
       const actorId = view.getInt32(offset, true);
       if (actorId > 0) {
-        // First wins: a duplicate `Ord` is a file that already disagrees with
-        // itself, and the alternative is silently re-pointing a link.
-        if (!byActorId.has(actorId)) byActorId.set(actorId, record);
+        if (unresolvedIds.size > 0 && unresolvedIds.has(actorId)) {
+          byActorId.set(actorId, record);
+          unresolvedIds.delete(actorId);
+        }
         if (actorId > maxActorId) maxActorId = actorId;
-      }
-      if (view.getUint8(offset + 6) !== 1) {
-        free.push(record);
-        continue;
       }
       const x = view.getFloat32(offset + 8, true);
       const y = view.getFloat32(offset + 12, true);
       const z = view.getFloat32(offset + 16, true);
-      // The compact origin is the cell's bottom centre, so the indices are
-      // exact: `-x = cx + 0.5`, `-z = cy + 0.5`, `y = cz`.
-      cells.set(cellKey([Math.round(-x - 0.5), Math.round(-z - 0.5), Math.round(y)]), record);
+      const transformMode = view.getUint8(offset + 6);
+      // Compact origins are exact half-cell coordinates. Free transforms use
+      // the same IEEE-754 operation order as sceneToUeLocation + actorCell so
+      // a location exactly on a rounding boundary stays in the same bucket.
+      const cell: Cell = transformMode === 1
+        ? [Math.round(-x - 0.5), Math.round(-z - 0.5), Math.round(y)]
+        : [
+            Math.round((-x / 0.01 - 50) / 100),
+            Math.round((-z / 0.01 - 50) / 100),
+            Math.round((y / 0.01) / 100),
+          ];
+      if (transformMode === 1 && cells.contains(cell)) cells.set(cell, record);
+      else free.push({ id: record, cell });
     }
     return { cells, free, byActorId, maxActorId };
   }
@@ -163,30 +227,13 @@ interface Snapshot {
   after: Entry;
 }
 
-interface EditCommand {
-  label: string;
-  changes: Snapshot[];
-  selectionBefore: number[];
-  selectionAfter: number[];
-  /** Actor/link states on either side, so undo can return to a saved checkpoint. */
-  actorContentBefore: number;
-  actorContentAfter: number;
-  /**
-   * The whole link set before and after, rather than a per-link diff.
-   *
-   * A map has tens of links against tens of thousands of actors -- the biggest
-   * sample here has 39 -- so copying the list per undo entry is free, and a
-   * relationship is a fact about two actors that a per-actor snapshot has no
-   * good place to live in.
-   */
-  linksBefore: EditorLink[];
-  linksAfter: EditorLink[];
-}
-
 /** A run of transactions being collected into one entry in the undo stack. */
 interface OpenGroup {
   label: string;
   changes: Map<number, Snapshot>;
+  /** Packed snapshot bytes accumulated without re-walking the whole gesture. */
+  changeBytes: number;
+  undoable: boolean;
   selectionBefore: number[];
   linksBefore: EditorLink[];
   actorContentBefore: number;
@@ -241,21 +288,39 @@ export type { NewActor };
  */
 export type FillMode = "solid" | "shell" | "gaps";
 
+export interface RegionActorCursor {
+  readonly strategy: "cells" | "actors";
+  /** Fixed work denominator used by EditJobRunner. */
+  readonly totalUnits: number;
+  /** Consume index work and return only actors whose cells are in the box. */
+  take(maxUnits: number): number[];
+}
+
 export class EditorModel {
   readonly source: SourceActors;
+  /** Distinguishes deltas from models that both happen to start at revision 0. */
+  readonly editSessionId = nextEditSessionId++;
   private readonly overrides = new Map<number, EditorActor | null>();
   private readonly added = new Map<number, EditorActor>();
-  private readonly occupancy: Map<number, number>;
-  /** Ids whose transform is free, so nothing else can find them by cell. */
+  /** O(1) summaries of the normalized source overrides. */
+  private removedSourceCount = 0;
+  private modifiedSourceCount = 0;
+  private readonly occupancy: ChunkedCellIndex;
+  /** Ids not represented by the single-owner occupancy index. */
   private readonly freeIds: Set<number>;
+  /** Multiple freely placed actors may share one rounded cell. */
+  private readonly freeCellIndex = new Map<number, FreeCellBucket>();
+  /** Defensive fallback for malformed actors outside every supported map. */
+  private readonly unindexedFreeIds = new Set<number>();
   private selected = new Set<number>();
-  private readonly undoStack: EditCommand[] = [];
-  private readonly redoStack: EditCommand[] = [];
+  private readonly history: ByteBudgetHistory<PackedEditCommand>;
   /** Set while a gesture is collecting its edits into one undoable step. */
   private group: OpenGroup | null = null;
   private nextId = -1;
   /** Bumped by every mutation, so views can redraw on identity alone. */
   private version = 0;
+  private revisionState: RevisionVector = { actors: 0, selection: 0, links: 0, header: 0 };
+  private pendingDelta: EditDelta | null = null;
   /**
    * Identity of the persistent content currently shown.
    *
@@ -293,13 +358,16 @@ export class EditorModel {
     customParams: readonly ActorCustomParams[] = [],
     paintableItemIds: readonly number[] | null = null,
     transformModes: ReadonlyMap<number, PersistentTransformMode> | null = null,
+    historyLimits: Partial<HistoryLimits> = {},
   ) {
     this.source = new SourceActors(actorBuffer, customParams);
+    this.history = new ByteBudgetHistory(historyLimits);
     this.paintableItemIds = paintableItemIds === null ? null : new Set(paintableItemIds);
     this.transformModes = transformModes;
-    const index = this.source.index();
+    const index = this.source.index(referencedActorIds(links));
     this.occupancy = index.cells;
-    this.freeIds = new Set(index.free);
+    this.freeIds = new Set();
+    for (const entry of index.free) this.addFreeCell(entry.id, entry.cell);
     this.nextActorId = index.maxActorId + 1;
     const resolved = fromMapLinks(links, (actorId) => index.byActorId.get(actorId));
     this.linkList = resolved.links;
@@ -307,6 +375,13 @@ export class EditorModel {
   }
 
   get revision(): number { return this.version; }
+  get revisions(): RevisionVector { return { ...this.revisionState }; }
+  get revisionVector(): RevisionVector { return this.revisions; }
+  get actorRevision(): number { return this.revisionState.actors; }
+  get actorsRevision(): number { return this.revisionState.actors; }
+  get selectionRevision(): number { return this.revisionState.selection; }
+  get linksRevision(): number { return this.revisionState.links; }
+  get headerRevision(): number { return this.revisionState.header; }
   get contentRevision(): string {
     const header = this.headerPatch;
     return `${this.currentActorContentRevision}:${JSON.stringify([
@@ -321,11 +396,22 @@ export class EditorModel {
   get selectionSize(): number { return this.selected.size; }
   /** The buildable volume this model clamps into. */
   get bounds(): MapGrid { return this.grid; }
-  get canUndo(): boolean { return this.undoStack.length > 0; }
-  get canRedo(): boolean { return this.redoStack.length > 0; }
-  get undoLabel(): string | null { return this.undoStack[this.undoStack.length - 1]?.label ?? null; }
-  get redoLabel(): string | null { return this.redoStack[this.redoStack.length - 1]?.label ?? null; }
+  get canUndo(): boolean { return this.history.canUndo; }
+  get canRedo(): boolean { return this.history.canRedo; }
+  get undoLabel(): string | null { return this.history.undoTop?.label ?? null; }
+  get redoLabel(): string | null { return this.history.redoTop?.label ?? null; }
+  get historyBytes(): number { return this.history.totalBytes; }
+  get undoHistoryBytes(): number { return this.history.undoBytes; }
+  get redoHistoryBytes(): number { return this.history.redoBytes; }
+  get historyLimits(): HistoryLimits { return { ...this.history.limits }; }
   get header(): MapHeaderPatch { return { ...this.headerPatch }; }
+
+  /** Consume all edits since the previous drain as one contiguous patch. */
+  drainDelta(): EditDelta | null {
+    const delta = this.pendingDelta;
+    this.pendingDelta = null;
+    return delta;
+  }
 
   setGrid(grid: MapGrid): void { this.grid = grid; }
 
@@ -350,10 +436,47 @@ export class EditorModel {
 
   /** The id occupying a cell, or null when it is free. */
   occupantAt(cell: Cell): number | null {
-    const id = this.occupancy.get(cellKey(cell));
-    if (id === undefined) return null;
+    const id = this.occupancy.get(cell);
+    if (id === null) return null;
     const actor = this.actor(id);
     return actor && actor.transform.mode === 1 && cellsEqual(actor.transform.cell, cell) ? id : null;
+  }
+
+  private occupancyCell(actor: EditorActor | null): Cell | null {
+    return actor?.transform.mode === 1 && this.occupancy.contains(actor.transform.cell)
+      ? actor.transform.cell
+      : null;
+  }
+
+  private freeCell(actor: EditorActor | null): Cell | null {
+    return actor !== null && this.occupancyCell(actor) === null
+      ? actorCell(actor.transform)
+      : null;
+  }
+
+  private addFreeCell(id: number, cell: Cell): void {
+    this.freeIds.add(id);
+    const key = indexedCellKey(cell);
+    if (key === null) {
+      this.unindexedFreeIds.add(id);
+      return;
+    }
+    const existing = this.freeCellIndex.get(key);
+    if (existing) existing.ids.add(id);
+    else this.freeCellIndex.set(key, { cell: [...cell], ids: new Set([id]) });
+  }
+
+  private removeFreeCell(id: number, cell: Cell): void {
+    this.freeIds.delete(id);
+    const key = indexedCellKey(cell);
+    if (key === null) {
+      this.unindexedFreeIds.delete(id);
+      return;
+    }
+    const bucket = this.freeCellIndex.get(key);
+    if (!bucket) return;
+    bucket.ids.delete(id);
+    if (bucket.ids.size === 0) this.freeCellIndex.delete(key);
   }
 
   /* ---------------------------------------------------------------------- *
@@ -367,34 +490,78 @@ export class EditorModel {
 
   private write(id: number, value: Entry): void {
     const previous = this.actor(id);
+    const previousEntry = this.entry(id);
+    const normalized = id >= 0
+      && id < this.source.count
+      && value !== undefined
+      && value !== null
+      && actorsEqual(value, this.source.at(id))
+      ? undefined
+      : value;
+    if (id >= 0) {
+      if (previousEntry === null) this.removedSourceCount -= 1;
+      else if (previousEntry !== undefined) this.modifiedSourceCount -= 1;
+      if (normalized === null) this.removedSourceCount += 1;
+      else if (normalized !== undefined) this.modifiedSourceCount += 1;
+    }
     if (id < 0) {
-      if (value === undefined || value === null) this.added.delete(id);
-      else this.added.set(id, value);
-    } else if (value === undefined) {
+      if (normalized === undefined || normalized === null) this.added.delete(id);
+      else this.added.set(id, normalized);
+    } else if (normalized === undefined) {
       this.overrides.delete(id);
     } else {
-      this.overrides.set(id, value);
-    }
-    // Occupancy follows the resolved actor, so it stays right through an undo
-    // that puts a source actor back exactly as the file had it.
-    if (previous?.transform.mode === 1) {
-      const key = cellKey(previous.transform.cell);
-      if (this.occupancy.get(key) === id) this.occupancy.delete(key);
+      this.overrides.set(id, normalized);
     }
     const next = this.actor(id);
-    if (next?.transform.mode === 1) this.occupancy.set(cellKey(next.transform.cell), id);
-    // The free list is the other half of the same bookkeeping: an actor with no
-    // cell of its own is unreachable by cell, so a region query walks this
-    // instead. An edit that promotes an actor to a free transform moves it from
-    // one index to the other here rather than anywhere else.
-    if (next && next.transform.mode !== 1) this.freeIds.add(id);
-    else this.freeIds.delete(id);
+    const previousOccupancyCell = this.occupancyCell(previous);
+    const nextOccupancyCell = this.occupancyCell(next);
+    const sameOccupancyCell = previousOccupancyCell !== null
+      && nextOccupancyCell !== null
+      && cellsEqual(previousOccupancyCell, nextOccupancyCell);
+    if (previousOccupancyCell !== null && !sameOccupancyCell
+      && this.occupancy.get(previousOccupancyCell) === id) {
+      this.occupancy.delete(previousOccupancyCell);
+    }
+    if (nextOccupancyCell !== null && !sameOccupancyCell) this.occupancy.set(nextOccupancyCell, id);
+
+    // Free actors use a multi-owner cell index. Keeping an unchanged cell in
+    // place is important for paint: otherwise every modified actor would churn
+    // a Set and, for grid actors, potentially a whole 16 KiB occupancy chunk.
+    const previousFreeCell = this.freeCell(previous);
+    const nextFreeCell = this.freeCell(next);
+    const sameFreeCell = previousFreeCell !== null
+      && nextFreeCell !== null
+      && cellsEqual(previousFreeCell, nextFreeCell);
+    if (previousFreeCell !== null && !sameFreeCell) this.removeFreeCell(id, previousFreeCell);
+    if (nextFreeCell !== null && !sameFreeCell) this.addFreeCell(id, nextFreeCell);
   }
 
   private sameEntry(a: Entry, b: Entry): boolean {
     if (a === undefined || b === undefined) return a === b;
     if (a === null || b === null) return a === b;
     return actorsEqual(a, b);
+  }
+
+  private sameSelection(a: readonly number[], b: readonly number[]): boolean {
+    if (a.length !== b.length) return false;
+    const ids = new Set(a);
+    return ids.size === b.length && b.every((id) => ids.has(id));
+  }
+
+  private enqueueDelta(
+    changes: RenderDeltaChanges,
+    axes: Partial<Record<keyof RevisionVector, boolean>>,
+  ): void {
+    const from = this.revisions;
+    const to = { ...from };
+    for (const axis of ["actors", "selection", "links", "header"] as const) {
+      if (axes[axis]) to[axis] += 1;
+    }
+    this.revisionState = to;
+    this.pendingDelta = mergeEditDeltas(
+      this.pendingDelta,
+      makeRenderDelta(this.editSessionId, from, to, changes),
+    );
   }
 
   /**
@@ -406,6 +573,9 @@ export class EditorModel {
    */
   transaction(label: string, body: (draft: EditDraft) => void): boolean {
     const actorContentBefore = this.currentActorContentRevision;
+    const selectionRevisionBefore = this.revisionState.selection;
+    const nextIdBefore = this.nextId;
+    const nextActorIdBefore = this.nextActorId;
     const snapshots = new Map<number, Snapshot>();
     const remember = (id: number): void => {
       if (!snapshots.has(id)) snapshots.set(id, { id, before: this.entry(id), after: undefined });
@@ -429,24 +599,76 @@ export class EditorModel {
     };
     const selectionBefore = [...this.selected];
     const linksBefore = this.linkList;
-    body(draft);
+    try {
+      body(draft);
+    } catch (error) {
+      // A failed chunk must not leave writes that have neither history nor a
+      // render delta. Restoring through `write` also repairs both spatial
+      // indexes, while the allocation cursors make a retry deterministic.
+      for (const snapshot of [...snapshots.values()].reverse()) {
+        this.write(snapshot.id, snapshot.before);
+      }
+      this.linkList = linksBefore;
+      this.selected = new Set(selectionBefore);
+      this.nextId = nextIdBefore;
+      this.nextActorId = nextActorIdBefore;
+      throw error;
+    }
     const changes = [...snapshots.values()]
       .map((snapshot) => ({ ...snapshot, after: this.entry(snapshot.id) }))
       .filter((snapshot) => !this.sameEntry(snapshot.before, snapshot.after));
     const linksChanged = this.linkList !== linksBefore;
     if (changes.length === 0 && !linksChanged) return false;
-    this.redoStack.length = 0;
+    const selectionAfter = [...this.selected];
+    const selectionChanged = !this.sameSelection(selectionBefore, selectionAfter);
+    const transactionOwnsSelectionChange = selectionChanged
+      && this.revisionState.selection === selectionRevisionBefore;
+    this.history.clearRedo();
     this.currentActorContentRevision = this.nextActorContentRevision;
     this.nextActorContentRevision += 1;
     this.version += 1;
+    this.enqueueDelta({
+      actors: changes.flatMap((change) => {
+        const rendered = actorRenderChange(change.id, change.before, change.after);
+        return rendered ? [rendered] : [];
+      }),
+      selection: transactionOwnsSelectionChange
+        ? { before: selectionBefore, after: selectionAfter }
+        : null,
+      links: linksChanged ? { before: linksBefore, after: this.linkList } : null,
+    }, {
+      actors: changes.length > 0,
+      selection: transactionOwnsSelectionChange,
+      links: linksChanged,
+    });
     if (this.group) {
+      if (!this.group.undoable) return true;
       // Merged rather than pushed: the earliest `before` and the latest `after`
       // of each actor together are exactly the inverse of the whole gesture,
       // however many transactions it took to get there.
       for (const change of changes) {
         const existing = this.group.changes.get(change.id);
-        if (existing) existing.after = change.after;
-        else this.group.changes.set(change.id, { ...change });
+        if (existing) {
+          this.group.changeBytes -= packedSnapshotByteSize(existing);
+          existing.after = change.after;
+          this.group.changeBytes += packedSnapshotByteSize(existing);
+        } else {
+          this.group.changes.set(change.id, { ...change });
+          this.group.changeBytes += packedSnapshotByteSize(change);
+        }
+      }
+      const commandBytes = this.group.changeBytes + packedCommandFixedByteSize(
+        this.group.label,
+        this.group.selectionBefore,
+        selectionAfter,
+        this.group.linksBefore,
+        this.linkList,
+      );
+      if (commandBytes > this.history.limits.commandBytes) {
+        this.group.changes.clear();
+        this.group.changeBytes = 0;
+        this.group.undoable = false;
+        this.history.barrier();
       }
       return true;
     }
@@ -454,7 +676,7 @@ export class EditorModel {
       label,
       changes,
       selectionBefore,
-      selectionAfter: [...this.selected],
+      selectionAfter,
       actorContentBefore,
       actorContentAfter: this.currentActorContentRevision,
       linksBefore,
@@ -475,9 +697,9 @@ export class EditorModel {
     return id;
   }
 
-  private remember(command: EditCommand): void {
-    this.undoStack.push(command);
-    if (this.undoStack.length > UNDO_LIMIT) this.undoStack.shift();
+  private remember(command: EditCommandInput): void {
+    const byteSize = packedEditCommandByteSize(command);
+    this.history.recordLazy(byteSize, () => new PackedEditCommand(command));
   }
 
   /**
@@ -493,6 +715,8 @@ export class EditorModel {
     this.group = {
       label,
       changes: new Map(),
+      changeBytes: 0,
+      undoable: true,
       selectionBefore: [...this.selected],
       linksBefore: this.linkList,
       actorContentBefore: this.currentActorContentRevision,
@@ -503,6 +727,7 @@ export class EditorModel {
     const group = this.group;
     this.group = null;
     if (!group) return;
+    if (!group.undoable) return;
     const changes = [...group.changes.values()].filter((change) => !this.sameEntry(change.before, change.after));
     if (changes.length === 0 && group.linksBefore === this.linkList) {
       this.currentActorContentRevision = group.actorContentBefore;
@@ -520,31 +745,56 @@ export class EditorModel {
     });
   }
 
-  private replay(command: EditCommand, direction: "before" | "after"): void {
-    for (const change of command.changes) this.write(change.id, change[direction]);
+  private replay(command: PackedEditCommand, direction: "before" | "after"): void {
+    const actorEntriesBefore = new Map<number, Entry>();
+    for (let index = 0; index < command.changeCount; index += 1) {
+      const id = command.changeId(index);
+      actorEntriesBefore.set(id, this.entry(id));
+    }
+    const linksBefore = this.linkList;
+    const selectionBefore = [...this.selected];
+    for (let index = 0; index < command.changeCount; index += 1) {
+      this.write(command.changeId(index), command.entry(index, direction));
+    }
     this.linkList = direction === "before" ? command.linksBefore : command.linksAfter;
     this.selected = new Set(direction === "before" ? command.selectionBefore : command.selectionAfter);
     this.currentActorContentRevision = direction === "before" ? command.actorContentBefore : command.actorContentAfter;
     this.version += 1;
+    const actorChanges = [];
+    for (let index = 0; index < command.changeCount; index += 1) {
+      const id = command.changeId(index);
+      const rendered = actorRenderChange(id, actorEntriesBefore.get(id), this.entry(id));
+      if (rendered) actorChanges.push(rendered);
+    }
+    const selectionAfter = [...this.selected];
+    const linksChanged = linksBefore !== this.linkList;
+    const selectionChanged = !this.sameSelection(selectionBefore, selectionAfter);
+    this.enqueueDelta({
+      actors: actorChanges,
+      selection: selectionChanged ? { before: selectionBefore, after: selectionAfter } : null,
+      links: linksChanged ? { before: linksBefore, after: this.linkList } : null,
+    }, {
+      actors: actorChanges.length > 0,
+      selection: selectionChanged,
+      links: linksChanged,
+    });
   }
 
   undo(): boolean {
     // A gesture still in progress is closed rather than ignored: it has already
     // changed the map, so it is the first thing an undo should take back.
     this.endGroup();
-    const command = this.undoStack.pop();
+    const command = this.history.takeUndo();
     if (!command) return false;
     this.replay(command, "before");
-    this.redoStack.push(command);
     return true;
   }
 
   redo(): boolean {
     this.endGroup();
-    const command = this.redoStack.pop();
+    const command = this.history.takeRedo();
     if (!command) return false;
     this.replay(command, "after");
-    this.undoStack.push(command);
     return true;
   }
 
@@ -553,6 +803,7 @@ export class EditorModel {
    * ---------------------------------------------------------------------- */
 
   select(ids: number[], mode: "replace" | "add" | "toggle" = "replace"): void {
+    const before = [...this.selected];
     const next = mode === "replace" ? new Set<number>() : new Set(this.selected);
     for (const id of ids) {
       if (mode === "toggle" && next.has(id)) next.delete(id);
@@ -563,6 +814,7 @@ export class EditorModel {
     if (next.size === this.selected.size && [...next].every((id) => this.selected.has(id))) return;
     this.selected = next;
     this.version += 1;
+    this.enqueueDelta({ selection: { before, after: [...next] } }, { selection: true });
   }
 
   clearSelection(): void { this.select([]); }
@@ -817,25 +1069,30 @@ export class EditorModel {
    * Every actor inside a box, whichever way it is placed.
    *
    * Two walks, because either one can be the small one: a region dragged out by
-   * hand is a few hundred cells against a map's ninety thousand blocks, while a
-   * region that covers the map is the other way round. Free actors are always
-   * walked as a list -- nothing indexes them by cell, because they sit
-   * somewhere inside one rather than filling it.
+   * hand is a few hundred indexed cells against a large map, while a region
+   * that covers the map is cheaper as one pass over occupied cells and free
+   * cell buckets. Both paths avoid decoding actors merely to locate them.
    */
   idsInRegion(box: CellBox): number[] {
     const found: number[] = [];
-    if (boxVolume(box) <= this.occupancy.size) {
+    if (boxVolume(box) <= this.occupancy.size + this.freeIds.size) {
       forEachCell(box, (cell) => {
         const id = this.occupantAt(cell);
         if (id !== null) found.push(id);
+        const key = indexedCellKey(cell);
+        if (key === null) return;
+        const bucket = this.freeCellIndex.get(key);
+        if (bucket) found.push(...bucket.ids);
       });
     } else {
-      for (const id of this.occupancy.values()) {
-        const actor = this.actor(id);
-        if (actor?.transform.mode === 1 && boxContains(box, actor.transform.cell)) found.push(id);
+      this.occupancy.forEach((id, cell) => {
+        if (boxContains(box, cell)) found.push(id);
+      });
+      for (const bucket of this.freeCellIndex.values()) {
+        if (boxContains(box, bucket.cell)) found.push(...bucket.ids);
       }
     }
-    for (const id of this.freeIds) {
+    for (const id of this.unindexedFreeIds) {
       const actor = this.actor(id);
       if (actor && boxContains(box, actorCell(actor.transform))) found.push(id);
     }
@@ -843,10 +1100,126 @@ export class EditorModel {
   }
 
   /**
+   * Resumable region query for destructive or bulk actor actions.
+   *
+   * Small regions walk their cells. Sparse large regions instead walk each
+   * indexed actor once, so a 256x256x128 box containing 660k actors has about
+   * 660k work units rather than 8.4m. Neither strategy builds or sorts one
+   * whole-map candidate array before the edit runner gets a chance to yield.
+   */
+  regionActorCursor(box: CellBox): RegionActorCursor {
+    const cellUnits = boxVolume(box);
+    const actorUnits = this.occupancy.size + this.freeIds.size;
+    if (cellUnits <= actorUnits) {
+      const sizeY = box.max[1] - box.min[1] + 1;
+      const sizeZ = box.max[2] - box.min[2] + 1;
+      const yz = sizeY * sizeZ;
+      let nextIndex = 0;
+      return {
+        strategy: "cells",
+        totalUnits: cellUnits,
+        take: (maxUnits) => {
+          if (!Number.isSafeInteger(maxUnits) || maxUnits < 0) {
+            throw new RangeError("Region cursor batch size must be a non-negative safe integer");
+          }
+          const end = Math.min(cellUnits, nextIndex + maxUnits);
+          const cells: Cell[] = [];
+          for (; nextIndex < end; nextIndex += 1) {
+            const x = Math.floor(nextIndex / yz);
+            const remainder = nextIndex - x * yz;
+            const y = Math.floor(remainder / sizeZ);
+            const z = remainder - y * sizeZ;
+            cells.push([box.min[0] + x, box.min[1] + y, box.min[2] + z]);
+          }
+          return this.idsInCells(cells);
+        },
+      };
+    }
+
+    const occupancyCursor = this.occupancy.cursor();
+    const bucketIterator = this.freeCellIndex.values();
+    const unindexedIterator = this.unindexedFreeIds.values();
+    const freeUnits = this.freeIds.size;
+    const totalUnits = occupancyCursor.totalUnits + freeUnits;
+    let consumedUnits = 0;
+    let consumedOccupancy = 0;
+    let consumedFree = 0;
+    let currentBucket: FreeCellBucket | null = null;
+    let currentFreeIds: Iterator<number> | null = null;
+    let bucketsDone = false;
+
+    const inBox = (x: number, y: number, z: number): boolean => (
+      x >= box.min[0] && x <= box.max[0]
+      && y >= box.min[1] && y <= box.max[1]
+      && z >= box.min[2] && z <= box.max[2]
+    );
+    const nextFree = (): { id: number; cell: Cell } | null => {
+      while (!bucketsDone) {
+        if (currentBucket && currentFreeIds) {
+          const nextId = currentFreeIds.next();
+          if (!nextId.done) return { id: nextId.value, cell: currentBucket.cell };
+          currentBucket = null;
+          currentFreeIds = null;
+        }
+        const nextBucket = bucketIterator.next();
+        if (nextBucket.done) {
+          bucketsDone = true;
+          break;
+        }
+        currentBucket = nextBucket.value;
+        currentFreeIds = currentBucket.ids.values();
+      }
+      while (true) {
+        const nextId = unindexedIterator.next();
+        if (nextId.done) return null;
+        const actor = this.actor(nextId.value);
+        if (actor) return { id: nextId.value, cell: actorCell(actor.transform) };
+      }
+    };
+
+    return {
+      strategy: "actors",
+      totalUnits,
+      take: (maxUnits) => {
+        if (!Number.isSafeInteger(maxUnits) || maxUnits < 0) {
+          throw new RangeError("Region cursor batch size must be a non-negative safe integer");
+        }
+        const requested = Math.min(maxUnits, totalUnits - consumedUnits);
+        let remaining = requested;
+        const found: number[] = [];
+        if (remaining > 0 && consumedOccupancy < occupancyCursor.totalUnits) {
+          const units = Math.min(remaining, occupancyCursor.totalUnits - consumedOccupancy);
+          occupancyCursor.take(units, (id, x, y, z) => {
+            if (inBox(x, y, z)) found.push(id);
+          });
+          consumedOccupancy += units;
+          remaining -= units;
+        }
+        if (remaining > 0 && consumedFree < freeUnits) {
+          const units = Math.min(remaining, freeUnits - consumedFree);
+          let walked = 0;
+          while (walked < units) {
+            const next = nextFree();
+            if (!next) break;
+            walked += 1;
+            if (inBox(next.cell[0], next.cell[1], next.cell[2])) found.push(next.id);
+          }
+          // Erase may remove future pair partners from the live iterators. They
+          // remain logical snapshot units even though there is nothing to emit.
+          consumedFree += units;
+          remaining -= units;
+        }
+        consumedUnits += requested;
+        return found.sort((a, b) => a - b);
+      },
+    };
+  }
+
+  /**
    * Every actor touched by an arbitrary set of brush cells.
    *
-   * Grid occupants come from the occupancy index while free actors are matched
-   * by the cell containing their location. `exactIds` lets a raycast's precise
+   * Grid occupants come from the single-owner occupancy index; free actors come
+   * from a numeric multi-owner cell bucket. `exactIds` lets a raycast's precise
    * actor hit win as well, even when its rounded cell is outside the footprint.
    * A point brush may set `exactOnly` when its preview names that actor alone.
    */
@@ -861,17 +1234,24 @@ export class EditorModel {
         .filter((id) => this.actor(id) !== null)
         .sort((a, b) => a - b);
     }
-    const keyOf = (cell: Cell): string => `${cell[0]},${cell[1]},${cell[2]}`;
-    const keys = new Set(cells.map(keyOf));
-
     const found = new Set<number>();
+    let hasUnindexedCell = false;
     for (const cell of cells) {
       const id = this.occupantAt(cell);
       if (id !== null) found.add(id);
+      const key = indexedCellKey(cell);
+      if (key === null) {
+        hasUnindexedCell = true;
+        continue;
+      }
+      const bucket = this.freeCellIndex.get(key);
+      if (bucket) for (const freeId of bucket.ids) found.add(freeId);
     }
-    for (const id of this.freeIds) {
-      const actor = this.actor(id);
-      if (actor && keys.has(keyOf(actorCell(actor.transform)))) found.add(id);
+    if (hasUnindexedCell) {
+      for (const id of this.unindexedFreeIds) {
+        const actor = this.actor(id);
+        if (actor && cells.some((cell) => cellsEqual(cell, actorCell(actor.transform)))) found.add(id);
+      }
     }
     for (const id of forced) if (this.actor(id) !== null) found.add(id);
     return [...found].sort((a, b) => a - b);
@@ -1224,6 +1604,7 @@ export class EditorModel {
     if (fields.every((field) => this.headerPatch[field] === patch[field])) return;
     this.headerPatch = { ...patch };
     this.version += 1;
+    this.enqueueDelta({ headerChanged: true }, { header: true });
   }
 
   /** The rounded centre of a group's footprint, which is what a turn spins about. */
@@ -1280,21 +1661,19 @@ export class EditorModel {
   }
 
   counts(): EditCounts {
-    let removed = 0;
-    let modified = 0;
-    for (const [id, value] of this.overrides) {
-      if (value === null) removed += 1;
-      else if (!actorsEqual(value, this.source.at(id))) modified += 1;
-    }
-    return { added: this.added.size, removed, modified, total: this.source.count - removed + this.added.size };
+    return {
+      added: this.added.size,
+      removed: this.removedSourceCount,
+      modified: this.modifiedSourceCount,
+      total: this.source.count - this.removedSourceCount + this.added.size,
+    };
   }
 
   get dirty(): boolean {
     if (this.savedContentRevision !== null) return this.contentRevision !== this.savedContentRevision;
     if (this.added.size > 0) return true;
     if (Object.keys(this.headerPatch).length > 0) return true;
-    const { removed, modified } = this.counts();
-    return removed > 0 || modified > 0;
+    return this.removedSourceCount > 0 || this.modifiedSourceCount > 0;
   }
 
   /**

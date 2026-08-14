@@ -33,6 +33,7 @@
     "e2e:brush": "node e2e/brush-system.mjs",
     "e2e:transformer": "node e2e/transformer.mjs",
     "e2e:volumes": "node e2e/volume-blocks.mjs",
+    "e2e:voxel-stress": "node e2e/voxel-stress.mjs",
     "e2e:icons": "node e2e/item-icons.mjs",
     "e2e:game": "node e2e/game-render.mjs",
     "e2e:shortcuts": "node e2e/shortcut-ui.mjs"

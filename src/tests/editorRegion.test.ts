@@ -229,6 +229,24 @@ describe("finding what a region holds", () => {  const build = () => modelOf([
     expect(model.idsInRegion(cellBox([30, 0, 0], [30, 0, 0]))).toEqual([0]);
   });
 
+  it("keeps free-actor cell buckets correct through move, erase, and history", () => {
+    const model = build();
+    expect(model.idsInCells([[12, 6, 2]])).toEqual([3]);
+
+    expect(model.move([3], [1, 2, 3])).toBe(true);
+    expect(model.idsInCells([[12, 6, 2]])).toEqual([]);
+    expect(model.idsInCells([[13, 8, 5]])).toEqual([3]);
+    expect(model.undo()).toBe(true);
+    expect(model.idsInCells([[12, 6, 2]])).toEqual([3]);
+    expect(model.redo()).toBe(true);
+    expect(model.idsInCells([[13, 8, 5]])).toEqual([3]);
+
+    expect(model.erase([3])).toBe(true);
+    expect(model.idsInCells([[13, 8, 5]])).toEqual([]);
+    expect(model.undo()).toBe(true);
+    expect(model.idsInCells([[13, 8, 5]])).toEqual([3]);
+  });
+
   it("erases and selects by region", () => {
     const model = build();
     const inside = model.idsInRegion(cellBox([0, 0, 0], [1, 0, 0]));

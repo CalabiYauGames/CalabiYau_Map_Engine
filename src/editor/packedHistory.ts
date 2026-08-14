@@ -1,0 +1,409 @@
+import {
+  HORIZONTALLY_MIRRORABLE_SLOPE_ITEM_ID,
+  type EditorActor,
+  type EditorTransform,
+} from "./actors";
+import type { EditorLink } from "./links";
+
+export const HISTORY_TOTAL_BUDGET_BYTES = 64 * 1024 * 1024;
+export const HISTORY_COMMAND_BUDGET_BYTES = 32 * 1024 * 1024;
+export const HISTORY_ENTRY_LIMIT = 200;
+
+export interface HistoryLimits {
+  totalBytes: number;
+  commandBytes: number;
+  maxEntries: number;
+}
+
+export const DEFAULT_HISTORY_LIMITS: HistoryLimits = {
+  totalBytes: HISTORY_TOTAL_BUDGET_BYTES,
+  commandBytes: HISTORY_COMMAND_BUDGET_BYTES,
+  maxEntries: HISTORY_ENTRY_LIMIT,
+};
+
+export interface ByteSized {
+  readonly byteSize: number;
+}
+
+export type HistoryRecordResult = "recorded" | "oversized";
+
+/** Owns the undo/redo stacks and keeps their combined payload under budget. */
+export class ByteBudgetHistory<T extends ByteSized> {
+  private readonly undoItems: T[] = [];
+  private readonly redoItems: T[] = [];
+  private undoPayloadBytes = 0;
+  private redoPayloadBytes = 0;
+  readonly limits: HistoryLimits;
+
+  constructor(limits: Partial<HistoryLimits> = {}) {
+    this.limits = {
+      totalBytes: validLimit(limits.totalBytes, DEFAULT_HISTORY_LIMITS.totalBytes),
+      commandBytes: validLimit(limits.commandBytes, DEFAULT_HISTORY_LIMITS.commandBytes),
+      maxEntries: validLimit(limits.maxEntries, DEFAULT_HISTORY_LIMITS.maxEntries),
+    };
+  }
+
+  get canUndo(): boolean { return this.undoItems.length > 0; }
+  get canRedo(): boolean { return this.redoItems.length > 0; }
+  get undoCount(): number { return this.undoItems.length; }
+  get redoCount(): number { return this.redoItems.length; }
+  get undoBytes(): number { return this.undoPayloadBytes; }
+  get redoBytes(): number { return this.redoPayloadBytes; }
+  get totalBytes(): number { return this.undoPayloadBytes + this.redoPayloadBytes; }
+  get undoTop(): T | null { return this.undoItems[this.undoItems.length - 1] ?? null; }
+  get redoTop(): T | null { return this.redoItems[this.redoItems.length - 1] ?? null; }
+
+  /**
+   * Add a branch tip. An oversized edit is a history barrier: retaining older
+   * commands would let undo cross an edit for which no inverse exists.
+   */
+  record(command: T): HistoryRecordResult {
+    return this.recordLazy(command.byteSize, () => command);
+  }
+
+  /** Avoid constructing a large packed payload when its size already rejects it. */
+  recordLazy(byteSize: number, create: () => T): HistoryRecordResult {
+    this.clearRedo();
+    if (byteSize > this.limits.commandBytes) {
+      this.clearUndo();
+      return "oversized";
+    }
+
+    const command = create();
+    this.undoItems.push(command);
+    this.undoPayloadBytes += command.byteSize;
+    while (
+      this.undoItems.length > this.limits.maxEntries
+      || this.totalBytes > this.limits.totalBytes
+    ) {
+      const evicted = this.undoItems.shift();
+      if (!evicted) break;
+      this.undoPayloadBytes -= evicted.byteSize;
+    }
+    return "recorded";
+  }
+
+  /** Establish an explicit boundary after an edit whose inverse was discarded. */
+  barrier(): void {
+    this.clear();
+  }
+
+  /** A successful edit invalidates the alternate future immediately. */
+  clearRedo(): void {
+    this.redoItems.length = 0;
+    this.redoPayloadBytes = 0;
+  }
+
+  clear(): void {
+    this.clearUndo();
+    this.clearRedo();
+  }
+
+  takeUndo(): T | null {
+    const command = this.undoItems.pop();
+    if (!command) return null;
+    this.undoPayloadBytes -= command.byteSize;
+    this.redoItems.push(command);
+    this.redoPayloadBytes += command.byteSize;
+    return command;
+  }
+
+  takeRedo(): T | null {
+    const command = this.redoItems.pop();
+    if (!command) return null;
+    this.redoPayloadBytes -= command.byteSize;
+    this.undoItems.push(command);
+    this.undoPayloadBytes += command.byteSize;
+    return command;
+  }
+
+  private clearUndo(): void {
+    this.undoItems.length = 0;
+    this.undoPayloadBytes = 0;
+  }
+}
+
+function validLimit(value: number | undefined, fallback: number): number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0
+    ? Math.floor(value)
+    : fallback;
+}
+
+export type HistoryEntry = EditorActor | null | undefined;
+export type HistoryDirection = "before" | "after";
+
+export interface HistorySnapshotInput {
+  id: number;
+  before: HistoryEntry;
+  after: HistoryEntry;
+}
+
+export interface EditCommandInput {
+  label: string;
+  changes: readonly HistorySnapshotInput[];
+  selectionBefore: readonly number[];
+  selectionAfter: readonly number[];
+  actorContentBefore: number;
+  actorContentAfter: number;
+  linksBefore: EditorLink[];
+  linksAfter: EditorLink[];
+}
+
+const ENTRY_UNDEFINED = 0;
+const ENTRY_NULL = 1;
+const ENTRY_ACTOR = 2;
+const ENTRY_SLOTS = 2;
+const ACTOR_META_STRIDE = 4;
+const ACTOR_VALUE_STRIDE = 12;
+const TRANSFORM_VALUE_COUNT = 9;
+
+/** Exact contribution of one before/after actor snapshot to the packed payload. */
+export function packedSnapshotByteSize(change: HistorySnapshotInput): number {
+  return Int32Array.BYTES_PER_ELEMENT
+    + 2 * Uint8Array.BYTES_PER_ELEMENT
+    + 2 * Int32Array.BYTES_PER_ELEMENT
+    + packedEntryByteSize(change.before)
+    + packedEntryByteSize(change.after);
+}
+
+/** Command bytes outside its actor snapshots, useful while a group is open. */
+export function packedCommandFixedByteSize(
+  label: string,
+  selectionBefore: readonly number[],
+  selectionAfter: readonly number[],
+  linksBefore: readonly EditorLink[],
+  linksAfter: readonly EditorLink[],
+): number {
+  return 7 * Uint32Array.BYTES_PER_ELEMENT
+    // The actor param-offset table always has its final zero/terminal entry.
+    + Uint32Array.BYTES_PER_ELEMENT
+    + Uint32Array.BYTES_PER_ELEMENT + utf8Bytes(label)
+    + 2 * Float64Array.BYTES_PER_ELEMENT
+    + 2 * Uint32Array.BYTES_PER_ELEMENT
+    + (selectionBefore.length + selectionAfter.length) * Int32Array.BYTES_PER_ELEMENT
+    + linksByteSize(linksBefore)
+    + linksByteSize(linksAfter);
+}
+
+export function packedEditCommandByteSize(input: EditCommandInput): number {
+  return packedCommandFixedByteSize(
+    input.label,
+    input.selectionBefore,
+    input.selectionAfter,
+    input.linksBefore,
+    input.linksAfter,
+  ) + input.changes.reduce((bytes, change) => bytes + packedSnapshotByteSize(change), 0);
+}
+
+function packedEntryByteSize(entry: HistoryEntry): number {
+  if (entry === null || entry === undefined) return 0;
+  return ACTOR_META_STRIDE * Int32Array.BYTES_PER_ELEMENT
+    + ACTOR_VALUE_STRIDE * Float64Array.BYTES_PER_ELEMENT
+    + Uint32Array.BYTES_PER_ELEMENT
+    + entry.params.length * Float64Array.BYTES_PER_ELEMENT;
+}
+
+/**
+ * Compact command payload used by EditorModel history.
+ *
+ * IDs, state tags, actor metadata, transforms, colours, params, and selection
+ * are held in typed arrays. Item-7 free transforms retain a sidecar reference
+ * because their exact mirror inverse is associated with object identity in a
+ * WeakMap; every other actor is reconstructed from the packed payload.
+ */
+export class PackedEditCommand implements ByteSized {
+  readonly label: string;
+  readonly selectionBefore: Int32Array;
+  readonly selectionAfter: Int32Array;
+  readonly actorContentBefore: number;
+  readonly actorContentAfter: number;
+  readonly linksBefore: EditorLink[];
+  readonly linksAfter: EditorLink[];
+  readonly byteSize: number;
+
+  private readonly ids: Int32Array;
+  private readonly entryTags: Uint8Array;
+  private readonly actorIndices: Int32Array;
+  private readonly actorMeta: Int32Array;
+  private readonly actorValues: Float64Array;
+  private readonly paramOffsets: Uint32Array;
+  private readonly params: Float64Array;
+  private readonly identityActors: Map<number, EditorActor> | null;
+
+  constructor(input: EditCommandInput) {
+    this.label = input.label;
+    this.selectionBefore = Int32Array.from(input.selectionBefore);
+    this.selectionAfter = Int32Array.from(input.selectionAfter);
+    this.actorContentBefore = input.actorContentBefore;
+    this.actorContentAfter = input.actorContentAfter;
+    this.linksBefore = input.linksBefore;
+    this.linksAfter = input.linksAfter;
+
+    this.ids = new Int32Array(input.changes.length);
+    this.entryTags = new Uint8Array(input.changes.length * ENTRY_SLOTS);
+    this.actorIndices = new Int32Array(input.changes.length * ENTRY_SLOTS);
+    this.actorIndices.fill(-1);
+
+    let actorCount = 0;
+    let paramCount = 0;
+    for (const change of input.changes) {
+      for (const entry of [change.before, change.after]) {
+        if (entry === null || entry === undefined) continue;
+        actorCount += 1;
+        paramCount += entry.params.length;
+      }
+    }
+    this.actorMeta = new Int32Array(actorCount * ACTOR_META_STRIDE);
+    this.actorValues = new Float64Array(actorCount * ACTOR_VALUE_STRIDE);
+    this.paramOffsets = new Uint32Array(actorCount + 1);
+    this.params = new Float64Array(paramCount);
+
+    let actorIndex = 0;
+    let paramOffset = 0;
+    let identityActors: Map<number, EditorActor> | null = null;
+    input.changes.forEach((change, changeIndex) => {
+      this.ids[changeIndex] = change.id;
+      ([change.before, change.after] as const).forEach((entry, directionIndex) => {
+        const slot = changeIndex * ENTRY_SLOTS + directionIndex;
+        if (entry === undefined) {
+          this.entryTags[slot] = ENTRY_UNDEFINED;
+          return;
+        }
+        if (entry === null) {
+          this.entryTags[slot] = ENTRY_NULL;
+          return;
+        }
+
+        this.entryTags[slot] = ENTRY_ACTOR;
+        this.actorIndices[slot] = actorIndex;
+        packActor(entry, actorIndex, this.actorMeta, this.actorValues);
+        this.paramOffsets[actorIndex] = paramOffset;
+        this.params.set(entry.params, paramOffset);
+        paramOffset += entry.params.length;
+        if (entry.itemId === HORIZONTALLY_MIRRORABLE_SLOPE_ITEM_ID && entry.transform.mode === 2) {
+          identityActors ??= new Map();
+          identityActors.set(slot, entry);
+        }
+        actorIndex += 1;
+      });
+    });
+    this.paramOffsets[actorCount] = paramOffset;
+    this.identityActors = identityActors;
+
+    // Exact size of the command's compact binary payload, including the length
+    // prefixes needed to walk its variable arrays and UTF-8/link sections.
+    this.byteSize = packedEditCommandByteSize(input);
+  }
+
+  get changeCount(): number { return this.ids.length; }
+
+  changeId(index: number): number {
+    return this.ids[index];
+  }
+
+  entry(index: number, direction: HistoryDirection): HistoryEntry {
+    const slot = index * ENTRY_SLOTS + (direction === "before" ? 0 : 1);
+    const tag = this.entryTags[slot];
+    if (tag === ENTRY_UNDEFINED) return undefined;
+    if (tag === ENTRY_NULL) return null;
+    const identity = this.identityActors?.get(slot);
+    if (identity) return identity;
+    return unpackActor(
+      this.ids[index],
+      this.actorIndices[slot],
+      this.actorMeta,
+      this.actorValues,
+      this.paramOffsets,
+      this.params,
+    );
+  }
+}
+
+function packActor(
+  actor: EditorActor,
+  index: number,
+  meta: Int32Array,
+  values: Float64Array,
+): void {
+  const metaOffset = index * ACTOR_META_STRIDE;
+  const valueOffset = index * ACTOR_VALUE_STRIDE;
+  meta[metaOffset] = actor.itemId;
+  meta[metaOffset + 1] = actor.actorId;
+  meta[metaOffset + 2] = actor.transform.mode;
+  meta[metaOffset + 3] = actor.color === null ? 0 : 1;
+
+  const transform = actor.transform;
+  if (transform.mode === 1) {
+    values.set(transform.cell, valueOffset);
+    values[valueOffset + 3] = transform.rotationIndex;
+  } else {
+    values.set(transform.location, valueOffset);
+    values.set(transform.scale, valueOffset + 3);
+    if (transform.mode === 2) values.set(transform.rotation, valueOffset + 6);
+  }
+  if (actor.color) values.set(actor.color, valueOffset + TRANSFORM_VALUE_COUNT);
+}
+
+function unpackActor(
+  id: number,
+  index: number,
+  meta: Int32Array,
+  values: Float64Array,
+  paramOffsets: Uint32Array,
+  params: Float64Array,
+): EditorActor {
+  const metaOffset = index * ACTOR_META_STRIDE;
+  const valueOffset = index * ACTOR_VALUE_STRIDE;
+  const mode = meta[metaOffset + 2];
+  let transform: EditorTransform;
+  if (mode === 1) {
+    transform = {
+      mode: 1,
+      cell: [values[valueOffset], values[valueOffset + 1], values[valueOffset + 2]],
+      rotationIndex: values[valueOffset + 3],
+    };
+  } else if (mode === 2) {
+    transform = {
+      mode: 2,
+      location: [values[valueOffset], values[valueOffset + 1], values[valueOffset + 2]],
+      scale: [values[valueOffset + 3], values[valueOffset + 4], values[valueOffset + 5]],
+      rotation: [values[valueOffset + 6], values[valueOffset + 7], values[valueOffset + 8]],
+    };
+  } else {
+    transform = {
+      mode: 3,
+      location: [values[valueOffset], values[valueOffset + 1], values[valueOffset + 2]],
+      scale: [values[valueOffset + 3], values[valueOffset + 4], values[valueOffset + 5]],
+    };
+  }
+  const color = meta[metaOffset + 3] === 0
+    ? null
+    : [
+      values[valueOffset + TRANSFORM_VALUE_COUNT],
+      values[valueOffset + TRANSFORM_VALUE_COUNT + 1],
+      values[valueOffset + TRANSFORM_VALUE_COUNT + 2],
+    ] as [number, number, number];
+  return {
+    id,
+    itemId: meta[metaOffset],
+    actorId: meta[metaOffset + 1],
+    transform,
+    color,
+    params: Array.from(params.subarray(paramOffsets[index], paramOffsets[index + 1])),
+  };
+}
+
+function utf8Bytes(value: string): number {
+  return new TextEncoder().encode(value).byteLength;
+}
+
+function linksByteSize(links: readonly EditorLink[]): number {
+  let bytes = Uint32Array.BYTES_PER_ELEMENT;
+  for (const link of links) {
+    bytes += Uint8Array.BYTES_PER_ELEMENT
+      + Int32Array.BYTES_PER_ELEMENT
+      + Uint32Array.BYTES_PER_ELEMENT
+      + link.children.length * Int32Array.BYTES_PER_ELEMENT;
+  }
+  return bytes;
+}

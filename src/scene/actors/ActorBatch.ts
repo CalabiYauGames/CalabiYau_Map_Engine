@@ -7,6 +7,7 @@ import {
   applyPreviewOpacity,
   isBlended,
   isShapeless,
+  needsAnimation as surfaceNeedsAnimation,
   needsSceneDepth,
   surfaceKeyForTiling,
   type ActorMaterial,
@@ -24,6 +25,9 @@ const boundsMatrix = new Matrix4();
 const boundsBox = new Box3();
 /** Small enough to read as flat, non-zero so Three's batch normal matrix is finite. */
 const MIN_RENDER_SCALE = 1e-6;
+/** One packed lookup entry reserves the high byte for its layer. */
+const RECORD_INSTANCE_STRIDE = 0x1000000;
+const MAX_PACKED_LAYERS = 0x100;
 
 /**
  * Keep a transform drawable without handing the GPU a singular normal matrix.
@@ -164,6 +168,11 @@ function markerSurface(category: string | undefined, cage: boolean): AssetPart {
     uvTiling: [1, 1],
     uvPan: [0, 0],
   };
+}
+
+/** The same two-part fallback used by static and incrementally edited actors. */
+export function createMarkerParts(category?: string): readonly AssetPart[] {
+  return [markerSurface(category, false), markerSurface(category, true)];
 }
 
 /**
@@ -326,14 +335,23 @@ export class ActorBatch {
   private markers = 0;
   /** Whether anything built here fades against the opaque scene's depth. */
   private fading = false;
+  /** Whether a shared actor-time tick can change anything built here. */
+  private animated = false;
   private readonly frustum = new Frustum();
   private readonly viewProjection = new Matrix4();
+  /** Last camera used by the chunk culler; stable frames need no box walk. */
+  private readonly culledViewProjection = new Matrix4();
+  private cullingReady = false;
   /** Whether each chunk was inside the frustum; every chunk starts drawn. */
   private chunkVisible = new Uint8Array(0);
   /** Null draws every record; otherwise only records below this index draw. */
   private recordPrefix: number | null = null;
   /** How many of them were, as of the last `updateCulling`. */
   private visible = 0;
+  /** CSR offsets by record, followed by packed `layer * 2^24 + instance` entries. */
+  private recordOffsets = new Uint32Array(1);
+  private recordEntries = new Uint32Array(0);
+  private hidden = new Set<number>();
 
   constructor(private readonly scene: Scene) {}
 
@@ -369,7 +387,7 @@ export class ActorBatch {
       const existing = markers.get(itemId);
       if (existing) return existing;
       const category = categoryByItemId?.get(itemId);
-      const parts = [markerSurface(category, false), markerSurface(category, true)];
+      const parts = createMarkerParts(category);
       markers.set(itemId, parts);
       return parts;
     };
@@ -478,6 +496,7 @@ export class ActorBatch {
       geometryIds.set(key, ids);
       this.assets += plan.keys.size;
       if (needsSceneDepth(plan.surface)) this.fading = true;
+      if (surfaceNeedsAnimation(plan.surface)) this.animated = true;
     }
 
     const chunks: ActorChunkRange[] = [];
@@ -544,6 +563,7 @@ export class ActorBatch {
     }
 
     this.layers = [...layers.values()];
+    this.buildRecordLookup();
     // Capture the same BatchedMesh bounds worldBounds used to recompute every
     // frame. Keeping Three's calculation here makes shadow fitting and camera
     // framing numerically identical while paying the O(instances) walk once.
@@ -656,6 +676,9 @@ export class ActorBatch {
   updateCulling(camera: { projectionMatrix: Matrix4; matrixWorldInverse: Matrix4 }): void {
     if (this.chunks.length === 0) return;
     this.viewProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    if (this.cullingReady && this.culledViewProjection.equals(this.viewProjection)) return;
+    this.culledViewProjection.copy(this.viewProjection);
+    this.cullingReady = true;
     this.frustum.setFromProjectionMatrix(this.viewProjection);
     let visible = 0;
     for (let chunkIndex = 0; chunkIndex < this.chunks.length; chunkIndex += 1) {
@@ -719,34 +742,56 @@ export class ActorBatch {
    * Where each record's instances ended up, packed as `layer * 2^24 + instance`.
    *
    * An actor becomes one instance per part, in whichever layers its surfaces
-   * landed, and hiding it means finding all of them. Built on first use rather
-   * than during `build`, because the viewer never asks: on the sample map this
-   * is a hundred and eighty thousand entries that only an edit session needs.
+   * landed, and hiding it means finding all of them. The two typed arrays form a
+   * compressed sparse row table: record N owns entries in
+   * `[recordOffsets[N], recordOffsets[N + 1])`.
+   *
+   * Built with the batch so the first edit never has to walk every instance and
+   * allocate hundreds of thousands of Map entries while the pointer is down.
    */
-  private recordLookup: Map<number, number[]> | null = null;
-  private hidden = new Set<number>();
+  private buildRecordLookup(): void {
+    let maxRecord = -1;
+    let entryCount = 0;
+    this.layers.forEach((layer, layerIndex) => {
+      if (layerIndex >= MAX_PACKED_LAYERS) throw new Error("Actor batch has too many material layers for its record lookup");
+      entryCount += layer.recordIndexes.length;
+      for (let instanceId = 0; instanceId < layer.recordIndexes.length; instanceId += 1) {
+        if (instanceId >= RECORD_INSTANCE_STRIDE) throw new Error("Actor batch layer has too many instances for its record lookup");
+        maxRecord = Math.max(maxRecord, layer.recordIndexes[instanceId]);
+      }
+    });
+    if (entryCount === 0) {
+      this.recordOffsets = new Uint32Array(1);
+      this.recordEntries = new Uint32Array(0);
+      return;
+    }
 
-  private lookup(): Map<number, number[]> {
-    if (this.recordLookup) return this.recordLookup;
-    const lookup = new Map<number, number[]>();
+    const offsets = new Uint32Array(maxRecord + 2);
+    for (const layer of this.layers) {
+      for (const record of layer.recordIndexes) offsets[record + 1] += 1;
+    }
+    for (let index = 1; index < offsets.length; index += 1) offsets[index] += offsets[index - 1];
+
+    const entries = new Uint32Array(entryCount);
+    const writeHeads = offsets.slice(0, -1);
     this.layers.forEach((layer, layerIndex) => {
       for (let instanceId = 0; instanceId < layer.recordIndexes.length; instanceId += 1) {
         const record = layer.recordIndexes[instanceId];
-        const packed = layerIndex * 0x1000000 + instanceId;
-        const existing = lookup.get(record);
-        if (existing) existing.push(packed);
-        else lookup.set(record, [packed]);
+        entries[writeHeads[record]++] = layerIndex * RECORD_INSTANCE_STRIDE + instanceId;
       }
     });
-    this.recordLookup = lookup;
-    return lookup;
+    this.recordOffsets = offsets;
+    this.recordEntries = entries;
   }
 
   private setRecordVisible(record: number, visible: boolean): void {
-    for (const packed of this.lookup().get(record) ?? []) {
-      const layer = this.layers[Math.floor(packed / 0x1000000)];
+    if (!Number.isInteger(record) || record < 0 || record + 1 >= this.recordOffsets.length) return;
+    const end = this.recordOffsets[record + 1];
+    for (let index = this.recordOffsets[record]; index < end; index += 1) {
+      const packed = this.recordEntries[index];
+      const layer = this.layers[Math.floor(packed / RECORD_INSTANCE_STRIDE)];
       if (!layer) continue;
-      const instanceId = packed % 0x1000000;
+      const instanceId = packed % RECORD_INSTANCE_STRIDE;
       // Showing a record again restores it to whatever the culler had decided
       // about its chunk rather than to visible outright: dropping a selection
       // behind the camera should not bring the chunk it stands in back with it.
@@ -767,9 +812,11 @@ export class ActorBatch {
    */
   setHiddenRecords(records: Iterable<number>): void {
     const next = new Set(records);
-    for (const record of this.hidden) if (!next.has(record)) this.setRecordVisible(record, true);
-    for (const record of next) if (!this.hidden.has(record)) this.setRecordVisible(record, false);
-    this.hidden = next;
+    const show: number[] = [];
+    const hide: number[] = [];
+    for (const record of this.hidden) if (!next.has(record)) show.push(record);
+    for (const record of next) if (!this.hidden.has(record)) hide.push(record);
+    this.applyHiddenDiff(hide, show);
   }
 
   /**
@@ -780,13 +827,15 @@ export class ActorBatch {
    * record drew nothing, which is what an id from another batch looks like.
    */
   worldBoundsOf(record: number, target: Box3): boolean {
-    const packed = this.lookup().get(record);
-    if (!packed) return false;
+    if (!Number.isInteger(record) || record < 0 || record + 1 >= this.recordOffsets.length) return false;
+    const end = this.recordOffsets[record + 1];
+    if (this.recordOffsets[record] === end) return false;
     target.makeEmpty();
-    for (const value of packed) {
-      const layer = this.layers[Math.floor(value / 0x1000000)];
+    for (let index = this.recordOffsets[record]; index < end; index += 1) {
+      const value = this.recordEntries[index];
+      const layer = this.layers[Math.floor(value / RECORD_INSTANCE_STRIDE)];
       if (!layer) continue;
-      const instanceId = value % 0x1000000;
+      const instanceId = value % RECORD_INSTANCE_STRIDE;
       const local = this.localBounds.get(layer.assetKeys[instanceId]);
       if (!local || local.isEmpty()) continue;
       layer.mesh.getMatrixAt(instanceId, boundsMatrix);
@@ -811,8 +860,26 @@ export class ActorBatch {
     }
   }
 
+  /** Apply an already-computed visibility delta without comparing whole sets. */
+  applyHiddenDiff(hide: Iterable<number>, show: Iterable<number>): void {
+    for (const record of show) {
+      if (!this.hidden.delete(record)) continue;
+      this.setRecordVisible(record, true);
+    }
+    // Hide last so malformed overlapping inputs cannot expose a source actor
+    // that its overlay still owns.
+    for (const record of hide) {
+      if (this.hidden.has(record)) continue;
+      this.hidden.add(record);
+      this.setRecordVisible(record, false);
+    }
+  }
+
   /** Whether anything built here fades against the opaque scene's depth. */
   get needsSceneDepth(): boolean { return this.fading; }
+
+  /** Whether advancing the shared material clock changes this batch. */
+  get needsAnimation(): boolean { return this.animated; }
 
   dispose(): void {
     for (const layer of this.layers) {
@@ -823,6 +890,7 @@ export class ActorBatch {
     this.layers = [];
     this.pickable = [];
     this.chunks = [];
+    this.cullingReady = false;
     this.builtBounds.makeEmpty();
     this.chunkVisible = new Uint8Array(0);
     this.recordPrefix = null;
@@ -832,9 +900,11 @@ export class ActorBatch {
     this.assets = 0;
     this.markers = 0;
     this.fading = false;
+    this.animated = false;
     // Instance ids belong to the layers that just went away, so both the map
     // and the set of records it was hiding are meaningless now.
-    this.recordLookup = null;
+    this.recordOffsets = new Uint32Array(1);
+    this.recordEntries = new Uint32Array(0);
     this.hidden = new Set();
   }
 

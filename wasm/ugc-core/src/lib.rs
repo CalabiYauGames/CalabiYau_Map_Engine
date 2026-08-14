@@ -5,7 +5,7 @@ mod protocol;
 mod scene;
 mod writer;
 
-use core::{alloc::Layout, ptr, slice};
+use core::{alloc::Layout, slice};
 use std::alloc::{alloc_zeroed, dealloc};
 
 #[inline]
@@ -72,34 +72,19 @@ pub unsafe extern "C" fn r(pointer: u32, size: u32) -> u64 {
     // SAFETY: the host obtained this range from `a` and retains it until `r`
     // returns. WASM linear-memory growth preserves existing byte addresses.
     let request = unsafe { slice::from_raw_parts(pointer as *const u8, size) };
-    let response = protocol::run(request);
+    let response = protocol::run(request).into_boxed_slice();
     let Ok(length) = u32::try_from(response.len()) else {
         return 0;
     };
     if length == 0 {
         return 0;
     }
-    let Some(layout) = byte_layout(response.len()) else {
-        return 0;
-    };
-    // SAFETY: `layout` has non-zero size and valid byte alignment.
-    let response_pointer = unsafe { alloc_zeroed(layout) };
-    if response_pointer.is_null() {
-        return 0;
-    }
+    // A boxed byte slice has the exact layout `f` reconstructs from pointer and
+    // length, so ownership can cross the ABI without copying the whole frame.
+    let response_pointer = Box::into_raw(response) as *mut u8;
     let Ok(response_pointer) = u32::try_from(response_pointer as usize) else {
-        // SAFETY: this is the allocation just returned above.
-        unsafe { dealloc(response_pointer, layout) };
         return 0;
     };
-    // SAFETY: both ranges are valid for `length` bytes and cannot overlap.
-    unsafe {
-        ptr::copy_nonoverlapping(
-            response.as_ptr(),
-            response_pointer as *mut u8,
-            response.len(),
-        );
-    }
     (u64::from(length) << 32) | u64::from(response_pointer)
 }
 

@@ -107,6 +107,18 @@ describe("actor chunk culling", () => {
     expect(tilesByInstanceScale(92, new Map([[1, "BaseAtom"]]), "RightMesh_GEN_VARIABLE")).toBe(false);
   });
 
+  it("tracks whether the shared material clock changes the batch", () => {
+    const batch = new ActorBatch(new Scene());
+    batch.build(
+      [chunk("0:0:0", [[0, 0, 0]], 0)],
+      new Map([[1, [part({ diffuse: "scrolling", uvPan: [0.5, 0] })]]]),
+      new Map([[ASSET_KEY, new BoxGeometry(1, 1, 1)]]),
+    );
+    expect(batch.needsAnimation).toBe(true);
+    batch.dispose();
+    expect(batch.needsAnimation).toBe(false);
+  });
+
   for (const [caseName, categories] of [
     ["the item catalog is missing", null],
     ["the item catalog has no door rows", new Map<number, string>([[1, "BaseAtom"]])],
@@ -377,6 +389,30 @@ describe("actor chunk culling", () => {
     expect(mesh.getVisibleAt(1)).toBe(true);
   });
 
+  it("skips a repeated camera but culls again after movement or rebuild", () => {
+    const { batch, camera } = twoChunkBatch();
+    const frustum = (batch as unknown as { frustum: { intersectsBox: (box: Box3) => boolean } }).frustum;
+    const intersects = vi.spyOn(frustum, "intersectsBox");
+
+    batch.updateCulling(look(camera, new Vector3(0, 0, 0)));
+    const firstWalk = intersects.mock.calls.length;
+    expect(firstWalk).toBe(batch.totalChunks);
+    batch.updateCulling(camera);
+    expect(intersects).toHaveBeenCalledTimes(firstWalk);
+
+    batch.updateCulling(look(camera, new Vector3(100, 0, 0)));
+    expect(intersects).toHaveBeenCalledTimes(firstWalk + batch.totalChunks);
+
+    const beforeRebuild = intersects.mock.calls.length;
+    batch.build(
+      [chunk("3:0:0", [[100, 0, 0]], 1)],
+      new Map([[1, [part()]]]),
+      new Map([[ASSET_KEY, new BoxGeometry(1, 1, 1).translate(0, 0.5, 0)]]),
+    );
+    batch.updateCulling(camera);
+    expect(intersects).toHaveBeenCalledTimes(beforeRebuild + 1);
+  });
+
   it("hands solid layers' culling to the batch and leaves blended ones to three", () => {
     const batch = new ActorBatch(new Scene());
     batch.build(
@@ -406,6 +442,46 @@ describe("actor chunk culling", () => {
 
     batch.setHiddenRecords([]);
     expect(mesh.getVisibleAt(0)).toBe(true);
+  });
+
+  it("builds its compact record lookup before the first edit", () => {
+    const { batch } = twoChunkBatch();
+    const lookup = batch as unknown as {
+      recordOffsets: Uint32Array;
+      recordEntries: Uint32Array;
+    };
+    const offsets = lookup.recordOffsets;
+    const entries = lookup.recordEntries;
+
+    expect(Array.from(offsets)).toEqual([0, 1, 2]);
+    expect(Array.from(entries)).toEqual([0, 1]);
+    batch.applyHiddenDiff([0], []);
+    // Hiding consumes the table built during `build`; it does not replace it
+    // with a lazily allocated per-record Map on the first pointer edit.
+    expect(lookup.recordOffsets).toBe(offsets);
+    expect(lookup.recordEntries).toBe(entries);
+  });
+
+  it("applies hide/show deltas to every material part of only the changed records", () => {
+    const batch = new ActorBatch(new Scene());
+    batch.build(
+      [chunk("0:0:0", [[0, 0, 0], [2, 0, 0]], 0)],
+      new Map([[1, [part(), part({ mode: "masked", alphaTest: 0.5 })]]]),
+      new Map([[ASSET_KEY, new BoxGeometry(1, 1, 1).translate(0, 0.5, 0)]]),
+    );
+    const [opaque, masked] = batch.meshes;
+
+    batch.applyHiddenDiff([0], []);
+    expect([opaque.getVisibleAt(0), masked.getVisibleAt(0)]).toEqual([false, false]);
+    expect([opaque.getVisibleAt(1), masked.getVisibleAt(1)]).toEqual([true, true]);
+
+    batch.applyHiddenDiff([1], [0]);
+    expect([opaque.getVisibleAt(0), masked.getVisibleAt(0)]).toEqual([true, true]);
+    expect([opaque.getVisibleAt(1), masked.getVisibleAt(1)]).toEqual([false, false]);
+
+    // The compatibility API delegates to the same delta path.
+    batch.setHiddenRecords([]);
+    expect([opaque.getVisibleAt(1), masked.getVisibleAt(1)]).toEqual([true, true]);
   });
 
   it("keeps records outside a preview prefix hidden across culling updates", () => {
