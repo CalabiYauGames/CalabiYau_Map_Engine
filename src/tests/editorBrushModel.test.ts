@@ -146,20 +146,26 @@ describe("placing with a brush", () => {
     expect(model.canUndo).toBe(false);
   });
 
-  it("prunes a replaced group member without deleting the other ordinary members", () => {
+  it("breaks a replaced path without deleting or reconnecting its tail", () => {
     const model = modelOf(
-      [grid([0, 0, 0], 137, 20), grid([1, 0, 0], 136, 21), grid([2, 0, 0], 136, 22)],
-      { pairs: [], groups: [{ main: 20, children: [21, 22] }] },
+      [
+        grid([0, 0, 0], 137, 20),
+        grid([1, 0, 0], 136, 21),
+        grid([2, 0, 0], 136, 22),
+        grid([3, 0, 0], 136, 23),
+      ],
+      { pairs: [], groups: [{ main: 20, children: [21, 22, 23] }] },
     );
 
     model.placeBrush([[1, 0, 0]], request(), "replace");
     expect(model.actor(1)).toBeNull();
     expect(model.actor(0)).not.toBeNull();
     expect(model.actor(2)).not.toBeNull();
-    expect(model.links).toEqual([{ kind: "group", main: 0, children: [2] }]);
+    expect(model.actor(3)).not.toBeNull();
+    expect(model.links).toEqual([{ kind: "orphan", nodes: [2, 3] }]);
 
     model.undo();
-    expect(model.links).toEqual([{ kind: "group", main: 0, children: [1, 2] }]);
+    expect(model.links).toEqual([{ kind: "group", main: 0, children: [1, 2, 3] }]);
   });
 });
 

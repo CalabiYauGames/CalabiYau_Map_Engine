@@ -17,6 +17,7 @@ export const STROKE_BLOCKED_COMMANDS: readonly ShortcutCommandId[] = [
   "editor-rotate-clockwise", "editor-rotate-counterclockwise",
   "editor-move-left", "editor-move-right", "editor-move-forward", "editor-move-backward",
   "editor-move-up", "editor-move-down",
+  "selection-parameters", "tower-module-settings",
   "region-apply",
 ];
 

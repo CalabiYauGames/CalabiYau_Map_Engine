@@ -58,6 +58,7 @@ const VOLUME_COLOR = 0x3c7f8a;
  * direction even where several links cross.
  */
 const GROUP_LINK_COLOR = 0x7fd1ff;
+const ORPHAN_LINK_COLOR = 0xff5f5f;
 /** Okabe-Ito colours: discrete and distinguishable under common colour-vision deficiencies. */
 const PAIR_LINK_COLORS = [0x0072b2, 0xe69f00, 0x009e73, 0xcc79a7, 0xd55e00, 0xf0e442] as const;
 /** A second, non-colour identity channel for following crossings. */
@@ -85,6 +86,15 @@ export interface PairLinkSegment {
   key: number;
   main: readonly [number, number, number];
   child: readonly [number, number, number];
+}
+
+/** Flatten an ordered path into independent adjacent line segments. */
+export function orderedLinkSegments(points: readonly (readonly [number, number, number])[]): number[] {
+  const segments: number[] = [];
+  for (let index = 1; index < points.length; index += 1) {
+    segments.push(...points[index - 1], ...points[index]);
+  }
+  return segments;
 }
 
 function outline(color: number, opacity = 1): LineSegments {
@@ -157,6 +167,7 @@ export class EditGizmos {
   private readonly pairMains = pairEndpoints("edit-link-pair-mains", 10);
   private readonly pairChildren = pairEndpoints("edit-link-pair-children", 6);
   private readonly groupLinks = outline(GROUP_LINK_COLOR, 0.9);
+  private readonly orphanLinks = outline(ORPHAN_LINK_COLOR, 0.96);
   /** The standing region box, which outlives the drag that drew it. */
   private readonly regionBox: RegionGizmo;
   /** The transformer's handles, up whenever a selection is being transformed. */
@@ -172,6 +183,7 @@ export class EditGizmos {
   constructor(scene: Scene) {
     this.root.visible = false;
     this.groupLinks.name = "edit-link-groups";
+    this.orphanLinks.name = "edit-link-orphans";
     this.root.add(
       this.hover,
       this.brush,
@@ -180,6 +192,7 @@ export class EditGizmos {
       this.volume,
       ...this.pairLinks,
       this.groupLinks,
+      this.orphanLinks,
       this.pairMains,
       this.pairChildren,
     );
@@ -228,7 +241,11 @@ export class EditGizmos {
    * knows an actor's position and this does not, and recomputing it would mean
    * teaching the gizmo layer about cells and transform modes for no gain.
    */
-  setLinks(pairs: readonly PairLinkSegment[], groups: readonly number[]): void {
+  setLinks(
+    pairs: readonly PairLinkSegment[],
+    groups: readonly number[],
+    orphans: readonly number[] = [],
+  ): void {
     const pairBuckets = this.pairLinks.map(() => ({ positions: [] as number[], colors: [] as number[], distances: [] as number[] }));
     const mainPositions: number[] = [];
     const mainColors: number[] = [];
@@ -283,14 +300,19 @@ export class EditGizmos {
       points.visible = pairCount > 0;
     }
 
-    this.groupLinks.geometry.dispose();
-    const groupGeometry = new BufferGeometry();
-    const groupLength = groups.length - (groups.length % 6);
-    if (groupLength >= 6) {
-      groupGeometry.setAttribute("position", new Float32BufferAttribute(Array.from(groups.slice(0, groupLength)), 3));
+    for (const [line, segments] of [
+      [this.groupLinks, groups],
+      [this.orphanLinks, orphans],
+    ] as const) {
+      line.geometry.dispose();
+      const geometry = new BufferGeometry();
+      const length = segments.length - (segments.length % 6);
+      if (length >= 6) {
+        geometry.setAttribute("position", new Float32BufferAttribute(Array.from(segments.slice(0, length)), 3));
+      }
+      line.geometry = geometry;
+      line.visible = length >= 6;
     }
-    this.groupLinks.geometry = groupGeometry;
-    this.groupLinks.visible = groupLength >= 6;
   }
 
   /** Outline one box, in the colour of whatever the armed tool would do. */
@@ -520,7 +542,7 @@ export class EditGizmos {
     this.disposePlane(2);
     this.regionBox.dispose();
     this.transform.dispose();
-    for (const line of [this.hover, this.brush, this.region, this.selection, this.volume, ...this.pairLinks, this.groupLinks]) {
+    for (const line of [this.hover, this.brush, this.region, this.selection, this.volume, ...this.pairLinks, this.groupLinks, this.orphanLinks]) {
       line.geometry.dispose();
       (line.material as LineBasicMaterial).dispose();
     }

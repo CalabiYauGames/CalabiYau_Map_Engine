@@ -7,7 +7,7 @@
  * everything else uses -- a source actor's record index, or the negative
  * counter a placed one gets -- and converts to `actorId` once, at save time.
  *
- * Two kinds, and the difference is not cosmetic:
+ * The file has two kinds, and the difference is not cosmetic:
  *
  * - A **pair** (`ConnectItemID`, 89 -> 92 and 112 -> 113) joins an item to a
  *   partner that has no entry in the build menu at all. Half a pair is not a
@@ -17,19 +17,45 @@
  *   its patrol route. Children are ordinary placeable items, so a child with no
  *   group is perfectly legal and the attachment is a separate act. **The child
  *   order is the route order**, which is why this is a list.
+ *
+ * The editor adds an `orphan` path for live runs after a missing/deleted node.
+ * It is visual repair state only and is never written into the native maps.
  */
 
 import type { MapLinks } from "../api/contracts";
 
 export type LinkKind = "pair" | "group";
 
-export interface EditorLink {
-  kind: LinkKind;
+export interface EditorPairLink {
+  kind: "pair";
   /** Editor id of the actor the player placed. */
   main: number;
-  /** Editor ids attached to it: exactly one for a pair. */
+  /** Editor id of the paired actor. */
   children: number[];
 }
+
+export interface EditorGroupLink {
+  kind: "group";
+  /** Root of the ordered path. */
+  main: number;
+  /** Remaining path nodes, in traversal order. */
+  children: number[];
+}
+
+/**
+ * A surviving run after its upstream path was broken.
+ *
+ * The native map format cannot store a group without a live main actor. This
+ * editor-only link keeps the remaining order visible for repair and undo, but
+ * `toMapLinks` deliberately never writes it.
+ */
+export interface EditorOrphanLink {
+  kind: "orphan";
+  nodes: number[];
+}
+
+export type RootedEditorLink = EditorPairLink | EditorGroupLink;
+export type EditorLink = RootedEditorLink | EditorOrphanLink;
 
 /** What an item may be attached to, as `items-v1.json` publishes it. */
 export interface ItemRelations {
@@ -50,12 +76,12 @@ export function relationsFrom(
 
 /** Every id a link mentions. */
 export function linkMembers(link: EditorLink): number[] {
-  return [link.main, ...link.children];
+  return link.kind === "orphan" ? [...link.nodes] : [link.main, ...link.children];
 }
 
 /** The link an id takes part in, or null. An id is in at most one. */
 export function linkOf(links: readonly EditorLink[], id: number): EditorLink | null {
-  return links.find((link) => link.main === id || link.children.includes(id)) ?? null;
+  return links.find((link) => linkMembers(link).includes(id)) ?? null;
 }
 
 /**
@@ -81,13 +107,46 @@ export function pairPartnersOf(links: readonly EditorLink[], ids: Iterable<numbe
   return extra;
 }
 
+type EditorPathLink = EditorGroupLink | EditorOrphanLink;
+
+function pathNodes(link: EditorPathLink): number[] {
+  return link.kind === "orphan" ? link.nodes : [link.main, ...link.children];
+}
+
+function pathRun(nodes: readonly number[], rooted: boolean): EditorLink | null {
+  if (nodes.length < 2) return null;
+  return rooted
+    ? { kind: "group", main: nodes[0], children: nodes.slice(1) }
+    : { kind: "orphan", nodes: [...nodes] };
+}
+
+/** Remove nodes without ever joining the two sides of a gap. */
+function pathWithout(link: EditorPathLink, removed: ReadonlySet<number>): EditorLink[] {
+  const result: EditorLink[] = [];
+  let run: number[] = [];
+  let rooted = link.kind === "group";
+  const flush = (): void => {
+    const next = pathRun(run, rooted);
+    if (next) result.push(next);
+    run = [];
+    rooted = false;
+  };
+  for (const node of pathNodes(link)) {
+    if (removed.has(node)) flush();
+    else run.push(node);
+  }
+  flush();
+  return result;
+}
+
 /**
  * The links that survive `removed` disappearing.
  *
  * A pair loses any member and the whole link goes -- callers are expected to
  * have deleted the partner too, and a pair of one is not a thing. A group keeps
- * going with fewer children, and only dissolves when its main is gone: the
- * children outlive it as ordinary actors, which is exactly what they are.
+ * only the uninterrupted prefix rooted at its main. Live runs after a gap are
+ * retained as editor-only orphan paths, so they stay visible without being
+ * silently reconnected across the actor that disappeared.
  *
  * Returns the array it was given when nothing changed, so a caller can tell a
  * real change from a rebuild by identity -- counting is not enough, because a
@@ -97,32 +156,53 @@ export function withoutActors(links: readonly EditorLink[], removed: ReadonlySet
   const kept: EditorLink[] = [];
   let changed = false;
   for (const link of links) {
-    if (removed.has(link.main)) {
-      changed = true;
-      continue;
-    }
-    if (link.kind === "pair") {
-      if (link.children.some((child) => removed.has(child))) {
-        changed = true;
-        continue;
-      }
-      kept.push(link);
-      continue;
-    }
-    const children = link.children.filter((child) => !removed.has(child));
-    if (children.length === link.children.length) {
+    if (!linkMembers(link).some((member) => removed.has(member))) {
       kept.push(link);
       continue;
     }
     changed = true;
-    if (children.length > 0) kept.push({ ...link, children });
+    if (link.kind !== "pair") kept.push(...pathWithout(link, removed));
   }
   return changed ? kept : links;
 }
 
-/** Drop whatever links `ids` take part in, leaving the actors themselves. */
-export function unlinked(links: readonly EditorLink[], ids: ReadonlySet<number>): EditorLink[] {
-  return links.filter((link) => !linkMembers(link).some((member) => ids.has(member)));
+/**
+ * Break the path before each named group node, leaving every actor in place.
+ * Clicking an existing orphan removes that diagnostic path altogether.
+ */
+export function unlinked(links: readonly EditorLink[], ids: ReadonlySet<number>): readonly EditorLink[] {
+  const kept: EditorLink[] = [];
+  let changed = false;
+  for (const link of links) {
+    if (!linkMembers(link).some((member) => ids.has(member))) {
+      kept.push(link);
+      continue;
+    }
+    changed = true;
+    if (link.kind === "pair" || link.kind === "orphan") continue;
+
+    const nodes = pathNodes(link);
+    let run: number[] = [];
+    let rooted = true;
+    const flush = (): void => {
+      const next = pathRun(run, rooted);
+      if (next) kept.push(next);
+      run = [];
+      rooted = false;
+    };
+    for (let index = 0; index < nodes.length; index += 1) {
+      const node = nodes[index];
+      if (!ids.has(node)) {
+        run.push(node);
+        continue;
+      }
+      flush();
+      // The root itself becomes standalone. A child begins the ownerless tail.
+      if (index > 0) run.push(node);
+    }
+    flush();
+  }
+  return changed ? kept : links;
 }
 
 /**
@@ -136,14 +216,19 @@ export function unlinked(links: readonly EditorLink[], ids: ReadonlySet<number>)
  */
 export function withGroup(links: readonly EditorLink[], main: number, children: readonly number[]): EditorLink[] {
   const touched = new Set<number>([main, ...children]);
-  const kept = links.filter((link) => {
-    if (link.kind === "pair") return !linkMembers(link).some((member) => touched.has(member));
-    return link.main !== main;
-  }).map((link) => {
-    if (link.kind !== "group") return link;
-    const remaining = link.children.filter((child) => !touched.has(child));
-    return remaining.length === link.children.length ? link : { ...link, children: remaining };
-  }).filter((link) => link.kind !== "group" || link.children.length > 0);
+  const kept: EditorLink[] = [];
+  for (const link of links) {
+    const intersects = linkMembers(link).some((member) => touched.has(member));
+    if (!intersects) {
+      kept.push(link);
+      continue;
+    }
+    if (link.kind === "pair") continue;
+    // The members selected for the rebuilt path are removed below. Any
+    // uninterrupted old run left behind stays visible as an orphan instead of
+    // being silently bridged or forgotten.
+    kept.push(...pathWithout(link, touched));
+  }
   if (children.length === 0) return kept;
   return [...kept, { kind: "group", main, children: [...children] }];
 }
@@ -153,12 +238,12 @@ export function withGroup(links: readonly EditorLink[], main: number, children: 
  * -------------------------------------------------------------------------- */
 
 /**
- * Read the file's maps into editor ids, dropping what cannot be resolved.
+ * Read the file's maps into editor ids without joining across unresolved ids.
  *
  * An entry naming an actor the file does not contain is a dangling handle --
- * the very thing this module exists to stop the editor writing -- so it is
- * dropped on the way in rather than carried and re-emitted. `dropped` says how
- * many, because silently repairing a user's file is worth a word.
+ * the very thing this module exists to stop the editor writing. The rooted
+ * prefix stays saveable, while later live runs become red orphan paths.
+ * `dropped` reports the invalid handles because repairing a file is worth a word.
  */
 export function fromMapLinks(
   links: MapLinks,
@@ -184,20 +269,39 @@ export function fromMapLinks(
   }
   for (const group of links.groups) {
     const mainId = resolve(group.main);
-    if (mainId === null) {
-      dropped += 1;
-      continue;
+    const mainResolved = mainId !== null;
+    if (!mainResolved) dropped += 1;
+    const seen = new Set<number>();
+    const resolvedRuns: EditorLink[] = [];
+    let run: number[] = [];
+    let rooted = mainResolved;
+    if (mainId !== null) {
+      run.push(mainId);
+      seen.add(mainId);
     }
-    const children: number[] = [];
+    const flush = (): void => {
+      const next = pathRun(run, rooted);
+      if (next) resolvedRuns.push(next);
+      run = [];
+      rooted = false;
+    };
     for (const child of group.children) {
       const childId = resolve(child);
-      if (childId === null || childId === mainId || children.includes(childId)) dropped += 1;
-      else children.push(childId);
+      if (childId === null || seen.has(childId)) {
+        // A missing main was already counted as the broken group entry, matching
+        // the old diagnostic count while still recovering any live child runs.
+        if (mainResolved) dropped += 1;
+        flush();
+        continue;
+      }
+      seen.add(childId);
+      run.push(childId);
     }
-    if (children.length === 0) continue;
-    claimed.add(mainId);
-    for (const child of children) claimed.add(child);
-    editor.push({ kind: "group", main: mainId, children });
+    flush();
+    for (const resolved of resolvedRuns) {
+      for (const member of linkMembers(resolved)) claimed.add(member);
+      editor.push(resolved);
+    }
   }
   return { links: editor, dropped };
 }
@@ -214,6 +318,7 @@ export function fromMapLinks(
 export function toMapLinks(links: readonly EditorLink[], actorIdOf: (id: number) => number | undefined): MapLinks {
   const out: MapLinks = { pairs: [], groups: [] };
   for (const link of links) {
+    if (link.kind === "orphan") continue;
     const main = actorIdOf(link.main);
     if (!main) continue;
     const children = link.children.map(actorIdOf).filter((actorId): actorId is number => !!actorId);

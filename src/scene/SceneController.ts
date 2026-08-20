@@ -43,6 +43,8 @@ import {
   PlaneDrag,
   CELL_DIRECTION,
   regionGestureArmed,
+  regionReleaseAction,
+  twoPointRegionBox,
   type EditCommit,
   type EditDrag,
   type EditDragMode,
@@ -67,6 +69,7 @@ import {
 } from "../editor/gizmo";
 import type { OverlayArtifact } from "../editor/overlay";
 import { mode3ScaleResult, type EditorActor, type TransformCapabilities } from "../editor/actors";
+import type { EditorLink } from "../editor/links";
 import {
   revisionVectorsEqual,
   type RenderDelta,
@@ -84,7 +87,7 @@ import { advanceActorTime, clearSceneDepth, setSceneDepth } from "./actors/Actor
 import { FreeCameraController } from "./camera/FreeCameraController";
 import { boundsToBox, fitClipPlanes, homeCameraPose, type CameraPose } from "./camera/frameBounds";
 import { createRenderer } from "./createRenderer";
-import { EditGizmos, type HoverTone, type PairLinkSegment } from "./edit/EditGizmos";
+import { EditGizmos, orderedLinkSegments, type HoverTone, type PairLinkSegment } from "./edit/EditGizmos";
 import type { RoundBrushOutline, SceneAxis } from "./edit/roundBrushGeometry";
 import { ghostVisible } from "./edit/ghostVisibility";
 import { createEnvironment, createProbeEnvironment, measureProbeRadiance, type ProbeRadiance, type RadianceProbe } from "./environment";
@@ -274,6 +277,8 @@ type Gesture =
     drag: PlaneDrag;
     /** What the press was over, for a press that turns out not to be a drag. */
     hit: EditHit | null;
+    /** Freeze the first point's cell convention across the two-click flow. */
+    target: "cell" | "hitCell";
     /** Set once a crossed surface has taken the layer over, for the readout. */
     replanted: boolean;
     modifiers: EditModifiers;
@@ -315,6 +320,17 @@ type Gesture =
     drag: GizmoDrag;
     modifiers: EditModifiers;
   };
+
+/** The cancellable first half of a two-click region selection. */
+interface PointRegion {
+  anchor: Cell;
+  point: Cell;
+  box: CellBox;
+  /** The face to arm when the second point turns this preview into a box. */
+  axis: 0 | 1 | 2 | null;
+  /** Place uses the adjacent cell; other tools use the occupied one. */
+  target: "cell" | "hitCell";
+}
 
 interface SelectionPreviewEntry {
   box: Box3;
@@ -458,6 +474,8 @@ export class SceneController {
   /** What a drag means right now; the app owns the policy, this obeys it. */
   private dragMode: EditDragMode = "stroke";
   private gesture: Gesture | null = null;
+  /** Kept outside `gesture` so the camera remains usable between the two clicks. */
+  private pointRegion: PointRegion | null = null;
   /** The pointer a gesture captured, so a drag ends wherever it ends. */
   private pointerId: number | null = null;
   /** The selection, as a set, so a press can tell whether it landed on one. */
@@ -505,12 +523,14 @@ export class SceneController {
   private readonly hoverBox = new Box3();
   private readonly onPointerDown = (event: PointerEvent) => {
     // Region selection is a middle-button gesture, independent of the armed
-    // tool. A click without movement deliberately does nothing, so it cannot
-    // accidentally fire either a tool or a single-item selection.
+    // tool. A drag commits on release; a click fixes one corner for the next
+    // middle click, without holding the camera or the pointer captive between
+    // the two points.
     if (event.button === 1) {
       if (!this.editing) return;
       event.preventDefault();
       event.stopImmediatePropagation();
+      if (this.voxelEditJobActive) return;
       if (!regionGestureArmed(this.dragMode, event.button)) return;
       if (this.gesture || this.pointerId !== null || this.controls.isDragging || !this.mapGrid) return;
       this.pendingPointer = { x: event.clientX, y: event.clientY };
@@ -525,17 +545,32 @@ export class SceneController {
       this.refreshRegionBox();
       this.setCursor("cell");
       const hit = this.resolveHover(true);
-      this.renderer.domElement.setPointerCapture?.(event.pointerId);
-      this.pointerId = event.pointerId;
       const modifiers: EditModifiers = {
         shift: event.shiftKey,
         ctrl: event.ctrlKey || event.metaKey,
         alt: event.altKey,
         repeat: false,
       };
+      // The second click names a real 3D cell of its own. It is deliberately
+      // not projected back onto the first point's drag plane: two clicked
+      // corners should be able to describe height as well as width and depth.
+      if (this.pointRegion) {
+        if (hit) this.finishPointRegion(hit, modifiers);
+        else this.showHover(hit);
+        return;
+      }
+      this.renderer.domElement.setPointerCapture?.(event.pointerId);
+      this.pointerId = event.pointerId;
       this.gesture = this.beginRegion(hit, modifiers);
       this.showRegion();
       this.showHover(hit);
+      return;
+    }
+    // While one corner is waiting, a primary click must not quietly edit the
+    // map underneath its live preview. Right-drag remains free for the camera.
+    if (this.pointRegion && event.button === 0) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
       return;
     }
     if (this.gesture && event.button !== 0) {
@@ -547,7 +582,7 @@ export class SceneController {
       // The right button belongs to the camera, which turns the view for as
       // long as it is held. Where it went down is remembered so the way up can
       // tell a turn from a click, and only a click has a menu to open.
-      if (event.button === 2) this.menuPress = !this.gesture
+      if (event.button === 2) this.menuPress = !this.gesture && !this.pointRegion
         ? { x: event.clientX, y: event.clientY, at: performance.now(), moved: false }
         : null;
       return;
@@ -661,7 +696,7 @@ export class SceneController {
    * `attachCanvas`), which is what lets it take the event away.
    */
   private readonly onWheel = (event: WheelEvent) => {
-    if (!this.editing || this.gesture || !this.regionBox || !this.regionFace) return;
+    if (!this.editing || this.gesture || this.pointRegion || !this.regionBox || !this.regionFace) return;
     if (!this.hoveredFace && !this.overRegion) return;
     event.preventDefault();
     event.stopImmediatePropagation();
@@ -709,12 +744,13 @@ export class SceneController {
         else this.callbacks.onEditCommit?.({ kind: "move", delta: [...gesture.delta] }, gesture.modifiers);
         return;
       }
-      if (!gesture.moved) {
-        // A middle click is not a second route to single-item selection.
+      const box = this.regionOf(gesture.drag);
+      const release = regionReleaseAction(gesture.moved, box !== null);
+      if (release === "discard" || !box) return;
+      if (release === "await-second-point") {
+        this.beginPointRegion(gesture, box);
         return;
       }
-      const box = this.regionOf(gesture.drag);
-      if (!box) return;
       const face = this.adoptRegion(box, gesture.drag.axis);
       this.callbacks.onEditCommit?.({ kind: "region", box, face }, gesture.modifiers);
       return;
@@ -1260,6 +1296,7 @@ export class SceneController {
    */
   setEditing(value: boolean, grid: MapGrid | null): void {
     if (this.gesture?.kind === "stroke" && (!value || grid !== this.mapGrid)) this.abortGesture();
+    if (value && grid !== this.mapGrid && this.pointRegion) this.cancelPointRegion();
     this.editing = value;
     this.mapGrid = grid;
     this.gizmos.setVisible(value);
@@ -1275,6 +1312,7 @@ export class SceneController {
     }
     this.releasePointer();
     this.gesture = null;
+    this.pointRegion = null;
     this.pendingPointer = null;
     this.menuPress = null;
     this.lastHover = null;
@@ -1307,6 +1345,15 @@ export class SceneController {
    */
   setDragMode(mode: EditDragMode): void {
     this.dragMode = mode;
+    if (mode === "single") this.cancelPointRegion();
+  }
+
+  /** Cancel only the first point, restoring any standing box it replaced visually. */
+  cancelPointRegion(): boolean {
+    if (!this.pointRegion) return false;
+    this.pointRegion = null;
+    this.clearDragVisuals();
+    return true;
   }
 
   /**
@@ -1429,6 +1476,7 @@ export class SceneController {
    */
   setRegionBox(box: CellBox | null, face: RegionFace | null): void {
     if (this.gesture?.kind === "face") return;
+    if (this.pointRegion) this.cancelPointRegion();
     this.regionBox = box ? { min: [...box.min], max: [...box.max] } : null;
     this.regionFace = box ? face : null;
     if (!this.regionBox) {
@@ -1450,7 +1498,7 @@ export class SceneController {
     this.overRegion = false;
     // Nothing to hover while a box is being dragged out: what is on screen is
     // the drag's own preview, and its handles are put away.
-    if (this.regionBox && this.gesture?.kind !== "region") {
+    if (this.regionBox && this.gesture?.kind !== "region" && !this.pointRegion) {
       const handles = this.gizmos.regionHandles;
       const grabbed = handles.length > 0 ? this.raycaster.intersectObjects(handles, false)[0] : undefined;
       this.hoveredFace = this.gizmos.regionFaceOf(grabbed?.object);
@@ -1607,6 +1655,10 @@ export class SceneController {
       this.gizmos.setRegionBox(this.regionOf(gesture.drag), null, null, false);
       return;
     }
+    if (this.pointRegion) {
+      this.gizmos.setRegionBox(this.pointRegion.box, null, null, false);
+      return;
+    }
     if (gesture?.kind === "face") {
       this.gizmos.setRegionBox(gesture.box, gesture.face, gesture.face, true);
       return;
@@ -1635,6 +1687,66 @@ export class SceneController {
     this.regionFace = defaultFace(box, axis ?? 2, this.camera.position);
     this.refreshRegionBox();
     return this.regionFace;
+  }
+
+  /** Leave a clicked corner on screen until another middle click names its pair. */
+  private beginPointRegion(
+    gesture: Extract<Gesture, { kind: "region" }>,
+    box: CellBox,
+  ): void {
+    const anchor: Cell = [...box.min];
+    this.pointRegion = {
+      anchor,
+      point: [...anchor],
+      box: { min: [...box.min], max: [...box.max] },
+      axis: gesture.drag.axis,
+      target: gesture.target,
+    };
+    this.refreshRegionBox();
+    this.publishPointRegion();
+    this.showHover(this.lastHover);
+  }
+
+  /** Turn the waiting corner and this independently hit cell into a full cuboid. */
+  private finishPointRegion(hit: EditHit, modifiers: EditModifiers): void {
+    const pending = this.pointRegion;
+    const grid = this.mapGrid;
+    if (!pending || !grid) return;
+    const point = hit[pending.target];
+    const box = twoPointRegionBox(pending.anchor, point, grid);
+    if (!box) return;
+    this.pointRegion = null;
+    this.callbacks.onEditDrag?.(null);
+    const face = this.adoptRegion(box, pending.axis ?? hit.planeAxis);
+    this.callbacks.onEditCommit?.({ kind: "region", box, face }, modifiers);
+    this.showHover(hit);
+  }
+
+  /** Follow the pointer between clicks without claiming a button or the camera. */
+  private advancePointRegion(hit: EditHit | null): void {
+    const pending = this.pointRegion;
+    const grid = this.mapGrid;
+    if (!pending || !grid || !hit) return;
+    const point = hit[pending.target];
+    const box = twoPointRegionBox(pending.anchor, point, grid);
+    if (!box) return;
+    if (cellsEqual(point, pending.point) && boxesEqual(box, pending.box)) return;
+    pending.point = [...point];
+    pending.box = box;
+    this.refreshRegionBox();
+    this.publishPointRegion();
+  }
+
+  private publishPointRegion(): void {
+    const pending = this.pointRegion;
+    if (!pending) return;
+    this.callbacks.onEditDrag?.({
+      kind: "region",
+      box: { min: [...pending.box.min], max: [...pending.box.max] },
+      moved: !cellsEqual(pending.anchor, pending.point),
+      awaitingSecondPoint: true,
+      replanted: false,
+    });
   }
 
   /** Take hold of one face, reading where along its axis the pointer is. */
@@ -1680,7 +1792,9 @@ export class SceneController {
   private abortGesture(): void {
     this.menuPress = null;
     this.releasePointer();
-    if (!this.gesture) return;
+    const hadPointRegion = this.pointRegion !== null;
+    this.pointRegion = null;
+    if (!this.gesture && !hadPointRegion) return;
     this.gesture = null;
     this.gizmos.setSelectionOffset(0, 0, 0);
     this.gizmos.setSelection(this.selectionPreviewEntries.map((entry) => entry.box));
@@ -1800,7 +1914,15 @@ export class SceneController {
     const overlay = this.overlay;
     if (!overlay) return false;
     const hidden = [...hiddenSourceRecords];
-    this.voxels?.resetEdits(actors, hidden);
+    try {
+      this.voxels?.resetEdits(actors, hidden);
+    } catch {
+      // Voxel reset validation is atomic. Keep the last valid scene intact and
+      // require a later full reset instead of letting one bad snapshot escape
+      // the render frame and strand incremental overlay continuity.
+      this.overlaySession = null;
+      return false;
+    }
     overlay.clear();
     this.overlayActorIds.clear();
     for (const actor of actors) {
@@ -1932,38 +2054,66 @@ export class SceneController {
    * Given in editor ids and resolved here, because only the controller knows
    * which batch is currently drawing an actor and therefore where it is: an
    * edited one lives in the overlay and an untouched one in the compiled batch.
-   * An id whose box cannot be found is skipped rather than drawn at the origin.
+   * Missing nodes break the path. Any later continuous run is ownerless and is
+   * drawn red rather than bridged across the gap.
    */
-  setEditLinks(links: readonly { kind: "pair" | "group"; main: number; children: number[] }[]): void {
+  setEditLinks(links: readonly EditorLink[]): void {
     const pairs: PairLinkSegment[] = [];
     const groups: number[] = [];
+    const orphans: number[] = [];
     const from = new Box3();
     const to = new Box3();
     for (const link of links) {
-      if (!this.boundsOf(link.main, from)) continue;
-      from.getCenter(this.linkScratch);
-      const [ax, ay, az] = [this.linkScratch.x, this.linkScratch.y, this.linkScratch.z];
-      for (const child of link.children) {
-        if (!this.boundsOf(child, to)) continue;
-        to.getCenter(this.linkScratch);
-        const childCenter: [number, number, number] = [
+      if (link.kind === "pair") {
+        if (!this.boundsOf(link.main, from)) continue;
+        from.getCenter(this.linkScratch);
+        const mainCenter: [number, number, number] = [
           this.linkScratch.x,
           this.linkScratch.y,
           this.linkScratch.z,
         ];
-        if (link.kind === "pair") {
+        for (const child of link.children) {
+          if (!this.boundsOf(child, to)) continue;
+          to.getCenter(this.linkScratch);
+          const childCenter: [number, number, number] = [
+            this.linkScratch.x,
+            this.linkScratch.y,
+            this.linkScratch.z,
+          ];
           const overlayActorId = this.overlayActorIds.get(link.main);
           const storedActorId = overlayActorId !== undefined
             ? overlayActorId
             : link.main >= 0 && this.actorBuffer
               ? readActorRecord(this.actorBuffer, link.main).actorId
               : 0;
-          pairs.push({ key: storedActorId || link.main, main: [ax, ay, az], child: childCenter });
+          pairs.push({ key: storedActorId || link.main, main: mainCenter, child: childCenter });
         }
-        else groups.push(ax, ay, az, ...childCenter);
+        continue;
       }
+
+      const members = link.kind === "orphan" ? link.nodes : [link.main, ...link.children];
+      let run: [number, number, number][] = [];
+      let target = link.kind === "orphan" ? orphans : groups;
+      const flush = (): void => {
+        target.push(...orderedLinkSegments(run));
+        run = [];
+        target = orphans;
+      };
+      for (const member of members) {
+        if (!this.boundsOf(member, to)) {
+          flush();
+          continue;
+        }
+        to.getCenter(this.linkScratch);
+        run.push([
+          this.linkScratch.x,
+          this.linkScratch.y,
+          this.linkScratch.z,
+        ]);
+      }
+      flush();
     }
-    this.gizmos.setLinks(pairs, groups);
+    this.gizmos.setLinks(pairs, groups, orphans);
   }
 
   /** Outline these actors, wherever they are currently drawn. */
@@ -2120,7 +2270,7 @@ export class SceneController {
       this.hoverView.copy(this.camera.matrixWorld);
       this.hoverProjection.copy(this.camera.projectionMatrix);
     }
-    const hit = pointer ? this.resolveHover(this.gesture?.kind === "region") : null;
+    const hit = pointer ? this.resolveHover(this.gesture?.kind === "region" || this.pointRegion !== null) : null;
     const moved = hit === null || this.lastHover === null
       ? hit !== this.lastHover
       : hit.id !== this.lastHover.id
@@ -2133,7 +2283,10 @@ export class SceneController {
       this.showHover(hit);
       this.callbacks.onEditHover?.(hit);
     }
-    if (pointer) this.advanceGesture(hit, pointer.x, pointer.y);
+    if (pointer) {
+      if (this.pointRegion && !this.gesture) this.advancePointRegion(hit);
+      else this.advanceGesture(hit, pointer.x, pointer.y);
+    }
   }
 
   /** Carry the drag forward by one frame's worth of pointer. */
@@ -2273,6 +2426,7 @@ export class SceneController {
       kind: "region",
       drag: this.beginDrag(hit),
       hit,
+      target: this.hoverTone === "add" ? "cell" : "hitCell",
       replanted: false,
       modifiers,
       moved: false,
@@ -2353,6 +2507,7 @@ export class SceneController {
       kind: "region",
       box: gesture.moved ? this.regionOf(gesture.drag) : null,
       moved: gesture.moved,
+      awaitingSecondPoint: false,
       replanted: gesture.replanted,
     });
   }
@@ -2400,7 +2555,7 @@ export class SceneController {
     // looking for its layer has no box, and the hover is all there is to see.
     // The *standing* box is not the same case: it is not what the next click
     // does, so the cell outline still has something to say over it.
-    if (this.regionOutline || this.gesture?.kind === "region") {
+    if (this.regionOutline || this.gesture?.kind === "region" || this.pointRegion) {
       this.gizmos.setHover(null, tone);
       return;
     }
@@ -2741,6 +2896,7 @@ export class SceneController {
   /** Keep streamed editor chunks inside one auxiliary-pass refresh window. */
   setEditJobActive(value: boolean): void {
     this.voxelEditJobActive = value;
+    if (value) this.cancelPointRegion();
   }
 
   /**

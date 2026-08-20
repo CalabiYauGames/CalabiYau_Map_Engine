@@ -72,10 +72,10 @@ import {
   colorsEqual,
   flipTransformInCells,
   HORIZONTALLY_MIRRORABLE_SLOPE_ITEM_ID,
+  MOSA_SETTINGS_ITEM_ID,
   mirrorSlopeHorizontalTransform,
   paramsEqual,
   placedTransform,
-  moveTransformTo,
   offsetTransform,
   rotateTransform,
   scaleTransformAbout,
@@ -178,6 +178,7 @@ export class SourceActors {
     free: Array<{ id: number; cell: Cell }>;
     byActorId: Map<number, number>;
     maxActorId: number;
+    mosaSettingsIds: number[];
   } {
     const view = new DataView(this.buffer);
     const cells = new ChunkedCellIndex(CELL_INDEX_GRID);
@@ -187,9 +188,11 @@ export class SourceActors {
     // for malformed duplicate Ords and avoids hashing it again on later rows.
     const unresolvedIds = new Set(referencedIds);
     let maxActorId = 0;
+    const mosaSettingsIds: number[] = [];
     for (let record = 0; record < this.count; record += 1) {
       const offset = UGCA_HEADER_SIZE + record * UGCA_RECORD_STRIDE;
       const actorId = view.getInt32(offset, true);
+      const itemId = view.getUint16(offset + 4, true);
       if (actorId > 0) {
         if (unresolvedIds.size > 0 && unresolvedIds.has(actorId)) {
           byActorId.set(actorId, record);
@@ -201,6 +204,10 @@ export class SourceActors {
       const y = view.getFloat32(offset + 12, true);
       const z = view.getFloat32(offset + 16, true);
       const transformMode = view.getUint8(offset + 6);
+      if (itemId === MOSA_SETTINGS_ITEM_ID) {
+        mosaSettingsIds.push(record);
+        continue;
+      }
       // Compact origins are exact half-cell coordinates. Free transforms use
       // the same IEEE-754 operation order as sceneToUeLocation + actorCell so
       // a location exactly on a rounding boundary stays in the same bucket.
@@ -214,7 +221,7 @@ export class SourceActors {
       if (transformMode === 1 && cells.contains(cell)) cells.set(cell, record);
       else free.push({ id: record, cell });
     }
-    return { cells, free, byActorId, maxActorId };
+    return { cells, free, byActorId, maxActorId, mosaSettingsIds };
   }
 }
 
@@ -350,6 +357,8 @@ export class EditorModel {
   private readonly paintableItemIds: ReadonlySet<number> | null;
   /** Native persistence mode selected when the game saves each ItemID. */
   private readonly transformModes: ReadonlyMap<number, PersistentTransformMode> | null;
+  /** Source indices of native settings records, found during the existing index pass. */
+  private readonly sourceMosaSettingsIds: readonly number[];
 
   constructor(
     actorBuffer: ArrayBuffer,
@@ -365,6 +374,7 @@ export class EditorModel {
     this.paintableItemIds = paintableItemIds === null ? null : new Set(paintableItemIds);
     this.transformModes = transformModes;
     const index = this.source.index(referencedActorIds(links));
+    this.sourceMosaSettingsIds = index.mosaSettingsIds;
     this.occupancy = index.cells;
     this.freeIds = new Set();
     for (const entry of index.free) this.addFreeCell(entry.id, entry.cell);
@@ -443,13 +453,16 @@ export class EditorModel {
   }
 
   private occupancyCell(actor: EditorActor | null): Cell | null {
-    return actor?.transform.mode === 1 && this.occupancy.contains(actor.transform.cell)
+    return actor?.itemId !== MOSA_SETTINGS_ITEM_ID
+      && actor?.transform.mode === 1 && this.occupancy.contains(actor.transform.cell)
       ? actor.transform.cell
       : null;
   }
 
   private freeCell(actor: EditorActor | null): Cell | null {
-    return actor !== null && this.occupancyCell(actor) === null
+    return actor !== null
+      && actor.itemId !== MOSA_SETTINGS_ITEM_ID
+      && this.occupancyCell(actor) === null
       ? actorCell(actor.transform)
       : null;
   }
@@ -842,6 +855,10 @@ export class EditorModel {
    * stack however many cells it touched.
    */
   private put(draft: EditDraft, actor: NewActor): number | null {
+    // Item 999 is the hidden MOSA settings singleton. It is created only by
+    // setMosaSettingsParams; treating it as a brush item would create invisible,
+    // malformed duplicates that the V panel could no longer decode.
+    if (actor.itemId === MOSA_SETTINGS_ITEM_ID) return null;
     const persistable = {
       ...actor,
       transform: clampToGrid(this.persistentTransformOf({ ...actor, id: -1 }), this.grid),
@@ -945,7 +962,7 @@ export class EditorModel {
   disconnect(ids: readonly number[]): boolean {
     return this.transaction("解除连接", (draft) => {
       const next = unlinked(draft.links(), new Set(ids));
-      if (next.length !== draft.links().length) draft.link(next);
+      if (next !== draft.links()) draft.link([...next]);
     });
   }
 
@@ -1277,7 +1294,12 @@ export class EditorModel {
       const rebuilt: EditorLink[] = [];
       for (const link of links) {
         const main = ids[link.main];
-        const children = link.children.map((index) => ids[index]).filter((id): id is number => id !== null);
+        const children: number[] = [];
+        for (const index of link.children) {
+          const child = ids[index];
+          if (child === null) break;
+          children.push(child);
+        }
         if (main === null || children.length === 0) continue;
         if (link.kind === "pair" && children.length !== link.children.length) continue;
         rebuilt.push({ kind: link.kind, main, children });
@@ -1352,10 +1374,11 @@ export class EditorModel {
   }
 
   setItem(ids: number[], itemId: number): boolean {
+    if (itemId === MOSA_SETTINGS_ITEM_ID) return false;
     return this.transaction("更换物件", (draft) => {
       for (const id of ids) {
         const actor = draft.get(id);
-        if (actor) {
+        if (actor && actor.itemId !== MOSA_SETTINGS_ITEM_ID) {
           const changed = { ...actor, itemId };
           draft.set(id, { ...changed, transform: clampToGrid(this.persistentTransformOf(changed), this.grid) });
         }
@@ -1363,21 +1386,110 @@ export class EditorModel {
     });
   }
 
+  /** Complete native parameter array for the 推塔射击 settings singleton. */
+  mosaSettingsParams(): number[] | null {
+    const actors = this.mosaSettingsActors();
+    if (actors.length > 1) throw new Error("地图包含多个 ItemID 999 模块设置记录，无法确定应编辑哪一个");
+    return actors.length === 1 ? [...actors[0].params] : null;
+  }
+
+  /** Update the singleton, creating its hidden native actor on the first apply. */
+  setMosaSettingsParams(params: readonly number[]): boolean {
+    const actors = this.mosaSettingsActors();
+    if (actors.length > 1) throw new Error("地图包含多个 ItemID 999 模块设置记录，无法安全保存");
+    const existing = actors[0] ?? null;
+    return this.transaction("设置推塔射击模块", (draft) => {
+      if (existing) {
+        if (!paramsEqual(existing.params, params)) draft.set(existing.id, { ...existing, params: [...params] });
+        return;
+      }
+      draft.create({
+        itemId: MOSA_SETTINGS_ITEM_ID,
+        actorId: 0,
+        color: null,
+        params: [...params],
+        transform: { mode: 1, cell: [0, 0, 0], rotationIndex: 0 },
+      });
+    });
+  }
+
+  /** Current live settings records, including malformed duplicates. */
+  private mosaSettingsActors(): EditorActor[] {
+    const actors: EditorActor[] = [];
+    const seen = new Set<number>();
+    const append = (actor: EditorActor | null): void => {
+      if (actor?.itemId !== MOSA_SETTINGS_ITEM_ID || seen.has(actor.id)) return;
+      seen.add(actor.id);
+      actors.push(actor);
+    };
+    for (const id of this.sourceMosaSettingsIds) append(this.actor(id));
+    for (const actor of this.overrides.values()) append(actor);
+    for (const actor of this.added.values()) append(actor);
+    return actors;
+  }
+
   move(ids: number[], delta: Cell): boolean {
     if (delta.every((axis) => axis === 0)) return false;
-    return this.transaction(ids.length > 1 ? `移动 ${ids.length} 个` : "移动", (draft) => {
-      for (const id of ids) {
-        const actor = draft.get(id);
-        if (actor) draft.set(id, { ...actor, transform: clampToGrid(translateTransform(this.persistentTransformOf(actor), delta), this.grid) });
+
+    const seen = new Set<number>();
+    const actors: Array<{ id: number; actor: EditorActor; transform: EditorTransform; cell: Cell }> = [];
+    for (const id of ids) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const actor = this.actor(id);
+      if (!actor) continue;
+      const transform = this.persistentTransformOf(actor);
+      actors.push({ id, actor, transform, cell: actorCell(transform) });
+    }
+    if (actors.length === 0) return false;
+
+    // Clamp one shared delta against the selection bounds. Clamping each actor
+    // independently folds a dense selection onto the map edge, leaving two
+    // actors in one cell and making every later move start from invalid state.
+    const min: Cell = [Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY];
+    const max: Cell = [Number.NEGATIVE_INFINITY, Number.NEGATIVE_INFINITY, Number.NEGATIVE_INFINITY];
+    for (const { cell } of actors) {
+      for (let axis = 0; axis < 3; axis += 1) {
+        min[axis] = Math.min(min[axis], cell[axis]);
+        max[axis] = Math.max(max[axis], cell[axis]);
       }
+    }
+    const limits: Cell = [this.grid.x, this.grid.y, this.grid.z];
+    const effective: Cell = [...delta];
+    for (let axis = 0; axis < 3; axis += 1) {
+      const lower = 0 - min[axis];
+      const upper = limits[axis] - 1 - max[axis];
+      if (lower > upper) return false;
+      effective[axis] = Math.min(upper, Math.max(lower, effective[axis]));
+    }
+    if (effective.every((axis) => axis === 0)) return false;
+
+    const movingIds = new Set(actors.map(({ id }) => id));
+    const compactTargets = new Set<number>();
+    const planned = actors.map(({ id, actor, transform }) => ({
+      id,
+      actor,
+      transform: translateTransform(transform, effective),
+    }));
+    for (const { transform } of planned) {
+      if (transform.mode !== 1) continue;
+      const key = cellKey(transform.cell);
+      if (compactTargets.has(key)) return false;
+      compactTargets.add(key);
+      const occupant = this.occupantAt(transform.cell);
+      if (occupant !== null && !movingIds.has(occupant)) return false;
+    }
+
+    return this.transaction(planned.length > 1 ? `移动 ${planned.length} 个` : "移动", (draft) => {
+      for (const { id, actor, transform } of planned) draft.set(id, { ...actor, transform });
     });
   }
 
   moveTo(id: number, cell: Cell): boolean {
-    return this.transaction("移动", (draft) => {
-      const actor = draft.get(id);
-      if (actor) draft.set(id, { ...actor, transform: clampToGrid(moveTransformTo(this.persistentTransformOf(actor), cell), this.grid) });
-    });
+    const actor = this.actor(id);
+    if (!actor) return false;
+    const current = actorCell(this.persistentTransformOf(actor));
+    return this.move([id], [cell[0] - current[0], cell[1] - current[1], cell[2] - current[2]]);
   }
 
   /** Turn a selection about its own footprint centre, a quarter at a time. */
@@ -1548,11 +1660,15 @@ export class EditorModel {
     // copies get do not exist until the transaction runs.
     const wanted: StampLink[] = [];
     for (const link of this.linkList) {
+      if (link.kind === "orphan") continue;
       const main = indexById.get(link.main);
       if (main === undefined) continue;
-      const children = link.children
-        .map((child) => indexById.get(child))
-        .filter((index): index is number => index !== undefined);
+      const children: number[] = [];
+      for (const child of link.children) {
+        const index = indexById.get(child);
+        if (index === undefined) break;
+        children.push(index);
+      }
       if (children.length === 0) continue;
       if (link.kind === "pair" && children.length !== link.children.length) continue;
       wanted.push({ kind: link.kind, main, children });
@@ -1574,7 +1690,12 @@ export class EditorModel {
       const rebuilt: EditorLink[] = [];
       for (const link of wanted) {
         const main = ids2[link.main];
-        const children = link.children.map((index) => ids2[index]).filter((id): id is number => id !== null);
+        const children: number[] = [];
+        for (const index of link.children) {
+          const child = ids2[index];
+          if (child === null) break;
+          children.push(child);
+        }
         if (main === null || children.length === 0) continue;
         if (link.kind === "pair" && children.length !== link.children.length) continue;
         rebuilt.push({ kind: link.kind, main, children });
@@ -1638,8 +1759,12 @@ export class EditorModel {
   /** Actors the overlay batch draws: everything edited or newly placed. */
   overlayActors(): EditorActor[] {
     const actors: EditorActor[] = [];
-    for (const value of this.overrides.values()) if (value !== null) actors.push(value);
-    for (const value of this.added.values()) actors.push(value);
+    for (const value of this.overrides.values()) {
+      if (value !== null && value.itemId !== MOSA_SETTINGS_ITEM_ID) actors.push(value);
+    }
+    for (const value of this.added.values()) {
+      if (value.itemId !== MOSA_SETTINGS_ITEM_ID) actors.push(value);
+    }
     return actors;
   }
 

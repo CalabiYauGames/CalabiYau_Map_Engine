@@ -9,7 +9,7 @@ import {
   Scene,
 } from "three";
 import { beforeAll, describe, expect, it, vi } from "vitest";
-import { EditGizmos, type PairLinkSegment } from "../scene/edit/EditGizmos";
+import { EditGizmos, orderedLinkSegments, type PairLinkSegment } from "../scene/edit/EditGizmos";
 
 beforeAll(() => {
   // Region labels share the gizmo scene and tolerate a missing 2D context.
@@ -37,6 +37,19 @@ function rgb(attribute: BufferAttribute, index: number): number[] {
 }
 
 describe("edit link visualization", () => {
+  it("turns ordered group nodes into adjacent segments", () => {
+    expect(orderedLinkSegments([
+      [0, 0, 0],
+      [1, 2, 3],
+      [4, 5, 6],
+      [7, 8, 9],
+    ])).toEqual([
+      0, 0, 0, 1, 2, 3,
+      1, 2, 3, 4, 5, 6,
+      4, 5, 6, 7, 8, 9,
+    ]);
+  });
+
   it("uses stable dashed styles, same-colour segments, and directional endpoints", () => {
     const scene = new Scene();
     const gizmos = new EditGizmos(scene);
@@ -106,24 +119,34 @@ describe("edit link visualization", () => {
     gizmos.dispose();
   });
 
-  it("keeps group links solid and clears every pair bucket and marker", () => {
+  it("keeps rooted groups blue, draws ownerless paths red, and clears every link", () => {
     const scene = new Scene();
     const gizmos = new EditGizmos(scene);
+    const groupSegments = orderedLinkSegments([[4, 1, 0], [7, 1, 0], [9, 2, 0]]);
+    const orphanSegments = orderedLinkSegments([[12, 3, 0], [14, 4, 0]]);
     gizmos.setLinks(
       [{ key: 10, main: [0, 0, 0], child: [2, 2, 2] }],
-      [4, 1, 0, 7, 1, 0],
+      groupSegments,
+      orphanSegments,
     );
 
     const groups = objectNamed<LineSegments>(scene, "edit-link-groups");
+    const orphans = objectNamed<LineSegments>(scene, "edit-link-orphans");
     const mains = objectNamed<Points>(scene, "edit-link-pair-mains");
     const children = objectNamed<Points>(scene, "edit-link-pair-children");
     expect(groups.material).toBeInstanceOf(LineBasicMaterial);
     expect(groups.material).not.toBeInstanceOf(LineDashedMaterial);
     expect(groups.visible).toBe(true);
+    expect(Array.from((groups.geometry.getAttribute("position") as BufferAttribute).array)).toEqual(groupSegments);
+    expect((groups.material as LineBasicMaterial).color.getHex()).toBe(0x7fd1ff);
+    expect(orphans.visible).toBe(true);
+    expect(Array.from((orphans.geometry.getAttribute("position") as BufferAttribute).array)).toEqual(orphanSegments);
+    expect((orphans.material as LineBasicMaterial).color.getHex()).toBe(0xff5f5f);
 
     gizmos.setLinks([], []);
     expect(pairLines(scene).every((line) => !line.visible)).toBe(true);
     expect(groups.visible).toBe(false);
+    expect(orphans.visible).toBe(false);
     expect(mains.visible).toBe(false);
     expect(children.visible).toBe(false);
     gizmos.dispose();
@@ -139,6 +162,7 @@ describe("edit link visualization", () => {
     const objects = [
       ...pairLines(scene),
       objectNamed<LineSegments>(scene, "edit-link-groups"),
+      objectNamed<LineSegments>(scene, "edit-link-orphans"),
       objectNamed<Points>(scene, "edit-link-pair-mains"),
       objectNamed<Points>(scene, "edit-link-pair-children"),
     ];

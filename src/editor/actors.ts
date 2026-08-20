@@ -54,6 +54,9 @@ export type TransformAxis = 0 | 1 | 2;
 /** The only shipped building surface whose mesh has the symmetry used below. */
 export const HORIZONTALLY_MIRRORABLE_SLOPE_ITEM_ID = 7;
 
+/** Native singleton carrying 推塔射击 module settings; it has no scene mesh. */
+export const MOSA_SETTINGS_ITEM_ID = 999;
+
 type FreeEditorTransform = Extract<EditorTransform, { mode: 2 }>;
 
 /**
@@ -107,7 +110,8 @@ export interface EditorActor {
   color: [number, number, number] | null;
   /**
    * The gameplay values the record carries after the dye, in the order the
-   * item's `CustomProperty` lists them.
+   * item's `CustomProperty` lists them. Item 999 is the one exception: it is a
+   * hidden native settings actor and keeps its complete uint32 float words.
    *
    * Empty for the 134 items that expose none, which is most of a map. Held per
    * actor rather than looked up per item because it is per actor: two 可摧毁方块
@@ -144,7 +148,7 @@ export function actorFromRecord(record: ActorRecord, params: readonly number[] =
     id: record.recordIndex,
     itemId: record.itemId,
     actorId: record.actorId,
-    color: colorBytes(record),
+    color: record.itemId === MOSA_SETTINGS_ITEM_ID ? null : colorBytes(record),
     params: [...params],
   };
   if (record.transformMode === 1) {
@@ -571,8 +575,12 @@ export function actorSpec(actor: EditorActor, defaults?: readonly number[]): Act
     transform: transformSpec(actor.transform),
     itemId: actor.itemId,
     actorId: actor.actorId,
-    color: actor.color === null ? null : [...actor.color],
+    color: actor.itemId === MOSA_SETTINGS_ITEM_ID ? null : actor.color === null ? null : [...actor.color],
   };
+  if (actor.itemId === MOSA_SETTINGS_ITEM_ID) {
+    spec.rawParamBits = [...actor.params];
+    return spec;
+  }
   // The actor's own values win; the item's defaults are what a placement that
   // never opened the panel carries, and what an app with no catalog falls back
   // to having none of.
@@ -598,6 +606,9 @@ export function actorEditSpec(current: EditorActor, source: EditorActor): ActorE
   // it already had would re-point every link that names it.
   if (current.actorId !== source.actorId) edit.actorId = current.actorId;
   if (current.color !== null && !colorsEqual(current.color, source.color)) edit.color = [...current.color];
-  if (!paramsEqual(current.params, source.params)) edit.params = [...current.params];
-  return edit.transform || edit.itemId !== undefined || edit.actorId !== undefined || edit.color || edit.params ? edit : null;
+  if (!paramsEqual(current.params, source.params)) {
+    if (current.itemId === MOSA_SETTINGS_ITEM_ID) edit.rawParamBits = [...current.params];
+    else edit.params = [...current.params];
+  }
+  return edit.transform || edit.itemId !== undefined || edit.actorId !== undefined || edit.color || edit.params || edit.rawParamBits ? edit : null;
 }

@@ -182,7 +182,9 @@ describe("model edit deltas", () => {
     const before = model.links;
 
     expect(model.transaction("replace links", (draft) => {
-      draft.link(draft.links().map((link) => ({ ...link, children: [...link.children] })));
+      draft.link(draft.links().map((link) => link.kind === "orphan"
+        ? { ...link, nodes: [...link.nodes] }
+        : { ...link, children: [...link.children] }));
     })).toBe(true);
 
     const delta = model.drainDelta();

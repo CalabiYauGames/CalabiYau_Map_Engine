@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { DEFAULT_PAINT_ITEM_ID } from "../tools/imageMap/paintBlocks";
 
 const STORAGE_KEY = "map-engine.editor.v1";
 
@@ -42,6 +43,21 @@ describe("persisted editor brushes", () => {
       paint: { shape: "point", dimension: "plane", size: 1, spacingMode: "edge", spacing: 1, continuous: true },
       erase: { shape: "point", dimension: "plane", size: 1, spacingMode: "edge", spacing: 1, continuous: true },
     });
+  });
+
+  it("drops the hidden MOSA settings actor from persisted and direct palette choices", async () => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({
+      state: { itemId: 999, recentItemIds: [7, 999, 1] },
+      version: 1,
+    }));
+
+    const { useEditorStore } = await import("../state/editorStore");
+    expect(useEditorStore.getState().itemId).toBe(DEFAULT_PAINT_ITEM_ID);
+    expect(useEditorStore.getState().recentItemIds).toEqual([7, 1]);
+
+    useEditorStore.getState().setItemId(999);
+    expect(useEditorStore.getState().itemId).toBe(DEFAULT_PAINT_ITEM_ID);
+    expect(useEditorStore.getState().recentItemIds).not.toContain(999);
   });
 
   it("normalizes malformed stored and setter values", async () => {

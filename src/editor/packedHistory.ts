@@ -401,9 +401,10 @@ function linksByteSize(links: readonly EditorLink[]): number {
   let bytes = Uint32Array.BYTES_PER_ELEMENT;
   for (const link of links) {
     bytes += Uint8Array.BYTES_PER_ELEMENT
-      + Int32Array.BYTES_PER_ELEMENT
       + Uint32Array.BYTES_PER_ELEMENT
-      + link.children.length * Int32Array.BYTES_PER_ELEMENT;
+      + (link.kind === "orphan"
+        ? link.nodes.length * Int32Array.BYTES_PER_ELEMENT
+        : Int32Array.BYTES_PER_ELEMENT + link.children.length * Int32Array.BYTES_PER_ELEMENT);
   }
   return bytes;
 }

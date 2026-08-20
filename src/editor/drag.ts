@@ -31,7 +31,7 @@
 
 import { Plane, Ray, Vector3 } from "three";
 import type { MapGrid } from "../data/mapGrid";
-import { cellAt, cellBox, cellCentre, cellsEqual, type Cell, type CellBox, type Vec3Like } from "./cells";
+import { cellAt, cellBox, cellCentre, cellsEqual, clipBox, type Cell, type CellBox, type Vec3Like } from "./cells";
 // Type-only, and deliberately: `region.ts` imports `CELL_DIRECTION` from here,
 // so a value import back would be a cycle. A type is erased and is not.
 import type { RegionFace } from "./region";
@@ -56,9 +56,28 @@ export const SAMPLE_REACH = 1e5;
 /** What a left drag with the armed tool means. Set by the app, obeyed by the viewport. */
 export type EditDragMode = "stroke" | "select" | "single";
 
-/** Region selection is one temporary gesture: hold the middle mouse button. */
+/** Region selection is temporarily owned by the middle mouse button. */
 export function regionGestureArmed(mode: EditDragMode, button: number): boolean {
   return mode !== "single" && button === 1;
+}
+
+export type RegionReleaseAction = "discard" | "await-second-point" | "commit";
+
+/**
+ * Decide whether one middle-button press drew a box or named its first corner.
+ *
+ * The same input supports both workflows: crossing a cell commits the existing
+ * drag immediately, while a click leaves an anchor for a second click. A miss
+ * does neither, even if noisy pointer events claimed that the hand moved.
+ */
+export function regionReleaseAction(moved: boolean, hasBox: boolean): RegionReleaseAction {
+  if (!hasBox) return "discard";
+  return moved ? "commit" : "await-second-point";
+}
+
+/** A cuboid named by two independently clicked cells, clipped to the map. */
+export function twoPointRegionBox(first: Cell, second: Cell, grid: MapGrid): CellBox | null {
+  return clipBox(cellBox(first, second), grid);
 }
 
 /**
@@ -89,6 +108,8 @@ export interface RegionDrag {
   box: CellBox | null;
   /** False until the pointer has actually changed the covered cells. */
   moved: boolean;
+  /** The first clicked corner is fixed and the next middle click will commit. */
+  awaitingSecondPoint: boolean;
   /**
    * True once the drag has taken its layer from a surface it crossed.
    *

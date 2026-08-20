@@ -210,6 +210,82 @@ describe("editing", () => {
     expect(model.dirty).toBe(false);
   });
 
+  it("atomically rejects a move into an unselected compact actor", () => {
+    const model = modelOf([grid([4, 4, 4]), grid([5, 4, 4]), grid([6, 4, 4])]);
+    model.select([0, 1]);
+    model.drainDelta();
+    const revision = model.revision;
+    const historyBytes = model.historyBytes;
+    const undoLabel = model.undoLabel;
+
+    expect(model.move([0, 1], [1, 0, 0])).toBe(false);
+    expect(model.revision).toBe(revision);
+    expect(model.historyBytes).toBe(historyBytes);
+    expect(model.undoLabel).toBe(undoLabel);
+    expect(model.drainDelta()).toBeNull();
+    expect(model.selection).toEqual([0, 1]);
+    expect([4, 5, 6].map((x) => model.occupantAt([x, 4, 4]))).toEqual([0, 1, 2]);
+    expect([0, 1, 2].map((id) => model.actor(id)?.transform)).toEqual([
+      { mode: 1, cell: [4, 4, 4], rotationIndex: 0 },
+      { mode: 1, cell: [5, 4, 4], rotationIndex: 0 },
+      { mode: 1, cell: [6, 4, 4], rotationIndex: 0 },
+    ]);
+
+    expect(model.move([0, 1], [-1, 0, 0])).toBe(true);
+    expect([3, 4, 6].map((x) => model.occupantAt([x, 4, 4]))).toEqual([0, 1, 2]);
+  });
+
+  it("keeps an adjacent selection rigid when it reaches the map boundary", () => {
+    const model = modelOf([grid([126, 4, 4]), grid([127, 4, 4])]);
+    model.select([0, 1]);
+    model.drainDelta();
+    const revision = model.revision;
+    const historyBytes = model.historyBytes;
+
+    expect(model.move([0, 1], [1, 0, 0])).toBe(false);
+    expect(model.revision).toBe(revision);
+    expect(model.historyBytes).toBe(historyBytes);
+    expect(model.drainDelta()).toBeNull();
+    expect(model.occupantAt([126, 4, 4])).toBe(0);
+    expect(model.occupantAt([127, 4, 4])).toBe(1);
+
+    expect(model.move([0, 1], [-1, 0, 0])).toBe(true);
+    expect(model.actor(0)?.transform).toEqual({ mode: 1, cell: [125, 4, 4], rotationIndex: 0 });
+    expect(model.actor(1)?.transform).toEqual({ mode: 1, cell: [126, 4, 4], rotationIndex: 0 });
+    expect(model.occupantAt([125, 4, 4])).toBe(0);
+    expect(model.occupantAt([126, 4, 4])).toBe(1);
+    expect(model.occupantAt([127, 4, 4])).toBeNull();
+  });
+
+  it("moves an adjacent chain in both directions independent of duplicate ids", () => {
+    const model = modelOf([grid([10, 4, 4]), grid([11, 4, 4]), grid([12, 4, 4])]);
+    const chain = [0, 1, 1, 2, 0];
+
+    expect(model.move(chain, [1, 0, 0])).toBe(true);
+    expect([11, 12, 13].map((x) => model.occupantAt([x, 4, 4]))).toEqual([0, 1, 2]);
+    expect(model.undoLabel).toBe("移动 3 个");
+
+    expect(model.move(chain, [-1, 0, 0])).toBe(true);
+    expect([10, 11, 12].map((x) => model.occupantAt([x, 4, 4]))).toEqual([0, 1, 2]);
+    expect(model.plan().edited).toEqual([]);
+  });
+
+  it("keeps move-to collision failures atomic and accepts the next free target", () => {
+    const model = modelOf([grid([4, 4, 4]), grid([5, 4, 4])]);
+    const revision = model.revision;
+
+    expect(model.moveTo(0, [5, 4, 4])).toBe(false);
+    expect(model.revision).toBe(revision);
+    expect(model.occupantAt([4, 4, 4])).toBe(0);
+    expect(model.occupantAt([5, 4, 4])).toBe(1);
+    expect(model.drainDelta()).toBeNull();
+
+    expect(model.moveTo(0, [3, 4, 4])).toBe(true);
+    expect(model.occupantAt([3, 4, 4])).toBe(0);
+    expect(model.occupantAt([4, 4, 4])).toBeNull();
+    expect(model.occupantAt([5, 4, 4])).toBe(1);
+  });
+
   it("copies a selection and selects the copies", () => {
     const model = modelOf([grid([0, 0, 0]), grid([1, 0, 0])]);
     model.select([0, 1]);
@@ -947,7 +1023,9 @@ describe("connecting actors", () => {
     const target = model.actor(targetId);
     if (!target || target.transform.mode !== 1) throw new Error("the linked target must occupy a cell");
     const emptyCell: Cell = [20, 20, 0];
-    const linksBefore = model.links.map((link) => ({ ...link, children: [...link.children] }));
+    const linksBefore = model.links.map((link) => link.kind === "orphan"
+      ? { ...link, nodes: [...link.nodes] }
+      : { ...link, children: [...link.children] });
     const countsBefore = model.counts();
     const revisionBefore = model.revision;
     const undoLabelBefore = model.undoLabel;
@@ -1007,17 +1085,36 @@ describe("connecting actors", () => {
       .toEqual([0, 1, 2].map((id) => ({ index: id, actorId: model.actor(id)?.actorId })));
   });
 
-  it("keeps a group going when a child is deleted, and dissolves it with the main", () => {
-    const model = modelOf([grid([0, 0, 0], 137), grid([1, 0, 0], 136), grid([2, 0, 0], 136)]);
-    model.connect(0, [1, 2]);
-    model.erase([1]);
-    // The other 得分区 is untouched -- a shorter group is a legal group.
-    expect(model.links).toEqual([{ kind: "group", main: 0, children: [2] }]);
+  it("breaks an ordered group at a deleted child and restores it with undo", () => {
+    const model = modelOf([
+      grid([0, 0, 0], 137),
+      grid([1, 0, 0], 136),
+      grid([2, 0, 0], 136),
+      grid([3, 0, 0], 136),
+      grid([4, 0, 0], 136),
+    ]);
+    model.connect(0, [1, 2, 3, 4]);
+    model.erase([2]);
+
+    expect(model.actor(2)).toBeNull();
+    expect(model.actor(3)).not.toBeNull();
+    expect(model.actor(4)).not.toBeNull();
+    expect(model.links).toEqual([
+      { kind: "group", main: 0, children: [1] },
+      { kind: "orphan", nodes: [3, 4] },
+    ]);
+    expect(model.plan().links?.groups).toEqual([{
+      main: model.actor(0)?.actorId,
+      children: [model.actor(1)?.actorId],
+    }]);
+
+    expect(model.undo()).toBe(true);
     expect(model.actor(2)).not.toBeNull();
+    expect(model.links).toEqual([{ kind: "group", main: 0, children: [1, 2, 3, 4] }]);
+
     model.erase([0]);
-    // And the surviving child outlives the group: it is an ordinary item.
-    expect(model.links).toEqual([]);
-    expect(model.actor(2)).not.toBeNull();
+    expect(model.links).toEqual([{ kind: "orphan", nodes: [1, 2, 3, 4] }]);
+    expect(model.actor(1)).not.toBeNull();
   });
 
   it("moves a child rather than sharing it when it is regrouped", () => {
@@ -1089,7 +1186,7 @@ describe("saving connections", () => {
     const again = pack.compile(written.bytes, "connect");
     const reopened = new EditorModel(again.loadedScene.actors, GRID, (again.loadedScene.manifest as SceneManifest).links);
     expect(reopened.droppedLinkCount).toBe(0);
-    const kinds = reopened.links.map((link) => [
+    const kinds = reopened.links.filter((link) => link.kind !== "orphan").map((link) => [
       link.kind,
       reopened.actor(link.main)?.itemId,
       link.children.map((child) => reopened.actor(child)?.itemId),
@@ -1097,24 +1194,33 @@ describe("saving connections", () => {
     expect(kinds).toEqual([["pair", 112, [113]], ["group", 137, [136]]]);
   });
 
-  it("drops a connection whose partner the same save deleted", async () => {
+  it("saves only the rooted prefix after a middle path node was deleted", async () => {
     const source = pack.build({
       target: "blank",
-      actors: [block([0, 0, 0], 137), block([1, 0, 0], 136), block([2, 0, 0], 136)],
+      actors: [
+        block([0, 0, 0], 137),
+        block([1, 0, 0], 136),
+        block([2, 0, 0], 136),
+        block([3, 0, 0], 136),
+        block([4, 0, 0], 136),
+      ],
     }).bytes;
     const compiled = pack.compile(source, "connect");
     const model = new EditorModel(compiled.loadedScene.actors, GRID, (compiled.loadedScene.manifest as SceneManifest).links);
-    model.connect(0, [1, 2]);
+    model.connect(0, [1, 2, 3, 4]);
     model.erase([2]);
 
     const written = pack.build({ target: "edit", sourceBytes: source, plan: model.plan() });
     expect(written.groupCount).toBe(1);
     const again = pack.compile(written.bytes, "connect");
     const reopened = new EditorModel(again.loadedScene.actors, GRID, (again.loadedScene.manifest as SceneManifest).links);
-    // The group survives with one child, and nothing dangles -- which is what
-    // `droppedLinkCount` would report if an ID had been written for an actor
-    // the file no longer holds.
+    // The red orphan tail is editor-only. The native file keeps its actors but
+    // only the continuous path prefix rooted at the real main.
     expect(reopened.links).toEqual([{ kind: "group", main: 0, children: [1] }]);
+    expect(reopened.actor(2)).not.toBeNull();
+    expect(reopened.actor(3)).not.toBeNull();
+    expect(reopened.linkFor(2)).toBeNull();
+    expect(reopened.linkFor(3)).toBeNull();
     expect(reopened.droppedLinkCount).toBe(0);
   });
 });

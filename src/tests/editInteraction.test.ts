@@ -1,5 +1,11 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { committedRegion, regionGestureArmed, type EditCommit } from "../editor/drag";
+import {
+  committedRegion,
+  regionGestureArmed,
+  regionReleaseAction,
+  twoPointRegionBox,
+  type EditCommit,
+} from "../editor/drag";
 import type { CellBox } from "../editor/cells";
 import { encodeOverlay } from "../editor/overlay";
 import type { RegionFace } from "../editor/region";
@@ -24,6 +30,34 @@ describe("edit drag policy", () => {
   it("does not let a pending single-click operation become a middle-button region", () => {
     expect(regionGestureArmed("single", 1)).toBe(false);
     expect(regionGestureArmed("single", 0)).toBe(false);
+  });
+
+  it("treats a middle click as the first point and preserves drag-to-commit", () => {
+    expect(regionReleaseAction(false, true)).toBe("await-second-point");
+    expect(regionReleaseAction(true, true)).toBe("commit");
+    expect(regionReleaseAction(false, false)).toBe("discard");
+    expect(regionReleaseAction(true, false)).toBe("discard");
+  });
+
+  it("builds a 3D box from either click order, including a one-cell box", () => {
+    const grid = { x: 16, y: 16, z: 16 };
+    expect(twoPointRegionBox([2, 3, 4], [7, 9, 10], grid)).toEqual({
+      min: [2, 3, 4],
+      max: [7, 9, 10],
+    });
+    expect(twoPointRegionBox([7, 9, 10], [2, 3, 4], grid)).toEqual({
+      min: [2, 3, 4],
+      max: [7, 9, 10],
+    });
+    expect(twoPointRegionBox([5, 6, 7], [5, 6, 7], grid)).toEqual({
+      min: [5, 6, 7],
+      max: [5, 6, 7],
+    });
+    expect(twoPointRegionBox([2, 3, 4], [20, -2, 30], grid)).toEqual({
+      min: [2, 0, 4],
+      max: [15, 3, 15],
+    });
+    expect(twoPointRegionBox([-4, -3, -2], [-2, -1, -1], grid)).toBeNull();
   });
 });
 

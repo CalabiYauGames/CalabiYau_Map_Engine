@@ -38,6 +38,19 @@ describe("copying a group", () => {
     expect(stampFrom([], [], "样例地图", 0)).toBeNull();
   });
 
+  it("keeps only a selected path prefix and ignores ownerless diagnostics", () => {
+    const copied = stampFrom(
+      [actor(0, [0, 0, 0]), actor(1, [1, 0, 0]), actor(3, [3, 0, 0])],
+      [
+        { kind: "group", main: 0, children: [1, 2, 3] },
+        { kind: "orphan", nodes: [1, 3] },
+      ],
+      "路径",
+      0,
+    );
+    expect(copied?.links).toEqual([{ kind: "group", main: 0, children: [1] }]);
+  });
+
   it("turns the shape and the blocks together, and comes back after four", () => {
     const stamp = ell([0, 0, 0]);
     if (!stamp) throw new Error("the fixture did not produce a stamp");
@@ -155,6 +168,26 @@ describe("keeping a stamp between sessions", () => {
     expect(sanitizeStamp({ actors: [] })).toBeNull();
     expect(sanitizeStamp({ actors: [{ itemId: 1 }] })).toBeNull();
     expect(sanitizeStamp({ actors: [{ itemId: -1, transform: { mode: 1, cell: [0, 0, 0], rotationIndex: 0 } }] })).toBeNull();
+  });
+
+  it("does not reconnect a stored path across an invalid middle actor", () => {
+    const valid = (cell: Cell) => ({
+      itemId: 1,
+      color: null,
+      transform: { mode: 1 as const, cell, rotationIndex: 0 },
+    });
+    const restored = sanitizeStamp({
+      actors: [
+        valid([0, 0, 0]),
+        valid([1, 0, 0]),
+        { ...valid([2, 0, 0]), itemId: -1 },
+        valid([3, 0, 0]),
+        valid([4, 0, 0]),
+      ],
+      links: [{ kind: "group", main: 0, children: [1, 2, 3, 4] }],
+    });
+    expect(restored?.actors).toHaveLength(4);
+    expect(restored?.links).toEqual([{ kind: "group", main: 0, children: [1] }]);
   });
 
   it("does not impose the old 20,000-actor selection limit", () => {

@@ -95,8 +95,9 @@ function reanchor(actors: readonly StampActor[]): { actors: StampActor[]; size: 
  * A link survives only when every actor it names was copied: a 传送门 entry
  * without its exit is not half a portal to carry along, and the caller is
  * expected to have pulled the partner into the selection already
- * (`EditorModel.pairPartners`). A 计分板 copied without some of its 得分区 keeps
- * the ones that came, because a shorter group is a legal group.
+ * (`EditorModel.pairPartners`). An ordered group keeps only the continuous
+ * selected prefix from its main; skipping a middle node must not join the two
+ * sides of that gap in the pasted path. Ownerless diagnostic paths are omitted.
  */
 export function stampFrom(
   actors: readonly EditorActor[],
@@ -108,9 +109,15 @@ export function stampFrom(
   const indexById = new Map(actors.map((actor, index) => [actor.id, index]));
   const stampLinks: StampLink[] = [];
   for (const link of links) {
+    if (link.kind === "orphan") continue;
     const main = indexById.get(link.main);
     if (main === undefined) continue;
-    const children = link.children.map((child) => indexById.get(child)).filter((index): index is number => index !== undefined);
+    const children: number[] = [];
+    for (const child of link.children) {
+      const index = indexById.get(child);
+      if (index === undefined) break;
+      children.push(index);
+    }
     if (children.length === 0) continue;
     if (link.kind === "pair" && children.length !== link.children.length) continue;
     stampLinks.push({ kind: link.kind, main, children });
@@ -278,7 +285,7 @@ function sanitizeStampLinks(value: unknown, moved: ReadonlyMap<number, number>):
     const children: number[] = [];
     for (const child of raw.children) {
       const index = moved.get(Number(child));
-      if (index === undefined || index === main || claimed.has(index) || children.includes(index)) continue;
+      if (index === undefined || index === main || claimed.has(index) || children.includes(index)) break;
       children.push(index);
     }
     if (children.length === 0 || (kind === "pair" && children.length !== 1)) continue;

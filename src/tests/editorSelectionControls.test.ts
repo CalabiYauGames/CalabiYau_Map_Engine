@@ -61,8 +61,6 @@ function mountSelection(
     onFocus: vi.fn(),
     linkFor: () => null,
     onDisconnect: vi.fn(),
-    attributeFor: () => null,
-    onParams: vi.fn(),
   })));
   return { holder, onPaint, onClearSelection, onRotate, onFlip, onMirrorSlopeHorizontal };
 }
