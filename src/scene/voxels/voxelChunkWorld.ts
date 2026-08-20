@@ -1,6 +1,6 @@
 import type { MapGrid } from "../../data/mapGrid";
 import type { EditorActor } from "../../editor/actors";
-import { ChunkedCellIndex } from "../../editor/chunkedCellIndex";
+import { ChunkedCellIndex, encodeCellOwner } from "../../editor/chunkedCellIndex";
 import type { Cell } from "../../editor/cells";
 import type { ActorRenderChange, ActorRenderState } from "../../editor/editDelta";
 import type { VoxelMeshJob } from "./meshInWorker";
@@ -45,6 +45,13 @@ export interface VoxelSurfaceResolver {
 interface VoxelEntry {
   readonly cell: Cell;
   readonly descriptorId: number;
+}
+
+interface PendingVoxelDescriptor {
+  readonly key: number;
+  readonly descriptorId: number;
+  readonly descriptor: VoxelDescriptor;
+  readonly surface: VoxelSurfaceRef;
 }
 
 interface VoxelChunk {
@@ -164,29 +171,64 @@ export class VoxelChunkWorld {
     return chunk;
   }
 
-  private descriptorForChannels(itemId: number, red: number, green: number, blue: number): number | null {
+  private descriptorForChannels(
+    itemId: number,
+    red: number,
+    green: number,
+    blue: number,
+    pending?: Map<number, PendingVoxelDescriptor>,
+  ): number | null {
     const key = descriptorKey(itemId, red, green, blue);
     const existing = this.descriptorByKey.get(key);
     if (existing !== undefined) return existing;
+    const planned = pending?.get(key);
+    if (planned) return planned.descriptorId;
     const surface = this.resolver.surfaceFor(itemId, [red, green, blue]);
     if (!surface) return null;
-    const mergeKey = this.descriptors.length;
+    const mergeKey = this.descriptors.length + (pending?.size ?? 0);
+    const descriptor: VoxelDescriptor = {
+      occludes: true,
+      faces: [mergeKey, mergeKey, mergeKey, mergeKey, mergeKey, mergeKey],
+    };
+    if (pending) {
+      pending.set(key, { key, descriptorId: mergeKey, descriptor, surface });
+      return mergeKey;
+    }
     this.descriptorByKey.set(key, mergeKey);
-    this.descriptors.push({ occludes: true, faces: [mergeKey, mergeKey, mergeKey, mergeKey, mergeKey, mergeKey] });
+    this.descriptors.push(descriptor);
     this.surfaceByMergeKey.set(mergeKey, surface);
     return mergeKey;
   }
 
-  private descriptorFor(itemId: number, color: [number, number, number]): number | null {
-    return this.descriptorForChannels(itemId, color[0], color[1], color[2]);
+  private descriptorFor(
+    itemId: number,
+    color: [number, number, number],
+    pending?: Map<number, PendingVoxelDescriptor>,
+  ): number | null {
+    return this.descriptorForChannels(itemId, color[0], color[1], color[2], pending);
   }
 
-  private entryForActor(actor: EditorActor): VoxelEntry | null {
+  private entryForActor(actor: EditorActor, pending?: Map<number, PendingVoxelDescriptor>): VoxelEntry | null {
     if (actor.transform.mode !== 1) return null;
-    const descriptorId = this.descriptorFor(actor.itemId, this.resolver.colorForActor(actor));
+    const descriptorId = this.descriptorFor(actor.itemId, this.resolver.colorForActor(actor), pending);
     return descriptorId === null
       ? null
       : { cell: copyCell(actor.transform.cell), descriptorId };
+  }
+
+  private commitDescriptors(pending: ReadonlyMap<number, PendingVoxelDescriptor>): void {
+    let expectedId = this.descriptors.length;
+    for (const planned of pending.values()) {
+      if (planned.descriptorId !== expectedId || this.descriptorByKey.has(planned.key)) {
+        throw new Error("Voxel descriptor plan is no longer current");
+      }
+      expectedId += 1;
+    }
+    for (const planned of pending.values()) {
+      this.descriptorByKey.set(planned.key, planned.descriptorId);
+      this.descriptors.push(planned.descriptor);
+      this.surfaceByMergeKey.set(planned.descriptorId, planned.surface);
+    }
   }
 
   private denseSourceEntry(id: number): VoxelEntry | null {
@@ -228,65 +270,88 @@ export class VoxelChunkWorld {
     else this.addedById.delete(id);
   }
 
-  private setEntry(entry: VoxelEntry | null, id: number, visuallyChanged: Set<string>, touchedCells: Cell[]): void {
-    const previous = this.currentEntry(id);
-    if (entriesEqual(previous, entry)) {
-      this.storeCurrent(id, entry);
-      return;
-    }
+  /** Apply one final state per actor without making the result depend on actor order. */
+  private applyEntries(
+    entries: ReadonlyMap<number, VoxelEntry | null>,
+    pendingDescriptors: ReadonlyMap<number, PendingVoxelDescriptor> = new Map(),
+  ): string[] {
+    const changes = [...entries].flatMap(([id, entry]) => {
+      const previous = this.currentEntry(id);
+      return entriesEqual(previous, entry) ? [] : [{ id, previous, entry }];
+    });
+    if (changes.length === 0) return [];
 
-    if (previous !== null && entry !== null
-      && previous.cell[0] === entry.cell[0]
-      && previous.cell[1] === entry.cell[1]
-      && previous.cell[2] === entry.cell[2]) {
-      // Every non-empty descriptor occludes. Repainting a voxel in place can
-      // therefore change only its home mesh; neighbouring chunks see the same
-      // solid halo cell and keep their boundary correlations. Preserve the
-      // occupancy slot instead of deleting and reinserting the same owner.
-      this.storeCurrent(id, entry);
-      const chunk = this.chunkForCell(entry.cell, false)!;
-      chunk.descriptors[localOffset(entry.cell)] = entry.descriptorId;
-      visuallyChanged.add(chunkKey(chunk.coords));
-      return;
-    }
-
-    if (entry) {
+    const changingIds = new Set(changes.map(({ id }) => id));
+    const finalOwners = new Map<string, number>();
+    for (const { id, entry } of changes) {
+      if (!entry) continue;
+      encodeCellOwner(id);
+      if (!entry.cell.every(Number.isSafeInteger)) {
+        throw new RangeError(`Voxel cell coordinates must be safe integers: ${entry.cell.join(",")}`);
+      }
       if (!this.occupancy.contains(entry.cell)) {
         throw new RangeError(`Cell is outside the map grid: ${entry.cell.join(",")}`);
       }
+      const key = entry.cell.join(":");
+      const planned = finalOwners.get(key);
+      if (planned !== undefined && planned !== id) {
+        throw new Error(`Voxel cell ${entry.cell.join(",")} is already owned by actor ${planned}`);
+      }
+      finalOwners.set(key, id);
+    }
+    for (const { id, entry } of changes) {
+      if (!entry) continue;
       const occupied = this.occupancy.get(entry.cell);
-      if (occupied !== null && occupied !== id) {
+      if (occupied !== null && occupied !== id && !changingIds.has(occupied)) {
         throw new Error(`Voxel cell ${entry.cell.join(",")} is already owned by actor ${occupied}`);
       }
     }
+    this.commitDescriptors(pendingDescriptors);
 
-    if (previous) {
+    const visuallyChanged = new Set<string>();
+    const touchedCells: Cell[] = [];
+    const sameCell = ({ previous, entry }: (typeof changes)[number]): boolean => (
+      previous !== null && entry !== null
+      && previous.cell[0] === entry.cell[0]
+      && previous.cell[1] === entry.cell[1]
+      && previous.cell[2] === entry.cell[2]
+    );
+
+    // Release every moving actor first. A compact selection commonly moves
+    // into cells that other members of the same batch are about to vacate.
+    for (const change of changes) {
+      if (sameCell(change) || !change.previous) continue;
+      const { id, previous } = change;
       if (this.occupancy.get(previous.cell) === id) this.occupancy.delete(previous.cell);
       const chunk = this.chunkForCell(previous.cell, false);
-      if (chunk) {
-        const offset = localOffset(previous.cell);
-        if (chunk.descriptors[offset] !== 0) {
-          chunk.descriptors[offset] = 0;
-          chunk.count -= 1;
-          visuallyChanged.add(chunkKey(chunk.coords));
-          touchedCells.push(previous.cell);
-        }
-      }
+      if (!chunk) continue;
+      const offset = localOffset(previous.cell);
+      if (chunk.descriptors[offset] === 0) continue;
+      chunk.descriptors[offset] = 0;
+      chunk.count -= 1;
+      visuallyChanged.add(chunkKey(chunk.coords));
+      touchedCells.push(previous.cell);
     }
-    this.storeCurrent(id, entry);
-    if (previous === null && entry !== null) this.actorCountValue += 1;
-    else if (previous !== null && entry === null) this.actorCountValue -= 1;
-    if (!entry) return;
 
-    this.occupancy.set(entry.cell, id);
-    const chunk = this.chunkForCell(entry.cell, true)!;
-    const offset = localOffset(entry.cell);
-    if (chunk.descriptors[offset] !== entry.descriptorId) {
+    for (const change of changes) {
+      const { id, previous, entry } = change;
+      this.storeCurrent(id, entry);
+      if (previous === null && entry !== null) this.actorCountValue += 1;
+      else if (previous !== null && entry === null) this.actorCountValue -= 1;
+      if (!entry) continue;
+
+      if (!sameCell(change)) this.occupancy.set(entry.cell, id);
+      const chunk = this.chunkForCell(entry.cell, true)!;
+      const offset = localOffset(entry.cell);
+      if (chunk.descriptors[offset] === entry.descriptorId) continue;
       if (chunk.descriptors[offset] === 0) chunk.count += 1;
       chunk.descriptors[offset] = entry.descriptorId;
       visuallyChanged.add(chunkKey(chunk.coords));
-      touchedCells.push(entry.cell);
+      // Repainting an occupied voxel does not change any neighbour's solid
+      // halo. A move does, so only newly occupied cells touch boundary clocks.
+      if (!sameCell(change)) touchedCells.push(entry.cell);
     }
+    return this.finishChanges(visuallyChanged, touchedCells);
   }
 
   private finishChanges(visuallyChanged: Set<string>, touchedCells: readonly Cell[]): string[] {
@@ -382,31 +447,35 @@ export class VoxelChunkWorld {
 
   /** Rebase current voxel ownership from source plus the model's sparse overlay. */
   resetEdits(overlayActors: readonly EditorActor[], hiddenSourceRecords: Iterable<number>): string[] {
-    const visuallyChanged = new Set<string>();
-    const touched: Cell[] = [];
-    for (const id of [...this.currentSourceOverrides.keys()]) {
-      this.setEntry(this.sourceEntry(id), id, visuallyChanged, touched);
+    const entries = new Map<number, VoxelEntry | null>();
+    const pendingDescriptors = new Map<number, PendingVoxelDescriptor>();
+    const overlayById = new Map<number, EditorActor>();
+    for (const id of this.currentSourceOverrides.keys()) entries.set(id, this.sourceEntry(id));
+    for (const id of this.addedById.keys()) entries.set(id, null);
+    for (const id of hiddenSourceRecords) entries.set(id, null);
+    for (const actor of overlayActors) overlayById.set(actor.id, actor);
+    for (const actor of overlayById.values()) {
+      entries.set(actor.id, this.entryForActor(actor, pendingDescriptors));
     }
-    for (const id of [...this.addedById.keys()]) this.setEntry(null, id, visuallyChanged, touched);
-    for (const id of hiddenSourceRecords) this.setEntry(null, id, visuallyChanged, touched);
-    for (const actor of overlayActors) this.setEntry(this.entryForActor(actor), actor.id, visuallyChanged, touched);
-    return this.finishChanges(visuallyChanged, touched);
+    return this.applyEntries(entries, pendingDescriptors);
   }
 
   /** Apply final actor states as one revision step and return boundary-related dirty chunks. */
   applyChanges(changes: readonly ActorRenderChange[]): string[] {
-    const visuallyChanged = new Set<string>();
-    const touched: Cell[] = [];
-    for (const change of changes) {
+    const entries = new Map<number, VoxelEntry | null>();
+    const pendingDescriptors = new Map<number, PendingVoxelDescriptor>();
+    const finalStates = new Map<number, ActorRenderState>();
+    for (const change of changes) finalStates.set(change.id, change.after);
+    for (const [id, state] of finalStates) {
       let entry: VoxelEntry | null = null;
-      if (change.after.kind === "source") entry = this.sourceEntry(change.id);
+      if (state.kind === "source") entry = this.sourceEntry(id);
       else {
-        const actor = stateActor(change.after);
-        if (actor) entry = this.entryForActor(actor);
+        const actor = stateActor(state);
+        if (actor) entry = this.entryForActor(actor, pendingDescriptors);
       }
-      this.setEntry(entry, change.id, visuallyChanged, touched);
+      entries.set(id, entry);
     }
-    return this.finishChanges(visuallyChanged, touched);
+    return this.applyEntries(entries, pendingDescriptors);
   }
 
   private revisionsFor(chunk: VoxelChunk): HaloRevisionVector {

@@ -115,13 +115,15 @@ export class VoxelScene {
 
   private schedule(keys: readonly string[], staleRecovery = false): void {
     if (this.disposed || keys.length === 0) return;
+    const uniqueKeys = new Set(keys);
+    this.arena.invalidateChunks(uniqueKeys);
     if (!staleRecovery) {
       this.staleRecoveryAttempt = 0;
       this.staleRecoveryNotBefore = 0;
     }
     this.idleAuditPending = true;
     const token = ++this.sequence;
-    for (const key of new Set(keys)) {
+    for (const key of uniqueKeys) {
       this.expectedChunkKeys.add(key);
       this.desiredTokenByChunk.set(key, token);
       this.enqueue(key);
@@ -230,7 +232,10 @@ export class VoxelScene {
           this.enqueue(key);
           return;
         }
-        this.arena.expectChunk(result);
+        if (!this.arena.expectChunk(result)) {
+          this.enqueue(key);
+          return;
+        }
         this.arena.stage([voxelMeshChunkUpload(
           result,
           (mergeKey) => this.world.surfaceFor(mergeKey),

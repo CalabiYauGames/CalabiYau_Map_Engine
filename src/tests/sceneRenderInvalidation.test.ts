@@ -251,6 +251,28 @@ describe("SceneController render invalidation integration", () => {
     expect(harness.updateDepthPass).toHaveBeenCalledOnce();
   });
 
+  it("contains a failed voxel reset before mutating the ordinary overlay", () => {
+    const controller = Object.create(SceneController.prototype) as ControllerInternals;
+    const clear = vi.fn();
+    const resetEdits = vi.fn(() => { throw new Error("occupied destination"); });
+    Object.assign(controller, {
+      overlaySession: 7,
+      overlay: { clear },
+      voxels: { resetEdits },
+    });
+
+    expect(controller.resetEditOverlay(
+      7,
+      { actors: 1, selection: 0, links: 0, header: 0 },
+      [],
+      [],
+    )).toBe(false);
+
+    expect(resetEdits).toHaveBeenCalledOnce();
+    expect(controller.overlaySession).toBeNull();
+    expect(clear).not.toHaveBeenCalled();
+  });
+
   it("keeps resize, frame, edit, voxel and context paths on the cache protocol", () => {
     const source = readFileSync(join(process.cwd(), "src/scene/SceneController.ts"), "utf8");
     const resize = source.slice(source.indexOf("  private resize(): void"), source.indexOf("  private animate ="));

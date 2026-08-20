@@ -250,6 +250,47 @@ describe("VoxelMeshArena", () => {
     arena.dispose();
   });
 
+  it("invalidates staged work and accepts a restarted request-id sequence", () => {
+    const adapter = new FakeAdapter();
+    const arena = new VoxelMeshArena(adapter);
+    const active = version("chunk", 10, 1);
+    arena.expectChunk(active);
+    arena.stage([chunk(active, [surface(1)])]);
+    arena.flush();
+    const activePage = arena.activePagesFor("chunk")[0];
+
+    const staged = version("chunk", 11, 2);
+    arena.expectChunk(staged);
+    arena.stage([chunk(staged, [surface(2)])]);
+    arena.invalidateChunks(["chunk"]);
+
+    expect(arena.pendingTransactionCount).toBe(0);
+    expect(activePage).toMatchObject({ visible: true, disposed: false });
+    const restarted = version("chunk", 1, 3);
+    expect(arena.expectChunk(restarted)).toBe(true);
+    arena.stage([chunk(restarted, [surface(3)])]);
+    arena.flush();
+    expect(arena.activeVersionOf("chunk")).toMatchObject(restarted);
+    expect(activePage.disposed).toBe(true);
+    arena.dispose();
+  });
+
+  it("reopens every correlation gate when one staged transaction member is invalidated", () => {
+    const arena = new VoxelMeshArena(new FakeAdapter());
+    const left = version("left", 10, 1);
+    const right = version("right", 20, 1);
+    arena.expectChunk(left);
+    arena.expectChunk(right);
+    arena.stage([chunk(left, [surface(1)]), chunk(right, [surface(2)])]);
+
+    arena.invalidateChunks(["left"]);
+
+    expect(arena.pendingTransactionCount).toBe(0);
+    expect(arena.expectChunk(version("left", 1, 2))).toBe(true);
+    expect(arena.expectChunk(version("right", 1, 1))).toBe(true);
+    arena.dispose();
+  });
+
   it("commits an empty page set as a budget-free chunk removal", () => {
     const adapter = new FakeAdapter();
     const arena = new VoxelMeshArena(adapter);

@@ -157,6 +157,134 @@ describe("VoxelChunkWorld", () => {
     expect(world.occupancy.get([17, 6, 5])).toBe(7);
   });
 
+  it.each([
+    ["positive", 1, [0, 1, 2]],
+    ["negative", -1, [2, 1, 0]],
+  ] as const)("moves adjacent voxels in the %s direction regardless of change order", (_label, delta, order) => {
+    const cells = [[4, 0, 0], [5, 0, 0], [6, 0, 0]] as const;
+    const world = new VoxelChunkWorld(GRID, resolver, source(cells.map((cell, id) => ({ id, cell: [...cell] }))));
+
+    world.applyChanges(order.map((id) => actorRenderChange(
+      id,
+      actor(id, [...cells[id]]),
+      actor(id, [cells[id][0] + delta, 0, 0]),
+    )!));
+
+    for (let id = 0; id < cells.length; id += 1) {
+      const moved: [number, number, number] = [cells[id][0] + delta, 0, 0];
+      expect(world.cellOf(id)).toEqual(moved);
+      expect(world.occupancy.get(moved)).toBe(id);
+    }
+    expect(world.occupancy.get([delta > 0 ? 4 : 6, 0, 0])).toBeNull();
+    expect(world.actorCount).toBe(3);
+  });
+
+  it("round-trips an adjacent batch when reversing direction", () => {
+    const cells = [[4, 0, 0], [5, 0, 0], [6, 0, 0]] as const;
+    const shifted = cells.map((cell) => [cell[0] - 1, 0, 0] as [number, number, number]);
+    const world = new VoxelChunkWorld(GRID, resolver, source(cells.map((cell, id) => ({ id, cell: [...cell] }))));
+
+    world.applyChanges(cells.map((cell, id) => actorRenderChange(
+      id,
+      actor(id, [...cell]),
+      actor(id, shifted[id]),
+    )!));
+    world.applyChanges(cells.map((cell, id) => actorRenderChange(
+      id,
+      actor(id, shifted[id]),
+      actor(id, [...cell]),
+    )!));
+
+    for (let id = 0; id < cells.length; id += 1) {
+      expect(world.cellOf(id)).toEqual(cells[id]);
+      expect(world.occupancy.get([...cells[id]])).toBe(id);
+    }
+    expect(world.occupancy.get([3, 0, 0])).toBeNull();
+  });
+
+  it("restores adjacent moved overrides to their source cells in one reset", () => {
+    const cells = [[4, 0, 0], [5, 0, 0], [6, 0, 0]] as const;
+    const shifted = cells.map((cell) => [cell[0] - 1, 0, 0] as [number, number, number]);
+    const world = new VoxelChunkWorld(GRID, resolver, source(cells.map((cell, id) => ({ id, cell: [...cell] }))));
+    world.applyChanges(cells.map((cell, id) => actorRenderChange(
+      id,
+      actor(id, [...cell]),
+      actor(id, shifted[id]),
+    )!));
+
+    world.resetEdits([], []);
+
+    for (let id = 0; id < cells.length; id += 1) {
+      expect(world.cellOf(id)).toEqual(cells[id]);
+      expect(world.occupancy.get([...cells[id]])).toBe(id);
+    }
+    expect(world.occupancy.get([3, 0, 0])).toBeNull();
+    expect(storageOf(world).currentSourceOverrides.size).toBe(0);
+  });
+
+  it("rejects duplicate batch destinations without partially moving either voxel", () => {
+    const first = actor(0, [0, 0, 0]);
+    const second = actor(1, [2, 0, 0]);
+    const world = new VoxelChunkWorld(GRID, resolver, source([
+      { id: 0, cell: [0, 0, 0] },
+      { id: 1, cell: [2, 0, 0] },
+    ]));
+    const before = mesh(world, "0:0:0");
+
+    expect(() => world.applyChanges([
+      actorRenderChange(0, first, actor(0, [1, 0, 0]))!,
+      actorRenderChange(1, second, actor(1, [1, 0, 0]))!,
+    ])).toThrow("Voxel cell 1,0,0 is already owned by actor 0");
+
+    expect(world.cellOf(0)).toEqual([0, 0, 0]);
+    expect(world.cellOf(1)).toEqual([2, 0, 0]);
+    expect(world.occupancy.get([0, 0, 0])).toBe(0);
+    expect(world.occupancy.get([1, 0, 0])).toBeNull();
+    expect(world.occupancy.get([2, 0, 0])).toBe(1);
+    expect(world.actorCount).toBe(2);
+    expect(world.correlationIsCurrent(before)).toBe(true);
+  });
+
+  it("does not register a new descriptor when destination validation fails", () => {
+    const first = actor(0, [0, 0, 0]);
+    const blocked = { ...actor(0, [1, 0, 0]), color: [10, 20, 30] as [number, number, number] };
+    const world = new VoxelChunkWorld(GRID, resolver, source([
+      { id: 0, cell: [0, 0, 0] },
+      { id: 1, cell: [1, 0, 0] },
+    ]));
+    const descriptorCount = world.descriptorCount;
+    const descriptorKeys = storageOf(world).descriptorByKey.size;
+
+    expect(() => world.applyChanges([actorRenderChange(0, first, blocked)!]))
+      .toThrow("Voxel cell 1,0,0 is already owned by actor 1");
+
+    expect(world.descriptorCount).toBe(descriptorCount);
+    expect(storageOf(world).descriptorByKey.size).toBe(descriptorKeys);
+    expect(world.cellOf(0)).toEqual([0, 0, 0]);
+    expect(world.cellOf(1)).toEqual([1, 0, 0]);
+    expect(world.actorCount).toBe(2);
+  });
+
+  it("validates every actor id before releasing any occupied cell", () => {
+    const invalidId = 0x7fffffff;
+    const original = actor(0, [0, 0, 0]);
+    const world = new VoxelChunkWorld(GRID, resolver, source([{ id: 0, cell: [0, 0, 0] }]));
+    const before = mesh(world, "0:0:0");
+
+    expect(() => world.applyChanges([
+      actorRenderChange(0, original, actor(0, [1, 0, 0]))!,
+      actorRenderChange(invalidId, null, actor(invalidId, [2, 0, 0]))!,
+    ])).toThrow(`Source editor id is too large: ${invalidId}`);
+
+    expect(world.cellOf(0)).toEqual([0, 0, 0]);
+    expect(world.cellOf(invalidId)).toBeNull();
+    expect(world.occupancy.get([0, 0, 0])).toBe(0);
+    expect(world.occupancy.get([1, 0, 0])).toBeNull();
+    expect(world.occupancy.get([2, 0, 0])).toBeNull();
+    expect(world.actorCount).toBe(1);
+    expect(world.correlationIsCurrent(before)).toBe(true);
+  });
+
   it("stores 660k source records in typed tables and resets only sparse deviations", () => {
     const count = 660_000;
     const width = 96;

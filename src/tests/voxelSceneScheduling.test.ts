@@ -186,6 +186,52 @@ describe("VoxelScene scheduling", () => {
     voxels.dispose();
   });
 
+  it("cancels a staged mesh when a direction change supersedes it before flush", async () => {
+    const { voxels, worker } = makeScene([[1, 0, 0]], { maxMeshInFlight: 1, snapshotsPerFrame: 1 });
+    voxels.flushFrame();
+    await drainReplies(voxels, worker);
+    expect(voxels.settled).toBe(true);
+
+    type ArenaView = {
+      arena: {
+        readonly pendingTransactionCount: number;
+        activeVersionOf(key: string): VoxelMeshSuccess | undefined;
+      };
+    };
+    const arena = (voxels as unknown as ArenaView).arena;
+    const initial = actor(0, [1, 0, 0]);
+    const movedRight = actor(0, [2, 0, 0]);
+
+    voxels.applyChanges([actorRenderChange(0, initial, movedRight)!]);
+    voxels.flushFrame();
+    const stagedRequest = worker.messages[1].request;
+    worker.reply(1);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(arena.pendingTransactionCount).toBe(1);
+
+    voxels.applyChanges([actorRenderChange(0, movedRight, initial)!]);
+    expect(arena.pendingTransactionCount).toBe(0);
+    const reversedFrame = voxels.flushFrame();
+    const latestRequest = worker.messages[2].request;
+
+    expect(reversedFrame.committedTransactions).toEqual([]);
+    expect(arena.activeVersionOf("0:0:0")?.requestId).not.toBe(stagedRequest.requestId);
+    expect(latestRequest.requestId).toBeGreaterThan(stagedRequest.requestId);
+
+    worker.reply(2);
+    await Promise.resolve();
+    await Promise.resolve();
+    const settledFrame = voxels.flushFrame();
+    const active = arena.activeVersionOf("0:0:0");
+
+    expect(settledFrame.committedTransactions).toHaveLength(1);
+    expect(active).toMatchObject({ requestId: latestRequest.requestId });
+    expect(voxels.world.correlationIsCurrent(active!)).toBe(true);
+    expect(voxels.settled).toBe(true);
+    voxels.dispose();
+  });
+
   it("keeps unaffected members current when one chunk in an in-flight edit is superseded", async () => {
     const { voxels, worker } = makeScene([[1, 0, 0], [33, 0, 0]], { maxMeshInFlight: 2, snapshotsPerFrame: 2 });
     voxels.flushFrame();

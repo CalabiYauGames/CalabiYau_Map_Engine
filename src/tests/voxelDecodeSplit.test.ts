@@ -87,6 +87,33 @@ function ordinaryRecordIndexes(chunks: ReturnType<typeof decodeActors>): number[
 }
 
 describe("voxel source decode split", () => {
+  it("keeps the MOSA settings record out of ordinary and voxel scene output", () => {
+    const visibleActor: FixtureActor = {
+      itemId: 2,
+      transformMode: 2,
+      position: [4, 5, 6],
+      scale: [1, 2, 3],
+    };
+    const decoded = decodeActorScene(actorsFixture([
+      visibleActor,
+      { itemId: 999, transformMode: 1, position: scenePositionForCell(32_000, 32_000, 32_000) },
+      { itemId: 1, transformMode: 1, position: scenePositionForCell(2, 3, 4) },
+    ]), null, null, [1, 999]);
+    const expectedBounds = decodeActorScene(actorsFixture([visibleActor]), null, null, [1, 999]).chunks[0].bounds;
+
+    expect(decoded.chunks).toHaveLength(1);
+    expect(decoded.chunks[0].bounds).toEqual(expectedBounds);
+    expect(Array.from(decoded.chunks[0].recordIndexes)).toEqual([0]);
+    expect(Array.from(decoded.chunks[0].itemIds)).toEqual([2]);
+    expect(decoded.voxelBatches).toHaveLength(1);
+    expect(Array.from(decoded.voxelBatches[0].recordIndexes)).toEqual([2]);
+    expect(Array.from(decoded.voxelBatches[0].itemIds)).toEqual([1]);
+    expect([
+      ...decoded.chunks.flatMap((chunk) => Array.from(chunk.itemIds)),
+      ...decoded.voxelBatches.flatMap((batch) => Array.from(batch.itemIds)),
+    ]).not.toContain(999);
+  });
+
   it("accepts either sign of identity and leaves every real rotation ordinary", () => {
     const quarterTurn = Math.SQRT1_2;
     const arbitraryW = Math.sqrt(0.86);

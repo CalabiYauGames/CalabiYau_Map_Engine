@@ -277,6 +277,21 @@ export class VoxelMeshArena<Page> {
     return true;
   }
 
+  /** Cancel staged replacements and reopen gates for chunks whose desired state changed. */
+  invalidateChunks(chunkKeys: Iterable<string>): void {
+    this.assertActive();
+    const staleTransactions = new Set<StagedTransaction<Page>>();
+    for (const chunkKey of chunkKeys) {
+      this.expectedByChunk.delete(chunkKey);
+      const staged = this.stagedByChunk.get(chunkKey);
+      if (staged) staleTransactions.add(staged);
+    }
+    for (const transaction of staleTransactions) {
+      for (const chunk of transaction.chunks) this.expectedByChunk.delete(chunk.version.chunkKey);
+      this.cancelTransaction(transaction);
+    }
+  }
+
   /** Queue one atomic update spanning one or more chunks. Returns null when stale. */
   stage(chunks: readonly VoxelMeshChunkUpload[]): number | null {
     this.assertActive();
