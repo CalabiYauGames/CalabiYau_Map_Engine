@@ -72,6 +72,15 @@ WHITE = (1.0, 1.0, 1.0, 1.0)
 # which is every mesh with one material over all of it.
 WHOLE_MESH_SECTION = -1
 
+# The red crystal Blueprint is a logic-only variant in the cooked build: its
+# `PrefabSMComponent` deliberately carries no StaticMesh. Point it at the blue
+# crystal's visual so both faction ItemIDs share the same baked geometry.
+RED_CRYSTAL_BLUEPRINT = "/Game/PaperMan/PMUGC/Mosa/Shuijing/SM_Shuijing_red.SM_Shuijing_red"
+SHARED_CRYSTAL_MESH = "/Game/PaperMan/PMUGC/Art/SceneAssets/Meshes/Function/Akns/S_Envi_AknsUGC_Crystal_02a.S_Envi_AknsUGC_Crystal_02a"
+DIRECT_VISUAL_MESHES = {
+    RED_CRYSTAL_BLUEPRINT: (SHARED_CRYSTAL_MESH, "PrefabSMComponent"),
+}
+
 
 DEFAULT_BLEND_MODE = "BLEND_Opaque"
 TRANSLUCENT_BLEND_MODES = frozenset({"BLEND_Translucent", "BLEND_Additive", "BLEND_AlphaComposite"})
@@ -463,6 +472,43 @@ def _mesh_placements(resolver: PackageResolver, package: Package) -> tuple[MeshP
     return tuple(placements)
 
 
+def _direct_mesh_placements(
+    resolver: PackageResolver,
+    mesh: str,
+    component: str,
+) -> tuple[MeshPlacement, ...]:
+    """Place a cooked mesh whose logic Blueprint omits its visual reference.
+
+    Some UGC logic Blueprints intentionally leave `PrefabSMComponent.StaticMesh`
+    empty while the art package is still present in paks. Resolve its own
+    material slots and sections exactly as a StaticMeshComponent would carry
+    them, keeping the missing Blueprint reference from turning into a borrowed
+    visual.
+    """
+
+    materials = mesh_materials(resolver, mesh)
+    sections = _static_sections(resolver, mesh)
+    return tuple(
+        MeshPlacement(
+            component=component,
+            mesh=mesh,
+            material=_section_material(materials, section.material_index),
+            location=IDENTITY_LOCATION,
+            rotation=IDENTITY_ROTATION,
+            scale=IDENTITY_SCALE,
+            section=section_index,
+        )
+        for section_index, section in enumerate(sections)
+    ) or (MeshPlacement(
+        component=component,
+        mesh=mesh,
+        material=materials[0] if materials else "",
+        location=IDENTITY_LOCATION,
+        rotation=IDENTITY_ROTATION,
+        scale=IDENTITY_SCALE,
+    ),)
+
+
 def _skeletal_placements(resolver: PackageResolver, package: Package) -> tuple[MeshPlacement, ...]:
     """Resolve the Blueprint's skeletal components to their reference pose.
 
@@ -655,7 +701,12 @@ def build_asset_map(paks_root: Path | str, items: tuple[UGCItem, ...]) -> tuple[
             resolved.append(ItemAssets(item.item_id, item.name, "", "", (), "item has no Blueprint"))
             continue
         try:
-            placements, inherited_from = resolve_item_meshes(resolver, item.blueprint)
+            direct_visual = DIRECT_VISUAL_MESHES.get(item.blueprint)
+            if direct_visual:
+                placements = _direct_mesh_placements(resolver, *direct_visual)
+                inherited_from = ""
+            else:
+                placements, inherited_from = resolve_item_meshes(resolver, item.blueprint)
             unresolved = "" if placements else "Blueprint places no StaticMesh or mesh particle"
         except UAssetError as exc:
             placements, inherited_from, unresolved = (), "", str(exc)
