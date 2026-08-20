@@ -334,9 +334,9 @@ export interface ItemCatalog {
   attributes: ItemAttribute[];
 }
 
-/** One item icon, decoded and re-encoded as a PNG under `icon-v1/`. */
+/** One item or MOSA card icon, decoded and re-encoded under `icon-v1/`. */
 export interface IconLibraryEntry {
-  /** The ItemID the icon belongs to; the file is named after it. */
+  /** The ItemID or CardId the icon belongs to; the file is named after it. */
   id: number;
   /** Relative to the artifact root, as in every other index. */
   url: string;

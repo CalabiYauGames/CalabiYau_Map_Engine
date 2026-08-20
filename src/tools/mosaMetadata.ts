@@ -6,51 +6,64 @@ export interface MosaCardMetadata {
   cardId: number;
   name: string;
   description: string;
+  /** `DescParamLevel1`; the native settings page always previews level one. */
+  descriptionParams: readonly number[];
   rarity: MosaCardRarity;
   defaultPrice: number;
 }
 
 /** `GameplayCard_Mosa`, in CardId order. */
 export const MOSA_CARDS = [
-  { cardId: 900001, name: "轻微之速", description: "移速+{0}%", rarity: "blue", defaultPrice: 300 },
-  { cardId: 900002, name: "飘飞之速", description: "飘飞移速+{0}%", rarity: "purple", defaultPrice: 500 },
-  { cardId: 900003, name: "爆头镜", description: "爆头系数+{0}%", rarity: "purple", defaultPrice: 500 },
-  { cardId: 900004, name: "下肢镜", description: "下肢系数+{0}%", rarity: "purple", defaultPrice: 500 },
-  { cardId: 900005, name: "枪械伤害提升", description: "主副武器伤害+{0}%", rarity: "purple", defaultPrice: 500 },
-  { cardId: 900006, name: "射速提升", description: "主副武器射速+{0}%", rarity: "gold", defaultPrice: 1000 },
-  { cardId: 900007, name: "血量提升", description: "血量+{0}", rarity: "gold", defaultPrice: 1000 },
-  { cardId: 900008, name: "血量百分比提升", description: "血量x{0}%", rarity: "gold", defaultPrice: 1000 },
-  { cardId: 900009, name: "护甲值提升", description: "护甲+{0}", rarity: "purple", defaultPrice: 500 },
-  { cardId: 900010, name: "护甲百分比提升", description: "护甲x{0}%", rarity: "purple", defaultPrice: 500 },
-  { cardId: 900011, name: "跳跃力提升", description: "跳跃力+{0}%", rarity: "purple", defaultPrice: 500 },
-  { cardId: 900012, name: "后备弹夹提升", description: "后备弹夹+{0}", rarity: "purple", defaultPrice: 500 },
-  { cardId: 900013, name: "减伤重铠", description: "受伤降低{0}%", rarity: "purple", defaultPrice: 500 },
-  { cardId: 900014, name: "总伤害提升", description: "总伤害提升+{0}%", rarity: "purple", defaultPrice: 500 },
-  { cardId: 900015, name: "开镜速度提升", description: "开镜速度+{0}%", rarity: "blue", defaultPrice: 300 },
-  { cardId: 900016, name: "解锁觉醒1和2", description: "解锁觉醒1和2", rarity: "gold", defaultPrice: 1000 },
-  { cardId: 900017, name: "解锁觉醒1和3", description: "解锁觉醒1和3", rarity: "gold", defaultPrice: 1000 },
-  { cardId: 900018, name: "近战攻速提升", description: "近战武器攻速*{0}%", rarity: "gold", defaultPrice: 1000 },
-  { cardId: 900019, name: "灼烧面具", description: "造成伤害后每秒造成{0}%的烧伤，持续3s", rarity: "gold", defaultPrice: 1000 },
-  { cardId: 900020, name: "反击之甲", description: "受到主/副/近战武器伤害时，对伤害来源角色造成受伤{0}%的伤害", rarity: "gold", defaultPrice: 1000 },
-  { cardId: 900021, name: "威压装甲", description: "每秒对周围8m范围造成自己护甲生命总值{0}%的伤害", rarity: "gold", defaultPrice: 1000 },
-  { cardId: 900022, name: "破甲暴击", description: "主副武器攻击护甲时{0}%概率造成3倍伤害", rarity: "gold", defaultPrice: 1000 },
-  { cardId: 900023, name: "终极技能恢复", description: "终极技能每秒自动恢复{0}能量", rarity: "gold", defaultPrice: 1000 },
-  { cardId: 900024, name: "致残一击", description: "主副武器造伤造成{0}%减速，持续1s", rarity: "gold", defaultPrice: 1000 },
-  { cardId: 900025, name: "撕裂天堂", description: "主副武器造伤,使其开镜切枪换弹速度{0}%，持续2s", rarity: "gold", defaultPrice: 1000 },
-  { cardId: 900026, name: "零次元弹夹", description: "后备弹夹全部变成前置弹夹", rarity: "gold", defaultPrice: 1000 },
-  { cardId: 900027, name: "极限剂量", description: "每秒恢复生命值{0}", rarity: "gold", defaultPrice: 1000 },
-  { cardId: 900028, name: "复苏之甲", description: "每秒恢复护甲值{0}", rarity: "gold", defaultPrice: 1000 },
-  { cardId: 900029, name: "近战吸血", description: "近战武器造成伤害吸血+{0}%", rarity: "gold", defaultPrice: 1000 },
-  { cardId: 900030, name: "换弹速度", description: "换弹速度+{0}%", rarity: "blue", defaultPrice: 300 },
-  { cardId: 900031, name: "近战高手", description: "提升近战武器伤害{0}%，枪械伤害降低此值一半", rarity: "gold", defaultPrice: 1000 },
-  { cardId: 900032, name: "金刚盾", description: "每{0}秒免疫下一次受到的伤害", rarity: "gold", defaultPrice: 1000 },
-  { cardId: 900033, name: "武空术", description: "大幅减少下坠速度", rarity: "gold", defaultPrice: 1000 },
-  { cardId: 900034, name: "名刀再起", description: "受到致命伤害时，立刻恢复{0}%的最大生命值和护甲,60秒或者出生点复活时重置", rarity: "gold", defaultPrice: 1000 },
-  { cardId: 900035, name: "霸王重铠", description: "根据自己护甲血量总值的{ }%转化成百分比伤害值", rarity: "gold", defaultPrice: 1000 },
-  { cardId: 900036, name: "秘法专精", description: "除了主/副/近战武器之外的伤害+{0}%", rarity: "gold", defaultPrice: 1000 },
-  { cardId: 900037, name: "背水一战", description: "每-1%护甲生命值总和，伤害+{0}%", rarity: "gold", defaultPrice: 1000 },
-  { cardId: 900038, name: "吸血枪", description: "主副武器射击可以回血{0}%", rarity: "gold", defaultPrice: 1000 },
+  { cardId: 900001, name: "轻微之速", description: "移速+{0}%", descriptionParams: [5], rarity: "blue", defaultPrice: 300 },
+  { cardId: 900002, name: "飘飞之速", description: "飘飞移速+{0}%", descriptionParams: [5], rarity: "purple", defaultPrice: 500 },
+  { cardId: 900003, name: "爆头镜", description: "爆头系数+{0}%", descriptionParams: [25], rarity: "purple", defaultPrice: 500 },
+  { cardId: 900004, name: "下肢镜", description: "下肢系数+{0}%", descriptionParams: [25], rarity: "purple", defaultPrice: 500 },
+  { cardId: 900005, name: "枪械伤害提升", description: "主副武器伤害+{0}%", descriptionParams: [25], rarity: "purple", defaultPrice: 500 },
+  { cardId: 900006, name: "射速提升", description: "主副武器射速+{0}%", descriptionParams: [25], rarity: "gold", defaultPrice: 1000 },
+  { cardId: 900007, name: "血量提升", description: "血量+{0}", descriptionParams: [150], rarity: "gold", defaultPrice: 1000 },
+  { cardId: 900008, name: "血量百分比提升", description: "血量x{0}%", descriptionParams: [120], rarity: "gold", defaultPrice: 1000 },
+  { cardId: 900009, name: "护甲值提升", description: "护甲+{0}", descriptionParams: [200], rarity: "purple", defaultPrice: 500 },
+  { cardId: 900010, name: "护甲百分比提升", description: "护甲x{0}%", descriptionParams: [150], rarity: "purple", defaultPrice: 500 },
+  { cardId: 900011, name: "跳跃力提升", description: "跳跃力+{0}%", descriptionParams: [25], rarity: "purple", defaultPrice: 500 },
+  { cardId: 900012, name: "后备弹夹提升", description: "后备弹夹+{0}", descriptionParams: [100], rarity: "purple", defaultPrice: 500 },
+  { cardId: 900013, name: "减伤重铠", description: "受伤降低{0}%", descriptionParams: [-10], rarity: "purple", defaultPrice: 500 },
+  { cardId: 900014, name: "总伤害提升", description: "总伤害提升+{0}%", descriptionParams: [25], rarity: "purple", defaultPrice: 500 },
+  { cardId: 900015, name: "开镜速度提升", description: "开镜速度+{0}%", descriptionParams: [25], rarity: "blue", defaultPrice: 300 },
+  { cardId: 900016, name: "解锁觉醒1和2", description: "解锁觉醒1和2", descriptionParams: [25], rarity: "gold", defaultPrice: 1000 },
+  { cardId: 900017, name: "解锁觉醒1和3", description: "解锁觉醒1和3", descriptionParams: [25], rarity: "gold", defaultPrice: 1000 },
+  { cardId: 900018, name: "近战攻速提升", description: "近战武器攻速*{0}%", descriptionParams: [125], rarity: "gold", defaultPrice: 1000 },
+  { cardId: 900019, name: "灼烧面具", description: "造成伤害后每秒造成{0}%的烧伤，持续3s", descriptionParams: [1], rarity: "gold", defaultPrice: 1000 },
+  { cardId: 900020, name: "反击之甲", description: "受到主/副/近战武器伤害时，对伤害来源角色造成受伤{0}%的伤害", descriptionParams: [20], rarity: "gold", defaultPrice: 1000 },
+  { cardId: 900021, name: "威压装甲", description: "每秒对周围8m范围造成自己护甲生命总值{0}%的伤害", descriptionParams: [1], rarity: "gold", defaultPrice: 1000 },
+  { cardId: 900022, name: "破甲暴击", description: "主副武器攻击护甲时{0}%概率造成3倍伤害", descriptionParams: [10], rarity: "gold", defaultPrice: 1000 },
+  { cardId: 900023, name: "终极技能恢复", description: "终极技能每秒自动恢复{0}能量", descriptionParams: [10], rarity: "gold", defaultPrice: 1000 },
+  { cardId: 900024, name: "致残一击", description: "主副武器造伤造成{0}%减速，持续1s", descriptionParams: [-15], rarity: "gold", defaultPrice: 1000 },
+  { cardId: 900025, name: "撕裂天堂", description: "主副武器造伤,使其开镜切枪换弹速度{0}%，持续2s", descriptionParams: [-25], rarity: "gold", defaultPrice: 1000 },
+  { cardId: 900026, name: "零次元弹夹", description: "后备弹夹全部变成前置弹夹", descriptionParams: [25], rarity: "gold", defaultPrice: 1000 },
+  { cardId: 900027, name: "极限剂量", description: "每秒恢复生命值{0}", descriptionParams: [10], rarity: "gold", defaultPrice: 1000 },
+  { cardId: 900028, name: "复苏之甲", description: "每秒恢复护甲值{0}", descriptionParams: [10], rarity: "gold", defaultPrice: 1000 },
+  { cardId: 900029, name: "近战吸血", description: "近战武器造成伤害吸血+{0}%", descriptionParams: [5], rarity: "gold", defaultPrice: 1000 },
+  { cardId: 900030, name: "换弹速度", description: "换弹速度+{0}%", descriptionParams: [50], rarity: "blue", defaultPrice: 300 },
+  { cardId: 900031, name: "近战高手", description: "提升近战武器伤害{0}%，枪械伤害降低此值一半", descriptionParams: [50], rarity: "gold", defaultPrice: 1000 },
+  { cardId: 900032, name: "金刚盾", description: "每{0}秒免疫下一次受到的伤害", descriptionParams: [20], rarity: "gold", defaultPrice: 1000 },
+  { cardId: 900033, name: "武空术", description: "大幅减少下坠速度", descriptionParams: [-9920], rarity: "gold", defaultPrice: 1000 },
+  { cardId: 900034, name: "名刀再起", description: "受到致命伤害时，立刻恢复{0}%的最大生命值和护甲,60秒或者出生点复活时重置", descriptionParams: [20], rarity: "gold", defaultPrice: 1000 },
+  { cardId: 900035, name: "霸王重铠", description: "根据自己护甲血量总值的{0}%转化成百分比伤害值", descriptionParams: [1], rarity: "gold", defaultPrice: 1000 },
+  { cardId: 900036, name: "秘法专精", description: "除了主/副/近战武器之外的伤害+{0}%", descriptionParams: [50], rarity: "gold", defaultPrice: 1000 },
+  { cardId: 900037, name: "背水一战", description: "每-1%护甲生命值总和，伤害+{0}%", descriptionParams: [2], rarity: "gold", defaultPrice: 1000 },
+  { cardId: 900038, name: "吸血枪", description: "主副武器射击可以回血{0}%", descriptionParams: [7], rarity: "gold", defaultPrice: 1000 },
 ] as const satisfies readonly MosaCardMetadata[];
+
+/** Mirror the game's level-one card preview, with at most one decimal place. */
+export function formatMosaCardDescription(card: MosaCardMetadata): string {
+  let nextImplicitIndex = 0;
+  return card.description.replace(/\{\s*(\d*)\s*\}/g, (placeholder, explicitIndex: string) => {
+    const index = explicitIndex ? Number(explicitIndex) : nextImplicitIndex++;
+    const value = card.descriptionParams[index];
+    if (value === undefined || !Number.isFinite(value)) return placeholder;
+    return String(Number(value.toFixed(1)));
+  });
+}
 
 export type MosaAttributeType = 2 | 4;
 

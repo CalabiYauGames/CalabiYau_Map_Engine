@@ -7,12 +7,12 @@ export const ICON_INDEX_URL = "/artifacts/icon-v1/index.json";
 const ARTIFACT_BASE = "/artifacts/";
 
 export interface IconLibrary {
-  /** Where each item's icon is, by ItemID. */
+  /** Where each item or MOSA card icon is, by ItemID or CardId. */
   urlById: Map<number, string>;
 }
 
 /**
- * Load the index of baked item icons.
+ * Load the index of baked item and MOSA card icons.
  *
  * Only the index is fetched. The icons themselves are ordinary images the
  * browser pulls when an `<img>` that names one comes into view, so a palette

@@ -2,6 +2,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useShortcutStore } from "../state/shortcutStore";
+import { useViewerStore } from "../state/viewerStore";
 import { createDefaultMosaSettings, type MosaSettings } from "../tools/mosaSettings";
 import {
   TowerModuleSettingsDialog,
@@ -63,10 +64,14 @@ function appliedSettings(callback: ReturnType<typeof vi.fn>): MosaSettings {
 afterEach(() => {
   while (roots.length) act(() => roots.pop()?.unmount());
   document.body.replaceChildren();
+  useViewerStore.setState({ iconLibrary: null });
 });
 
 describe("push-tower module settings dialog", () => {
   it("renders four accessible tabs and every card including random ID 0", () => {
+    useViewerStore.setState({
+      iconLibrary: { urlById: new Map([[900038, "/artifacts/icon-v1/900038.png"]]) },
+    });
     const { holder } = mount({ initial: null });
 
     const dialog = holder.querySelector('[data-tower-module-settings="true"]');
@@ -77,7 +82,13 @@ describe("push-tower module settings dialog", () => {
     expect(holder.querySelectorAll("[data-mosa-card-id]")).toHaveLength(39);
     expect(holder.querySelector('[data-mosa-card-id="0"]')?.textContent).toContain("随机卡牌");
     expect(holder.querySelector('[data-mosa-card-id="900038"]')?.textContent).toContain("吸血枪");
-    expect(holder.textContent).toContain("主副武器射击可以回血{0}%");
+    expect(holder.querySelector('[data-mosa-card-id="900038"] img')?.getAttribute("src"))
+      .toBe("/artifacts/icon-v1/900038.png");
+    expect(holder.querySelector('[data-mosa-card-id="900038"] .mosa-card-icon.is-missing')).toBeNull();
+    expect(holder.querySelector('[data-mosa-card-id="900037"] .mosa-card-icon.is-missing')).not.toBeNull();
+    expect(holder.querySelector('[data-mosa-card-id="0"] .mosa-card-icon.is-random')).not.toBeNull();
+    expect(holder.textContent).toContain("主副武器射击可以回血7%");
+    expect(holder.textContent).not.toMatch(/\{\s*\d*\s*\}/);
   });
 
   it("makes random and normal cards exclusive while preserving unknown prices", () => {
@@ -155,10 +166,17 @@ describe("push-tower module settings dialog", () => {
     const { holder } = mount({ initial, onApply });
 
     click(holder.querySelector('[data-mosa-tab="experience"]'));
+    const levelHeading = holder.querySelector(".mosa-level-table .mosa-table-head")?.textContent;
+    const roleHeading = holder.querySelector(".mosa-role-table .mosa-table-head")?.textContent;
+    expect(levelHeading).toContain("每级提升生命上限");
+    expect(levelHeading).toContain("每级提升伤害百分比");
+    expect(roleHeading).toContain("血量成长权重");
+    expect(roleHeading).toContain("伤害成长权重");
     expect(holder.querySelector('[data-mosa-level-index="0"] strong')?.textContent).toBe("Lv.2");
-    expect(numberInput(holder, "等级 2 攻击").valueAsNumber).toBe(25);
-    setNumber(numberInput(holder, "等级 2 攻击"), 175);
-    setNumber(numberInput(holder, "角色 10 生命倍率"), 150);
+    expect(numberInput(holder, "等级 2 每级提升生命上限").valueAsNumber).toBe(50);
+    expect(numberInput(holder, "等级 2 每级提升伤害百分比").valueAsNumber).toBe(25);
+    setNumber(numberInput(holder, "等级 2 每级提升伤害百分比"), 175);
+    setNumber(numberInput(holder, "角色 10 血量成长权重"), 150);
     setNumber(numberInput(holder, "第 2 行角色 ID"), 10);
 
     expect(holder.querySelector('[role="alert"]')?.textContent).toContain("角色 ID 不可重复");

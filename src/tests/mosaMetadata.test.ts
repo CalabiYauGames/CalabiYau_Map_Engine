@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { MOSA_ATTRIBUTES, MOSA_CARDS } from "../tools/mosaMetadata";
+import { formatMosaCardDescription, MOSA_ATTRIBUTES, MOSA_CARDS } from "../tools/mosaMetadata";
 
 describe("push-tower module metadata", () => {
   it("contains every shipped MOSA card exactly once", () => {
@@ -15,6 +15,15 @@ describe("push-tower module metadata", () => {
     expect(MOSA_CARDS.filter((card) => card.rarity === "blue").map((card) => card.cardId)).toEqual([
       900001, 900015, 900030,
     ]);
+  });
+
+  it("formats the native level-one description parameters without leaking placeholders", () => {
+    const byId = new Map(MOSA_CARDS.map((card) => [card.cardId, card]));
+    expect(formatMosaCardDescription(byId.get(900001)!)).toBe("移速+5%");
+    expect(formatMosaCardDescription(byId.get(900013)!)).toBe("受伤降低-10%");
+    expect(formatMosaCardDescription(byId.get(900035)!)).toBe("根据自己护甲血量总值的1%转化成百分比伤害值");
+    expect(formatMosaCardDescription(byId.get(900038)!)).toBe("主副武器射击可以回血7%");
+    expect(MOSA_CARDS.map(formatMosaCardDescription).every((description) => !/\{\s*\d*\s*\}/.test(description))).toBe(true);
   });
 
   it("contains every custom attribute with stored defaults and display bounds", () => {

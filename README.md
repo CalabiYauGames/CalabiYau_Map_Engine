@@ -74,7 +74,7 @@ python -m tools.map_baker icons       --paks <paks-directory>
 python -m tools.map_baker environment --paks <paks-directory>
 ```
 
-这些命令分别生成物品表、ItemID 到资源映射、网格、纹理、图标与环境库，可通过环境变量指定工作区根目录：
+这些命令分别生成物品表、ItemID 到资源映射、网格、纹理、物品及推塔射击卡牌图标与环境库，可通过环境变量指定工作区根目录：
 
 ```powershell
 $env:CALABIYAU_ROOT = "这里需要已解包好的游戏资源"

@@ -14,7 +14,7 @@ interface ViewerState {
   currentMap: ImportedMap | null;
   itemCatalog: ItemLookup | null;
   assetMap: AssetLookup | null;
-  /** The item icons, which only the palette wants; `null` when unbaked. */
+  /** Item and MOSA card icons; `null` when the shared library is unbaked. */
   iconLibrary: IconLibrary | null;
   selectedActor: ActorRecord | null;
   metrics: ViewerMetrics;

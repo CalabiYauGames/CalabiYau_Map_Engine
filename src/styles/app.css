@@ -297,12 +297,17 @@ input, textarea, .mono, .inspector-section dd, .settings-facts dd { user-select:
 .mosa-dialog-body > [role="tabpanel"] { min-height: 100%; }
 
 .mosa-card-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; padding: 10px; }
-.mosa-card-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: "toggle toggle rarity" "description description description" "card-id price price"; gap: 5px 9px; min-width: 0; min-height: 108px; padding: 9px 10px; border: 1px solid #303b42; border-left: 3px solid #526b75; border-radius: 5px; background: #1c252a; }
+.mosa-card-row { display: grid; grid-template-columns: 68px minmax(0, 1fr) auto; grid-template-areas: "icon toggle rarity" "icon description description" "icon card-id price"; gap: 5px 9px; min-width: 0; min-height: 108px; padding: 9px 10px; border: 1px solid #303b42; border-left: 3px solid #526b75; border-radius: 5px; background: #1c252a; }
 .mosa-card-row--random { grid-column: 1 / -1; min-height: 92px; border-left-color: #cf7470; background: #262224; }
 .mosa-card-row--blue { border-left-color: #5d9fd2; }
 .mosa-card-row--purple { border-left-color: #a77bd1; }
 .mosa-card-row--gold { border-left-color: #d2a856; }
 .mosa-card-row:not(.is-enabled) { background: #192126; }
+.mosa-card-icon { grid-area: icon; display: inline-flex; align-items: center; justify-content: center; align-self: center; width: 68px; height: 68px; overflow: hidden; border: 1px solid #35434a; border-radius: 4px; background: #151c20; color: #667a81; }
+.mosa-card-icon img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.mosa-card-icon.is-random { border-color: #624442; background: #211b1d; color: #df918d; }
+.mosa-card-icon.is-missing { background: #182126; }
+.mosa-card-row:not(.is-enabled) .mosa-card-icon { opacity: .58; filter: grayscale(.35); }
 .mosa-card-toggle { grid-area: toggle; display: flex; align-items: center; gap: 6px; min-width: 0; color: #dfe9ea; font-size: 13px; font-weight: 600; cursor: pointer; }
 .mosa-card-toggle span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mosa-card-toggle svg { flex: 0 0 auto; color: #e09a95; }

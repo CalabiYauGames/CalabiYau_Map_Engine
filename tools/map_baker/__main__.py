@@ -45,7 +45,7 @@ def _parser() -> argparse.ArgumentParser:
         ("assets", "publish the ItemID to StaticMesh map"),
         ("meshes", "bake cooked StaticMeshes into one glTF library"),
         ("textures", "publish the diffuse textures materials sample"),
-        ("icons", "publish the item icons the game's build menu draws"),
+        ("icons", "publish the item and MOSA card icons the game draws"),
         ("environment", "publish the sky and ground presets 地图设置 chooses between"),
     ):
         command = commands.add_parser(name, help=help_text)

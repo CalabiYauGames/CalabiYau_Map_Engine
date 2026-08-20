@@ -1,15 +1,22 @@
 import { useEffect, useId, useRef, useState } from "react";
 import {
   ChartNoAxesCombined,
+  CircleHelp,
   Coins,
+  ImageOff,
   Plus,
   Settings2,
   ShoppingCart,
-  Shuffle,
   Trash2,
   X,
 } from "lucide-react";
-import { MOSA_ATTRIBUTES, MOSA_CARDS, type MosaAttributeMetadata, type MosaCardMetadata } from "../../tools/mosaMetadata";
+import {
+  formatMosaCardDescription,
+  MOSA_ATTRIBUTES,
+  MOSA_CARDS,
+  type MosaAttributeMetadata,
+  type MosaCardMetadata,
+} from "../../tools/mosaMetadata";
 import {
   cloneMosaSettings,
   createDefaultMosaSettings,
@@ -18,6 +25,7 @@ import {
   type MosaSettings,
 } from "../../tools/mosaSettings";
 import { shortcutMatches, useShortcutStore } from "../../state/shortcutStore";
+import { useViewerStore } from "../../state/viewerStore";
 import { containModalTab } from "../modalFocus";
 import { isPrimaryButton } from "../pointerGuards";
 import { shouldOpenShortcutHelp } from "../shortcuts";
@@ -154,6 +162,8 @@ function AttributePane(props: {
 }
 
 function SpendingPane(props: { draft: MosaSettings; onChange(settings: MosaSettings): void }) {
+  const iconLibrary = useViewerStore((state) => state.iconLibrary);
+
   const toggle = (card: MosaCardMetadata | typeof RANDOM_CARD, enabled: boolean): void => {
     if (!enabled) {
       const next = cloneMosaSettings(props.draft);
@@ -184,11 +194,17 @@ function SpendingPane(props: { draft: MosaSettings; onChange(settings: MosaSetti
       const rarity = card.rarity === "random"
         ? "随机"
         : card.rarity === "blue" ? "蓝色" : card.rarity === "purple" ? "紫色" : "金色";
+      const iconUrl = iconLibrary?.urlById.get(card.cardId);
       return <article
         key={card.cardId}
         className={`mosa-card-row mosa-card-row--${card.rarity}${enabled ? " is-enabled" : ""}`}
         data-mosa-card-id={card.cardId}
       >
+        <span className={`mosa-card-icon${iconUrl ? "" : card.cardId === RANDOM_CARD.cardId ? " is-random" : " is-missing"}`} aria-hidden="true">
+          {iconUrl
+            ? <img src={iconUrl} alt="" loading="lazy" decoding="async" draggable={false} />
+            : card.cardId === RANDOM_CARD.cardId ? <CircleHelp size={30} /> : <ImageOff size={24} />}
+        </span>
         <label className="mosa-card-toggle">
           <input
             className="setting-checkbox"
@@ -197,11 +213,10 @@ function SpendingPane(props: { draft: MosaSettings; onChange(settings: MosaSetti
             aria-label={`启用${card.name}`}
             onChange={(event) => toggle(card, event.currentTarget.checked)}
           />
-          {card.cardId === RANDOM_CARD.cardId ? <Shuffle size={14} aria-hidden="true" /> : null}
           <span>{card.name}</span>
         </label>
         <span className={`mosa-rarity mosa-rarity--${card.rarity}`}>{rarity}</span>
-        <p>{card.description}</p>
+        <p>{"descriptionParams" in card ? formatMosaCardDescription(card) : card.description}</p>
         <span className="mosa-card-id">ID {card.cardId}</span>
         <NumericInput
           label={`${card.name}价格`}
@@ -269,7 +284,7 @@ function ExperiencePane(props: { draft: MosaSettings; onChange(settings: MosaSet
       </div>
       <div className="mosa-table mosa-level-table">
         <div className="mosa-table-head" aria-hidden="true">
-          <span>等级</span><span>所需经验</span><span>生命</span><span>攻击</span><span />
+          <span>等级</span><span>所需经验</span><span>每级提升生命上限</span><span>每级提升伤害百分比</span><span />
         </div>
         {props.draft.levels.length === 0 ? <p className="mosa-empty-row">暂无等级数据</p> : null}
         {props.draft.levels.map((level, index) => {
@@ -278,9 +293,9 @@ function ExperiencePane(props: { draft: MosaSettings; onChange(settings: MosaSet
             <strong>Lv.{levelNumber}</strong>
             <NumericInput label={`等级 ${levelNumber} 所需经验`} value={level.expRequired} min={10} max={3000} step={10}
               onChange={(expRequired) => editLevel(index, { expRequired })} />
-            <NumericInput label={`等级 ${levelNumber} 生命`} value={level.bonusMaxHealth} min={0} max={1000} step={10}
+            <NumericInput label={`等级 ${levelNumber} 每级提升生命上限`} value={level.bonusMaxHealth} min={0} max={1000} step={10}
               onChange={(bonusMaxHealth) => editLevel(index, { bonusMaxHealth })} />
-            <NumericInput label={`等级 ${levelNumber} 攻击`} value={shownPercent(level.bonusAttack)} min={0} max={200} step={1} suffix="%"
+            <NumericInput label={`等级 ${levelNumber} 每级提升伤害百分比`} value={shownPercent(level.bonusAttack)} min={0} max={200} step={1} suffix="%"
               onChange={(value) => editLevel(index, { bonusAttack: storedPercent(value) })} />
             <button className="mosa-remove-button" type="button" title={`删除等级 ${levelNumber}`} aria-label={`删除等级 ${levelNumber}`} onClick={() => removeLevel(index)}>
               <Trash2 size={14} />
@@ -293,7 +308,7 @@ function ExperiencePane(props: { draft: MosaSettings; onChange(settings: MosaSet
     <section className="mosa-experience-section" aria-labelledby="mosa-role-heading">
       <div className="mosa-section-heading">
         <div>
-          <h3 id="mosa-role-heading">角色倍率</h3>
+          <h3 id="mosa-role-heading">角色成长权重</h3>
           <span>{props.draft.roleMultipliers.length}</span>
         </div>
         <button className="table-command" type="button" onClick={addRole}><Plus size={14} />新增角色</button>
@@ -301,15 +316,15 @@ function ExperiencePane(props: { draft: MosaSettings; onChange(settings: MosaSet
       {duplicates.size > 0 ? <p className="mosa-validation-error" role="alert">角色 ID 不可重复</p> : null}
       <div className="mosa-table mosa-role-table">
         <div className="mosa-table-head" aria-hidden="true">
-          <span>角色 ID</span><span>生命</span><span>攻击</span><span />
+          <span>角色 ID</span><span>血量成长权重</span><span>伤害成长权重</span><span />
         </div>
-        {props.draft.roleMultipliers.length === 0 ? <p className="mosa-empty-row">暂无角色倍率</p> : null}
+        {props.draft.roleMultipliers.length === 0 ? <p className="mosa-empty-row">暂无角色成长权重</p> : null}
         {props.draft.roleMultipliers.map((role, index) => <div className="mosa-table-row" key={index} data-mosa-role-index={index}>
           <NumericInput label={`第 ${index + 1} 行角色 ID`} value={role.roleId} min={0} max={INT32_MAX} step={1}
             invalid={duplicates.has(role.roleId)} onChange={(roleId) => editRole(index, { roleId })} />
-          <NumericInput label={`角色 ${role.roleId} 生命倍率`} value={shownPercent(role.health)} min={0} max={200} step={1} suffix="%"
+          <NumericInput label={`角色 ${role.roleId} 血量成长权重`} value={shownPercent(role.health)} min={0} max={200} step={1} suffix="%"
             onChange={(value) => editRole(index, { health: storedPercent(value) })} />
-          <NumericInput label={`角色 ${role.roleId} 攻击倍率`} value={shownPercent(role.attack)} min={0} max={200} step={1} suffix="%"
+          <NumericInput label={`角色 ${role.roleId} 伤害成长权重`} value={shownPercent(role.attack)} min={0} max={200} step={1} suffix="%"
             onChange={(value) => editRole(index, { attack: storedPercent(value) })} />
           <button className="mosa-remove-button" type="button" title={`删除角色 ${role.roleId}`} aria-label={`删除角色 ${role.roleId}`} onClick={() => removeRole(index)}>
             <Trash2 size={14} />

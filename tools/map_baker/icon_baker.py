@@ -1,13 +1,13 @@
-"""Publish the game's own item icons, as PNGs the item palette can show.
+"""Publish the game's own item and MOSA card icons as browser-ready PNGs.
 
 Every other texture bake passes the cooked BC blocks through untouched, because
 they are bound to a sampler and every desktop browser has one that reads them.
-These do not go to the GPU: an item icon belongs beside the item's name in the
-palette, which is DOM, and an `<img>` cannot be handed a compressed block. So
-this is the one library that is decoded and re-encoded, into the one image
-format a browser is guaranteed to read losslessly with an alpha channel.
+These do not go to the GPU: an item or card icon belongs in DOM UI, and an
+`<img>` cannot be handed a compressed block. So this is the one library that is
+decoded and re-encoded, into the one image format a browser is guaranteed to
+read losslessly with an alpha channel.
 
-One file per item rather than one blob. `<img src>` is the browser's own answer
+One file per entry rather than one blob. `<img src>` is the browser's own answer
 to "show me this picture", it lazy-loads without being asked, and a sprite sheet
 scaled down to a palette row bleeds neighbouring cells into each other -- a
 downscale of four is exactly the regime where the sampler reaches past a cell
@@ -41,6 +41,9 @@ ICON_DIRECTORY = "icon-v1"
 ICON_INDEX_FILENAME = "index.json"
 ICON_LIBRARY_SCHEMA_VERSION = 1
 DEFAULT_ICON_CAP = 128
+MOSA_CARD_TABLE = "/Game/PaperMan/CSV/GameplayCard_Mosa.GameplayCard_Mosa"
+MOSA_CARD_ROW_STRUCT = "CyGameplayCardTableRow"
+MAX_MOSA_CARD_ROWS = 10_000
 
 
 class IconBakeError(RuntimeError):
@@ -55,6 +58,50 @@ class IconLibraryResult:
     icon_count: int
     byte_length: int
     unresolved: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class _IconSource:
+    identifier: int
+    texture_path: str
+    label: str
+
+
+def _mosa_card_icon_sources(root: Path, package_module: Any) -> list[_IconSource]:
+    """Read CardId and Icon directly from the cooked MOSA gameplay-card table."""
+
+    package_path = package_module.resolve_package(root, MOSA_CARD_TABLE)
+    uasset = package_path.with_suffix(".uasset").read_bytes()
+    uexp = package_path.with_suffix(".uexp").read_bytes()
+    names = package_module.read_name_table(uasset)
+    if MOSA_CARD_ROW_STRUCT not in names:
+        raise IconBakeError(f"{MOSA_CARD_TABLE} does not reference {MOSA_CARD_ROW_STRUCT}")
+
+    reader = package_module.Reader(uexp, "MOSA gameplay-card table")
+    package_module.read_export_prologue(reader, names=names)
+    row_count = reader.i32("data table row count")
+    if not 0 <= row_count <= MAX_MOSA_CARD_ROWS:
+        raise IconBakeError("MOSA gameplay-card row count exceeds the reader safety limit")
+
+    sources: list[_IconSource] = []
+    for index in range(row_count):
+        row_name = package_module.read_fname(reader, names, f"row[{index}] name")
+        properties = package_module.read_properties(reader, names=names)
+        card_id_tag = properties.get("CardId")
+        icon_tag = properties.get("Icon")
+        card_id = card_id_tag.value if card_id_tag is not None else None
+        icon_path = icon_tag.value if icon_tag is not None else None
+        if not isinstance(card_id, int) or isinstance(card_id, bool):
+            raise IconBakeError(f"MOSA gameplay-card row {row_name} has no integer CardId")
+        if not isinstance(icon_path, str) or not icon_path or icon_path == "None":
+            continue
+        sources.append(_IconSource(card_id, icon_path, f"MOSA card {card_id}"))
+
+    if reader.offset != len(uexp) - 4:
+        raise IconBakeError(
+            f"MOSA gameplay-card rows ended at {reader.offset}, expected {len(uexp) - 4}"
+        )
+    return sources
 
 
 def write_png(width: int, height: int, pixels: bytes) -> bytes:
@@ -130,7 +177,7 @@ def _prune_stale(directory: Path, keep: set[str]) -> None:
     """Delete icons a previous bake left behind.
 
     The other libraries are one file that each bake overwrites whole; this one
-    is a file per item, so an item that leaves the table leaves its picture
+    is a file per entry, so an entry that leaves its table leaves its picture
     behind -- invisible to the index, and copied into every later build.
     """
 
@@ -141,13 +188,21 @@ def _prune_stale(directory: Path, keep: set[str]) -> None:
             path.unlink()
 
 
+def _write_icon_if_changed(path: Path, payload: bytes) -> None:
+    """Avoid replacing identical images that a running local preview may hold."""
+
+    if path.is_file() and path.read_bytes() == payload:
+        return
+    atomic_write_bytes(path, payload)
+
+
 def bake_icon_library(
     paks_root: Path | str,
     output_directory: Path | str,
     *,
     size_cap: int = DEFAULT_ICON_CAP,
 ) -> IconLibraryResult:
-    """Write one PNG per item icon, and an index naming which items have one."""
+    """Write one PNG per item or MOSA card, indexed by its numeric ID."""
 
     items_module = canonical_item_table_module()
     package_module = canonical_package_module()
@@ -162,15 +217,29 @@ def bake_icon_library(
 
     resolver = package_module.PackageResolver(root)
     directory = Path(output_directory) / ICON_DIRECTORY
-    entries: list[dict[str, Any]] = []
     unresolved: list[str] = []
+    sources = [
+        _IconSource(item.item_id, item.icon, f"item {item.item_id}")
+        for item in items
+    ]
+    try:
+        sources.extend(_mosa_card_icon_sources(root, package_module))
+    except Exception as exc:  # item icons remain useful when the mode table is absent
+        unresolved.append(f"MOSA card table: {exc}")
+
+    entries: list[dict[str, Any]] = []
+    seen_ids: set[int] = set()
     total = 0
-    for item in items:
-        if not item.icon:
-            unresolved.append(f"item {item.item_id}: the table names no icon")
+    for source in sources:
+        if source.identifier in seen_ids:
+            unresolved.append(f"{source.label}: duplicate icon ID")
+            continue
+        seen_ids.add(source.identifier)
+        if not source.texture_path:
+            unresolved.append(f"{source.label}: the table names no icon")
             continue
         try:
-            texture = texture_module.load_texture(resolver, item.icon)
+            texture = texture_module.load_texture(resolver, source.texture_path)
             if texture.slices != 1:
                 raise IconBakeError(f"{texture.name} is a cube, not an icon")
             mip = texture.largest
@@ -178,13 +247,13 @@ def bake_icon_library(
                 texture_module.decode_rgba(texture.pixel_format, mip), mip.width, mip.height, size_cap,
             )
         except Exception as exc:  # one unreadable icon must not fail the bake
-            unresolved.append(f"{item.icon}: {exc}")
+            unresolved.append(f"{source.texture_path}: {exc}")
             continue
-        name = f"{item.item_id}.png"
-        atomic_write_bytes(directory / name, payload)
+        name = f"{source.identifier}.png"
+        _write_icon_if_changed(directory / name, payload)
         total += len(payload)
         entries.append({
-            "id": item.item_id,
+            "id": source.identifier,
             "url": f"{ICON_DIRECTORY}/{name}",
             "width": width,
             "height": height,
