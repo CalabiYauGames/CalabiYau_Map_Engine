@@ -62,7 +62,8 @@ describe("the game's option tables", () => {
     // this wrong writes a file the game files under the wrong mode.
     expect(GAME_MODE_OPTIONS[0]).toEqual({ value: 2, label: "爆破入侵" });
     expect(GAME_MODE_OPTIONS.find((option) => option.label === "无限团竞")?.value).toBe(13);
-    expect(GAME_MODE_OPTIONS.map((option) => option.value)).toEqual([2, 13, 15, 27, 36, 23, 39]);
+    expect(GAME_MODE_OPTIONS.map((option) => option.value)).toEqual([2, 13, 15, 27, 36, 23, 39, 21]);
+    expect(gameModeLabel(21)).toBe("推塔射击");
     expect(new Set(GAME_MODE_OPTIONS.map((option) => option.value)).size).toBe(GAME_MODE_OPTIONS.length);
   });
 
@@ -250,6 +251,27 @@ describe("applying settings to an existing map", () => {
     expect(navBytes(after.loadedScene.navmesh)).toEqual(navBytes(before.loadedScene.navmesh));
   });
 
+  it("writes 推塔射击 to an existing map as game mode 21", () => {
+    const source = pack.build({
+      target: "blank",
+      batch: EMPTY,
+      options: {
+        gameMode: 13,
+        mapSize: 2,
+        mapName: "UGCMap",
+        skyLevelNameIndex: 1,
+        groundNameIndex: 0,
+      },
+    });
+    const written = pack.build({
+      target: "edit",
+      sourceBytes: source.bytes,
+      plan: { header: { gameMode: 21 } },
+    });
+
+    expect(pack.compile(written.bytes, "fixture").loadedScene.manifest.gameMode).toBe(21);
+  });
+
   it("reads back the indices a fresh map was written with", () => {
     const written = pack.build({
       target: "blank",
@@ -267,6 +289,22 @@ describe("applying settings to an existing map", () => {
     expect(map.loadedScene.manifest.mapSize).toBe(3);
     expect(map.loadedScene.manifest.skyLevelNameIndex).toBe(2);
     expect(map.loadedScene.manifest.groundNameIndex).toBe(1);
+  });
+
+  it("reads 推塔射击 back from a fresh map", () => {
+    const written = pack.build({
+      target: "blank",
+      batch: EMPTY,
+      options: {
+        gameMode: 21,
+        mapSize: 3,
+        mapName: "UGCMap",
+        skyLevelNameIndex: 2,
+        groundNameIndex: 1,
+      },
+    });
+
+    expect(pack.compile(written.bytes, "fixture").loadedScene.manifest.gameMode).toBe(21);
   });
 
   /**

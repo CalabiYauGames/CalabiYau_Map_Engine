@@ -15,6 +15,7 @@ const UGCN_RECORD_STRIDE: usize = 44;
 const UGCN_VERSION: u16 = 1;
 const MAX_VERTICES_PER_POLYGON: usize = 6;
 const DYE_PARAM_COUNT: usize = 3;
+const MOSA_SETTINGS_ITEM_ID: u16 = 999;
 const CENTIMETERS_TO_METERS: f64 = 0.01;
 const DEG2RAD: f64 = core::f64::consts::PI / 180.0;
 const BASIS: Matrix3 = [[-1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0]];
@@ -34,6 +35,12 @@ pub struct Bounds {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub enum CustomParamValues {
+    Floats(Vec<f32>),
+    FloatBits(Vec<u32>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct CompileOutput {
     pub source_sha256: [u8; 32],
     pub scene_key: [u8; 32],
@@ -48,7 +55,7 @@ pub struct CompileOutput {
     pub tile_count: u32,
     pub triangle_count: u32,
     pub links: Links,
-    pub custom_params: Vec<(u32, Vec<f32>)>,
+    pub custom_params: Vec<(u32, CustomParamValues)>,
     pub origin_bounds: Bounds,
     pub actor_bounds: Bounds,
     pub nav_bounds: Option<Bounds>,
@@ -618,13 +625,28 @@ pub fn compile(source: &[u8], limits: &Limits) -> Result<CompileOutput> {
             limits.max_params_per_actor,
         )?;
         map::account_actor_param_bytes(&mut actor_param_bytes, actor.params.len(), limits)?;
-        if actor.params.len() > DYE_PARAM_COUNT {
-            custom_params.push((actor_index as u32, actor.params[DYE_PARAM_COUNT..].to_vec()));
+        let visible = actor.item_id != MOSA_SETTINGS_ITEM_ID;
+        if !visible {
+            custom_params.push((
+                actor_index as u32,
+                CustomParamValues::FloatBits(
+                    actor.params.iter().map(|value| value.to_bits()).collect(),
+                ),
+            ));
+        } else if actor.params.len() > DYE_PARAM_COUNT {
+            custom_params.push((
+                actor_index as u32,
+                CustomParamValues::Floats(actor.params[DYE_PARAM_COUNT..].to_vec()),
+            ));
         }
-        item_ids.insert(actor.item_id);
+        if visible {
+            item_ids.insert(actor.item_id);
+        }
         let placement = placement(&actor)?;
         write_placement(&mut actor_writer, placement)?;
-        extend_placement_bounds(&mut origin_bounds, &mut actor_bounds, placement);
+        if visible {
+            extend_placement_bounds(&mut origin_bounds, &mut actor_bounds, placement);
+        }
     }
     let expected_actor_bytes =
         checked_artifact_size(UGCA_HEADER_SIZE, actor_count_usize, UGCA_RECORD_STRIDE)?;
@@ -690,12 +712,13 @@ pub fn compile(source: &[u8], limits: &Limits) -> Result<CompileOutput> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Bounds, UGCA_HEADER_SIZE, UGCA_RECORD_STRIDE, ZERO, actor_binary_writer,
+        Bounds, CustomParamValues, UGCA_HEADER_SIZE, UGCA_RECORD_STRIDE, ZERO, actor_binary_writer,
         actor_rotation_to_three, compile, scene_key,
     };
     use crate::binary::{ErrorCode, Writer};
     use crate::crypto::{seal_file, sha256_bytes};
     use crate::map::Limits;
+    use crate::writer::{ActorSpec, BlankOptions, Links, TransformSpec, build_blank_actors};
 
     fn minimal_source() -> Vec<u8> {
         let mut writer = Writer::new();
@@ -742,6 +765,84 @@ mod tests {
                 min: [0.0; 3],
                 max: [0.0; 3]
             }
+        );
+    }
+
+    #[test]
+    fn mosa_settings_actor_keeps_its_record_and_params_but_not_visible_metadata() {
+        let visible = ActorSpec {
+            transform: TransformSpec::Free {
+                location: [200.0, 300.0, 400.0],
+                scale: [1.0, 2.0, 3.0],
+                rotation: [0.0, 0.0, 0.0],
+            },
+            item_id: 7.0,
+            actor_id: Some(41.0),
+            color: None,
+            params: None,
+            raw_param_bits: None,
+        };
+        let settings = ActorSpec {
+            transform: TransformSpec::Free {
+                location: [900_000.0, -800_000.0, 700_000.0],
+                scale: [100.0, 100.0, 100.0],
+                rotation: [0.0, 0.0, 0.0],
+            },
+            item_id: 999.0,
+            actor_id: Some(42.0),
+            color: None,
+            params: None,
+            raw_param_bits: Some(vec![
+                0.0_f32.to_bits(),
+                2.5_f32.to_bits(),
+                7.0_f32.to_bits(),
+                0xffff_ffff,
+                0x7f80_0001,
+                0x8000_0000,
+            ]),
+        };
+        let options = BlankOptions::default();
+        let expected_source = build_blank_actors(
+            core::slice::from_ref(&visible),
+            &options,
+            &[],
+            &Links::default(),
+        )
+        .expect("visible source");
+        let source = build_blank_actors(&[visible, settings], &options, &[], &Links::default())
+            .expect("source with MOSA settings");
+        let expected =
+            compile(&expected_source.bytes, &Limits::default()).expect("visible compile");
+        let output = compile(&source.bytes, &Limits::default()).expect("MOSA compile");
+
+        assert_eq!(output.actor_count, 2);
+        assert_eq!(output.distinct_item_id_count, 1);
+        assert_eq!(
+            output.custom_params,
+            vec![(
+                1,
+                CustomParamValues::FloatBits(vec![
+                    0.0_f32.to_bits(),
+                    2.5_f32.to_bits(),
+                    7.0_f32.to_bits(),
+                    0xffff_ffff,
+                    0x7f80_0001,
+                    0x8000_0000,
+                ])
+            )]
+        );
+        assert_eq!(output.origin_bounds, expected.origin_bounds);
+        assert_eq!(output.actor_bounds, expected.actor_bounds);
+        assert_eq!(output.scene_bounds, expected.scene_bounds);
+
+        let item_offset = UGCA_HEADER_SIZE + UGCA_RECORD_STRIDE + 4;
+        assert_eq!(
+            u16::from_le_bytes(
+                output.actors[item_offset..item_offset + 2]
+                    .try_into()
+                    .unwrap()
+            ),
+            999,
         );
     }
 

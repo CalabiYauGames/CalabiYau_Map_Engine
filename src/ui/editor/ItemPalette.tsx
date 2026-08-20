@@ -3,6 +3,7 @@ import { Link2, Search, Sparkles, TriangleAlert } from "lucide-react";
 import type { ItemCatalogEntry } from "../../api/contracts";
 import type { AssetLookup } from "../../api/loadAssetMap";
 import type { IconLibrary } from "../../api/loadIconLibrary";
+import { MOSA_SETTINGS_ITEM_ID } from "../../editor/actors";
 
 interface ItemPaletteProps {
   items: ItemCatalogEntry[] | null;
@@ -23,6 +24,15 @@ const CATEGORY_LABELS: Record<string, string> = {
 /** Categories in the order a builder reaches for them, not the table's. */
 const CATEGORY_ORDER = ["BaseAtom", "DecorationPrefab", "FunctionPrefab", "ConnectPrefab"];
 
+const SOURCE_FILTERS = [
+  { value: "player", label: "玩家" },
+  { value: "official", label: "官方" },
+] as const;
+
+type PaletteFilter =
+  | { kind: "source"; value: typeof SOURCE_FILTERS[number]["value"] }
+  | { kind: "category"; value: string };
+
 const RESULT_LIMIT = 240;
 
 function categoryLabel(category: string): string {
@@ -36,6 +46,18 @@ function matches(item: ItemCatalogEntry, query: string): boolean {
     || String(item.id) === query
     || item.blueprint.toLowerCase().includes(needle)
     || item.description.toLowerCase().includes(needle);
+}
+
+function matchesFilter(item: ItemCatalogEntry, filter: PaletteFilter | null): boolean {
+  if (filter === null) return true;
+  if (filter.kind === "category") return item.category === filter.value;
+  return filter.value === "official"
+    ? item.unlockType === "Official"
+    : item.unlockType !== "Official";
+}
+
+function isActiveFilter(filter: PaletteFilter | null, kind: PaletteFilter["kind"], value: string): boolean {
+  return filter?.kind === kind && filter.value === value;
 }
 
 /**
@@ -75,18 +97,20 @@ function ItemIcon({ url }: { url: string | undefined }) {
  */
 export function ItemPalette({ items, assets, icons, selectedItemId, recentItemIds, onSelect }: ItemPaletteProps) {
   const [query, setQuery] = useState("");
-  const [category, setCategory] = useState<string | null>(null);
+  const [filter, setFilter] = useState<PaletteFilter | null>(null);
 
   /**
    * Everything the build menu offers, which is not everything in the table.
    *
    * The second half of a 功能套件 -- 92 and 113 -- is placed by placing its
    * parent and cannot stand alone, which is exactly why the shipped table gives
-   * those two rows no display name at all. Listing them would offer a blank row
-   * that writes a record the game spawns and can never reach.
+   * those two rows no display name at all. Item 999 is also table-backed, but it
+   * is the hidden singleton owned by the push-tower V panel rather than a block.
    */
   const placeable = useMemo(
-    () => (items ?? []).filter((item) => item.name.trim().length > 0),
+    () => (items ?? []).filter((item) => (
+      item.id !== MOSA_SETTINGS_ITEM_ID && item.name.trim().length > 0
+    )),
     [items],
   );
 
@@ -98,12 +122,14 @@ export function ItemPalette({ items, assets, icons, selectedItemId, recentItemId
   const visible = useMemo(() => {
     const rank = (item: ItemCatalogEntry) => CATEGORY_ORDER.indexOf(item.category) * 100000 + item.order;
     return placeable
-      .filter((item) => (category === null || item.category === category) && matches(item, query))
+      .filter((item) => matchesFilter(item, filter) && matches(item, query))
       .sort((a, b) => rank(a) - rank(b));
-  }, [placeable, category, query]);
+  }, [placeable, filter, query]);
 
   const byId = useMemo(() => new Map(placeable.map((item) => [item.id, item])), [placeable]);
-  const recent = recentItemIds.map((id) => byId.get(id)).filter((item): item is ItemCatalogEntry => item !== undefined);
+  const recent = recentItemIds
+    .map((id) => byId.get(id))
+    .filter((item): item is ItemCatalogEntry => item !== undefined && matchesFilter(item, filter));
   const drawable = (id: number): boolean => {
     const parts = assets?.partsByItemId.get(id);
     return parts !== undefined && parts.length > 0;
@@ -124,14 +150,33 @@ export function ItemPalette({ items, assets, icons, selectedItemId, recentItemId
         onChange={(event) => setQuery(event.target.value)}
       />
     </label>
-    <div className="palette-filters" role="group" aria-label="类别">
-      <button type="button" className={category === null ? "is-active" : ""} onClick={() => setCategory(null)}>全部</button>
-      {categories.map((name) => <button
-        key={name}
+    <div className="palette-filters" role="group" aria-label="物品筛选">
+      <button
         type="button"
-        className={category === name ? "is-active" : ""}
-        onClick={() => setCategory(category === name ? null : name)}
-      >{categoryLabel(name)}</button>)}
+        className={filter === null ? "is-active" : ""}
+        aria-pressed={filter === null}
+        onClick={() => setFilter(null)}
+      >全部</button>
+      {SOURCE_FILTERS.map(({ value, label }) => {
+        const active = isActiveFilter(filter, "source", value);
+        return <button
+          key={value}
+          type="button"
+          className={active ? "is-active" : ""}
+          aria-pressed={active}
+          onClick={() => setFilter(active ? null : { kind: "source", value })}
+        >{label}</button>;
+      })}
+      {categories.map((name) => {
+        const active = isActiveFilter(filter, "category", name);
+        return <button
+          key={name}
+          type="button"
+          className={active ? "is-active" : ""}
+          aria-pressed={active}
+          onClick={() => setFilter(active ? null : { kind: "category", value: name })}
+        >{categoryLabel(name)}</button>;
+      })}
     </div>
     {recent.length && !query ? <div className="palette-recent">
       <h4>最近</h4>

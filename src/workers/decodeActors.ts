@@ -21,6 +21,7 @@ export const VOXEL_IDENTITY_QUATERNION_TOLERANCE = 1e-4;
 const ROUTE_SPATIAL_ORDINARY = 1;
 const ROUTE_COMPACT_CANDIDATE = 2;
 const ROUTE_VOXEL = 3;
+const MOSA_SETTINGS_ITEM_ID = 999;
 
 /** No tint at all, which is what an instance contributes on its own. */
 const UNPAINTED: [number, number, number] = [1, 1, 1];
@@ -545,13 +546,14 @@ export function decodeActorScene(
     if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
       throw new Error("UGCA has a non-finite position");
     }
+    const itemId = view.getUint16(offset + 4, true);
+    if (itemId === MOSA_SETTINGS_ITEM_ID) continue;
     actorChunks.internOnly(index,
       Math.floor(x / ACTOR_CHUNK_CELL_SIZE),
       Math.floor(y / ACTOR_CHUNK_CELL_SIZE),
       Math.floor(z / ACTOR_CHUNK_CELL_SIZE));
 
     if (routes === null) continue;
-    const itemId = view.getUint16(offset + 4, true);
     if (!eligible!.has(itemId) || view.getUint8(offset + 6) !== 1) continue;
     const scaleX = view.getFloat32(offset + 36, true);
     const scaleY = view.getFloat32(offset + 40, true);
@@ -605,6 +607,7 @@ export function decodeActorScene(
   // Pass 3 resolves overlap routing and obtains exact ordinary chunk counts.
   for (let index = 0; index < header.count; index += 1) {
     const offset = UGCA_HEADER_SIZE + index * UGCA_RECORD_STRIDE;
+    if (view.getUint16(offset + 4, true) === MOSA_SETTINGS_ITEM_ID) continue;
     if (routes !== null && routes[index] === ROUTE_COMPACT_CANDIDATE) {
       const cellX = voxelCellX(view.getFloat32(offset + 8, true));
       const cellY = voxelCellY(view.getFloat32(offset + 16, true));
@@ -644,6 +647,7 @@ export function decodeActorScene(
   // or intermediate candidate objects survive this loop.
   for (let recordIndex = 0; recordIndex < header.count; recordIndex += 1) {
     const offset = UGCA_HEADER_SIZE + recordIndex * UGCA_RECORD_STRIDE;
+    if (view.getUint16(offset + 4, true) === MOSA_SETTINGS_ITEM_ID) continue;
     if (routes !== null && routes[recordIndex] === ROUTE_VOXEL) {
       const cellX = voxelCellX(view.getFloat32(offset + 8, true));
       const cellY = voxelCellY(view.getFloat32(offset + 16, true));

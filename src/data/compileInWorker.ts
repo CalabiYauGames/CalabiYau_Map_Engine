@@ -121,6 +121,14 @@ export interface ActorSpec {
   color: [number, number, number] | null;
   /** The item's custom-property floats, which follow the dye in the record. */
   params?: number[];
+  /**
+   * The record's complete float32 words, without an implicit dye prefix.
+   *
+   * Reserved for native singleton settings actors whose leading fields are
+   * serialized containers rather than RGB. It is mutually exclusive with
+   * `color` and `params`.
+   */
+  rawParamBits?: number[];
 }
 
 /** A change to an actor the open file already has; omitted fields are kept. */
@@ -133,6 +141,8 @@ export interface ActorEditSpec {
   color?: [number, number, number];
   /** Rewrites the item's custom properties, leaving the dye alone. */
   params?: number[];
+  /** Rewrites the complete native float32 words; exclusive with color/params. */
+  rawParamBits?: number[];
 }
 
 export interface MapHeaderPatch {

@@ -8,7 +8,7 @@ interface ContextShortcutHintsProps {
   onOpen(): void;
 }
 
-/** A short, state-aware subset of the full F2 reference over the viewport. */
+/** A short, state-aware subset of the full F1 reference over the viewport. */
 export function ContextShortcutHints({ items, onOpen }: ContextShortcutHintsProps) {
   const bindings = useShortcutStore((state) => state.bindings);
   const visible = useViewPreferencesStore((state) => state.showShortcutHints);

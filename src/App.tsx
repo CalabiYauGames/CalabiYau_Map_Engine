@@ -8,7 +8,7 @@ import { loadIconLibrary } from "./api/loadIconLibrary";
 import { loadItemCatalog } from "./api/loadItemCatalog";
 import { loadMeshLibrary, type MeshLibrary } from "./api/loadMeshLibrary";
 import { loadTextureLibrary, type TextureLibrary } from "./api/loadTextureLibrary";
-import type { ImportedMap, MapSource, SourceListResponse } from "./api/contracts";
+import type { ImportedMap, ItemCatalogEntry, MapSource, SourceListResponse } from "./api/contracts";
 import { buildMapFile, compileMapFile, editMapFile, type ActorBatch, type CompiledMap } from "./data/compileInWorker";
 import { gridForMapSize } from "./data/mapGrid";
 import { transformCapabilities, type EditorActor, type PersistentTransformMode } from "./editor/actors";
@@ -38,6 +38,7 @@ import { boxSize, boxVolume, clipBox, withinGrid } from "./editor/cells";
 import { quaternionFromAxisAngle, sceneToUeLocation, swapScaleAxes, ueLocationToScene } from "./editor/transform";
 import { committedRegion, type EditCommit, type EditDrag, type EditDragMode } from "./editor/drag";
 import { historyAvailable, STROKE_BLOCKED_COMMANDS } from "./editor/history";
+import { linkMembers } from "./editor/links";
 import type { EditorModel } from "./editor/model";
 import { encodeOverlay } from "./editor/overlay";
 import { runRegionActionJob, type RegionActionRequest } from "./editor/regionAction";
@@ -69,9 +70,12 @@ import { useWorkspaceStore } from "./state/workspaceStore";
 import { blockBaseColors } from "./tools/imageMap/blockBase";
 import type { BuildTarget, GeneratorAction } from "./tools/generatorOutput";
 import { mapFileName, mapNameError, mapSettingsEqual, copyMapName, headerPatchFor, showNameOf, DEFAULT_MAP_SETTINGS, PAYLOAD_MAP_NAME, type MapSettings } from "./tools/mapSettings";
+import { decodeMosaSettings, encodeMosaSettings, type MosaSettings } from "./tools/mosaSettings";
 import { EditorPanel } from "./ui/EditorPanel";
 import { panelForEditState } from "./ui/editPanelNavigation";
 import { EditMenu } from "./ui/editor/EditMenu";
+import { SelectionParametersDialog } from "./ui/editor/SelectionParametersDialog";
+import { TowerModuleSettingsDialog } from "./ui/editor/TowerModuleSettingsDialog";
 import { TransformToggle } from "./ui/editor/TransformToggle";
 import { SelectionInspector } from "./ui/editor/SelectionInspector";
 import { ConfirmDialog } from "./ui/ConfirmDialog";
@@ -108,6 +112,22 @@ type LoadOutcome = "loaded" | "cancelled" | "failed";
 interface MapOrigin {
   sourceId: string;
   relativePath: string;
+}
+
+interface SelectionParametersSession {
+  /** The mutable model and selection resolved at the instant G was pressed. */
+  model: EditorModel;
+  item: Pick<ItemCatalogEntry, "id" | "name" | "customProperty" | "customDefaults">;
+  actors: EditorActor[];
+  draft: number[];
+  /** The effective header mode at the same instant, including staged edits. */
+  gameMode: number;
+}
+
+interface TowerModuleSettingsSession {
+  model: EditorModel;
+  /** Null means applying should create the native settings singleton. */
+  initial: MosaSettings | null;
 }
 
 /** Which hover colour each tool arms; the renderer only knows the colours. */
@@ -304,6 +324,8 @@ export function App() {
   const [mapSettingsOpen, setMapSettingsOpen] = useState(false);
   const [imageToolOpen, setImageToolOpen] = useState(false);
   const [modelToolOpen, setModelToolOpen] = useState(false);
+  const [selectionParametersSession, setSelectionParametersSession] = useState<SelectionParametersSession | null>(null);
+  const [towerModuleSettingsSession, setTowerModuleSettingsSession] = useState<TowerModuleSettingsSession | null>(null);
   const [saving, setSaving] = useState(false);
   /** Serialises every map write, including generators; React state is not a mutex. */
   const saveInFlightRef = useRef(false);
@@ -565,6 +587,14 @@ export function App() {
       .map((id) => editModel.actor(id))
       .filter((actor): actor is EditorActor => actor !== null);
   }, [editModel, editRevision]);
+  const canOpenSelectionParameters = useMemo(() => {
+    if (!editing || editDrag !== null || editJobActive || selectedActors.length === 0) return false;
+    const itemId = selectedActors[0].itemId;
+    if (!selectedActors.every((actor) => actor.itemId === itemId)) return false;
+    return (itemCatalog?.byId.get(itemId)?.customProperty.length ?? 0) > 0;
+  }, [editDrag, editJobActive, editing, itemCatalog, selectedActors]);
+  const canOpenTowerModuleSettings = editing && editModel !== null
+    && editDrag === null && !editJobActive && effectiveMapSettings.gameMode === 21;
   const selectedTransformCapabilities = useMemo(
     () => transformCapabilities(selectedActors.map((actor) => editModel?.persistentTransformOf(actor) ?? actor.transform)),
     [editModel, selectedActors],
@@ -1771,12 +1801,13 @@ export function App() {
       const delta = editor.takeRenderDelta();
       const incremental = controller.applyEditDelta(delta);
       if (!incremental) {
-        controller.resetEditOverlay(
+        const reset = controller.resetEditOverlay(
           model.editSessionId,
           model.revisions,
           model.overlayActors(),
           model.hiddenSourceIndices(),
         );
+        if (!reset) return;
       }
 
       const selection = model.selection;
@@ -1796,7 +1827,7 @@ export function App() {
       const linksAffected = !incremental
         || delta?.links !== null
         || (changedIds.size > 0 && links.some((link) =>
-          changedIds.has(link.main) || link.children.some((id) => changedIds.has(id))));
+          linkMembers(link).some((id) => changedIds.has(id))));
       if (linksAffected) controller.setEditLinks(links);
     };
     const schedule = (): void => {
@@ -1820,6 +1851,21 @@ export function App() {
   // The panel describes one interaction mode and one map. Do not carry its old
   // coordinates or controls across either boundary.
   useEffect(() => { closeEditMenu(); }, [editing, currentMap?.sceneKey, closeEditMenu]);
+  // G captures one model and one selection. A scene swap or leaving edit mode
+  // invalidates that snapshot even if a record with the same numeric id exists.
+  useEffect(() => {
+    setSelectionParametersSession(null);
+    setTowerModuleSettingsSession(null);
+  }, [editModel]);
+  useEffect(() => {
+    if (!editing) {
+      setSelectionParametersSession(null);
+      setTowerModuleSettingsSession(null);
+    }
+  }, [editing]);
+  useEffect(() => {
+    if (effectiveMapSettings.gameMode !== 21) setTowerModuleSettingsSession(null);
+  }, [effectiveMapSettings.gameMode]);
   const buildXValue = clampBuildPlaneValue(buildX, mapGrid, 0);
   const buildZValue = clampBuildPlaneValue(buildHeight, mapGrid, 2);
   useEffect(() => {
@@ -1849,11 +1895,11 @@ export function App() {
    * controller.
    */
   useEffect(() => {
-    const mode: EditDragMode = pasting
+    const mode: EditDragMode = pasting || pendingPair !== null || connecting !== null
       ? "single"
       : editTool === "select" || editTool === "transform" ? "select" : "stroke";
     controllerRef.current?.setDragMode(mode);
-  }, [editTool, pasting]);
+  }, [connecting, editTool, pasting, pendingPair]);
 
   /**
    * Where the transformer stands.
@@ -2077,11 +2123,14 @@ export function App() {
    */
   const handleEditDrag = useCallback((drag: EditDrag | null) => {
     const editor = useEditorStore.getState();
-    if (editor.editJobActive) return;
+    // A job may begin while the first point is waiting. Its controller-side
+    // cancellation must still clear the mirrored store state.
+    if (editor.editJobActive && drag !== null) return;
+    if (drag?.kind === "region" && drag.awaitingSecondPoint) setEditMenu(null);
     // A region and selected actors are two gestures for the same selection.
     // Clear the old actor outline as soon as a middle drag begins, rather than
     // leaving both visible until the new box is committed on release.
-    if (drag?.kind === "region" && drag.moved && editor.model?.selectionSize) {
+    if (drag?.kind === "region" && drag.moved && !drag.awaitingSecondPoint && editor.model?.selectionSize) {
       editor.mutate((model) => model.clearSelection());
     }
     if (drag?.kind === "stroke" && !strokeGroupRef.current) {
@@ -2243,7 +2292,12 @@ export function App() {
           setError(`${catalog?.byId.get(actor.itemId)?.name || `物品 ${actor.itemId}`} 不能作为连接的主件。先点击计分板、小兵出生点、检查点这类主件。`);
           return;
         }
-        editor.setConnecting({ main: id, childItemId, children: [...(model.linkFor(id)?.children ?? [])] });
+        const existing = model.linkFor(id);
+        editor.setConnecting({
+          main: id,
+          childItemId,
+          children: existing?.kind === "group" && existing.main === id ? [...existing.children] : [],
+        });
         editor.mutate((current) => current.select([id]));
         return;
       }
@@ -2257,10 +2311,11 @@ export function App() {
         setError(`只能连接 ${catalog?.byId.get(session.childItemId)?.name || `物品 ${session.childItemId}`}。`);
         return;
       }
-      // Toggling, so a mis-click is undone by clicking the same actor again
-      // rather than by unwinding the whole group.
-      const children = session.children.includes(id)
-        ? session.children.filter((child) => child !== id)
+      // Removing a path node also disconnects everything after it. Keeping the
+      // later ids here would bridge the two sides of the gap on the next render.
+      const existingIndex = session.children.indexOf(id);
+      const children = existingIndex >= 0
+        ? session.children.slice(0, existingIndex)
         : [...session.children, id];
       editor.setConnecting({ ...session, children });
       editor.mutate((current) => current.connect(session.main, children));
@@ -2472,6 +2527,59 @@ export function App() {
     const editor = useEditorStore.getState();
     if (editor.drag?.kind !== "stroke") editor.mutate(run);
   }, []);
+
+  const openSelectionParameters = useCallback((): boolean => {
+    const editor = useEditorStore.getState();
+    const catalog = useViewerStore.getState().itemCatalog;
+    const model = editor.model;
+    if (!editor.enabled || !model || !catalog || editor.drag || editor.editJobActive) return false;
+    const actors = model.selection
+      .map((id) => model.actor(id))
+      .filter((actor): actor is EditorActor => actor !== null);
+    if (actors.length === 0) return false;
+    const itemId = actors[0].itemId;
+    if (!actors.every((actor) => actor.itemId === itemId)) return false;
+    const item = catalog.byId.get(itemId);
+    if (!item || item.customProperty.length === 0) return false;
+    const draft = item.customProperty.map((attributeId, index) => (
+      actors[0].params[index] ?? item.customDefaults[index]
+        ?? catalog.attributeById.get(attributeId)?.default ?? 0
+    ));
+    setSelectionParametersSession({
+      model,
+      item: {
+        id: item.id,
+        name: item.name,
+        customProperty: [...item.customProperty],
+        customDefaults: [...item.customDefaults],
+      },
+      actors: [...actors],
+      draft,
+      gameMode: effectiveSettingsRef.current.gameMode,
+    });
+    setEditMenu(null);
+    return true;
+  }, []);
+
+  const openTowerModuleSettings = useCallback((): boolean => {
+    const editor = useEditorStore.getState();
+    const model = editor.model;
+    if (!editor.enabled || !model || editor.drag || editor.editJobActive) return false;
+    if (effectiveSettingsRef.current.gameMode !== 21) return false;
+    let initial: MosaSettings | null = null;
+    try {
+      const params = model.mosaSettingsParams();
+      if (params !== null) {
+        initial = decodeMosaSettings(params);
+      }
+    } catch (cause) {
+      setError(`模块设置读取失败：${messageFor(cause)}`);
+      return false;
+    }
+    setTowerModuleSettingsSession({ model, initial });
+    setEditMenu(null);
+    return true;
+  }, [setError]);
 
   /** Undo and redo wait for a held brush to finish its single transaction. */
   const runHistory = useCallback((direction: "undo" | "redo") => {
@@ -2722,6 +2830,28 @@ export function App() {
         return;
       }
       if (!editor.enabled || !editor.model) return;
+      const pointRegionPending = editor.drag?.kind === "region" && editor.drag.awaitingSecondPoint;
+      if (pointRegionPending) {
+        if (matches("editor-cancel")) {
+          event.preventDefault();
+          controllerRef.current?.cancelPointRegion();
+        } else if (STROKE_BLOCKED_COMMANDS.some(matches)) {
+          event.preventDefault();
+        }
+        // Camera and global help bindings still reach their own listeners; no
+        // model command may act on the preserved old selection or region box.
+        return;
+      }
+      if (matches("tower-module-settings")) {
+        event.preventDefault();
+        if (!event.repeat) openTowerModuleSettings();
+        return;
+      }
+      if (matches("selection-parameters")) {
+        event.preventDefault();
+        if (!event.repeat) openSelectionParameters();
+        return;
+      }
       const selection = editor.model.selection;
       const clipboard = useClipboardStore.getState();
       if (matches("editor-redo")) {
@@ -2830,6 +2960,9 @@ export function App() {
         if (clipboard.pasting) clipboard.endPaste();
         else if (editor.pendingPair) editor.setPendingPair(null);
         else if (editor.connecting) editor.setConnecting(null);
+        else if (editor.drag?.kind === "region" && editor.drag.awaitingSecondPoint) {
+          controllerRef.current?.cancelPointRegion();
+        }
         else if (editor.regionBox) editor.setRegionBox(null);
         else editor.mutate((model) => model.clearSelection());
         return;
@@ -2853,7 +2986,10 @@ export function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [applyRegion, copyRegion, copySelection, cutSelection, saveEdits, stepRegionFace]);
+  }, [
+    applyRegion, copyRegion, copySelection, cutSelection, openSelectionParameters,
+    openTowerModuleSettings, saveEdits, stepRegionFace,
+  ]);
 
   const openEditMenu = useCallback((point: { x: number; y: number }) => {
     // The editor's existing right-click tools remain reachable without a
@@ -2926,6 +3062,9 @@ export function App() {
     // The one thing that reshapes a box without the hand doing it, so it says
     // so rather than leaving a box that has turned ninety degrees unexplained.
     if (editDrag?.kind === "region" && editDrag.replanted) parts.push("已贴到新面");
+    if (editDrag?.kind === "region" && editDrag.awaitingSecondPoint) {
+      parts.push("已确定第一点，中键单击确定第二点，Esc 取消");
+    }
     if (editDrag?.kind === "move") parts.push(`移动 ${editDrag.delta.join(", ")}`);
     if (pasteStamp) parts.push(`粘贴 ${pasteStamp.actors.length} 个`);
     // The two states where a click means something other than what the armed
@@ -2951,16 +3090,20 @@ export function App() {
     viewerSelection: selectedActor !== null,
     hasRegion: liveRegionBox !== null,
     dragKind: editDrag?.kind ?? null,
+    awaitingRegionPoint: editDrag?.kind === "region" && editDrag.awaitingSecondPoint,
     pasting,
     hasClipboard: clipboardStamp !== null,
     pendingPair: pendingPair !== null,
     connecting: connecting !== null,
     canUndo: !editJobActive && historyAvailable(editDrag) && editModel?.canUndo === true,
     canRedo: !editJobActive && historyAvailable(editDrag) && editModel?.canRedo === true,
+    canOpenSelectionParameters,
+    canOpenTowerModuleSettings,
   }, shortcutBindings), [
-    clipboardStamp, connecting, currentMap, editDrag?.kind, editJobActive, editModel?.canRedo,
-    editModel?.canUndo, editTool, editing, liveRegionBox, pasting, pendingPair,
-    selectedActor, selectedActors.length, shortcutBindings,
+    canOpenSelectionParameters, canOpenTowerModuleSettings, clipboardStamp, connecting, currentMap,
+    editDrag?.kind, editDrag?.kind === "region" && editDrag.awaitingSecondPoint,
+    editJobActive, editModel?.canRedo, editModel?.canUndo, editTool, editing,
+    liveRegionBox, pasting, pendingPair, selectedActor, selectedActors.length, shortcutBindings,
   ]);
   const shortcutReference = useMemo(() => shortcutSections(shortcutBindings), [shortcutBindings]);
 
@@ -3153,6 +3296,42 @@ export function App() {
       onClose={() => setModelToolOpen(false)}
       onSubmit={runModelTool}
     />
+    <SelectionParametersDialog
+      open={selectionParametersSession !== null}
+      item={selectionParametersSession?.item ?? null}
+      actors={selectionParametersSession?.actors ?? []}
+      gameMode={selectionParametersSession?.gameMode ?? effectiveMapSettings.gameMode}
+      attributeFor={(id) => itemCatalog?.attributeById.get(id) ?? null}
+      draft={selectionParametersSession?.draft ?? []}
+      onDraftChange={(draft) => setSelectionParametersSession((current) => (
+        current ? { ...current, draft } : null
+      ))}
+      onApply={(actorIds, values) => {
+        const session = selectionParametersSession;
+        const editor = useEditorStore.getState();
+        if (!session || editor.model !== session.model) return;
+        editor.mutate((model) => model.setParams(actorIds, values));
+      }}
+      onClose={() => setSelectionParametersSession(null)}
+    />
+    <TowerModuleSettingsDialog
+      open={towerModuleSettingsSession !== null}
+      initial={towerModuleSettingsSession?.initial ?? null}
+      onApply={(settings) => {
+        const session = towerModuleSettingsSession;
+        const editor = useEditorStore.getState();
+        if (!session || editor.model !== session.model || effectiveSettingsRef.current.gameMode !== 21) return false;
+        try {
+          const params = encodeMosaSettings(settings);
+          editor.mutate((model) => model.setMosaSettingsParams(params));
+          return true;
+        } catch (cause) {
+          setError(`模块设置保存失败：${messageFor(cause)}`);
+          return false;
+        }
+      }}
+      onClose={() => setTowerModuleSettingsSession(null)}
+    />
     <ConfirmDialog />
     {/* Anchored to the click that opened it, so details appear where the pointer
         already is instead of permanently taking a column from the viewport. */}
@@ -3176,8 +3355,6 @@ export function App() {
         transformModeFor={(actor) => itemCatalog?.byId.get(actor.itemId)?.transformMode ?? actor.transform.mode}
         linkFor={(id) => editModel?.linkFor(id) ?? null}
         onDisconnect={(id) => runEdit((model) => model.disconnect([id]))}
-        attributeFor={(id) => itemCatalog?.attributeById.get(id) ?? null}
-        onParams={(values) => runEdit((model) => model.setParams(model.selection, values))}
         onPaint={(color) => runEdit((model) => model.paint(model.selection, color))}
         onMoveTo={(id, cell) => runEdit((model) => model.moveTo(id, cell))}
         onTransform={(id, transform) => runEdit((model) => model.replaceTransform(id, transform))}

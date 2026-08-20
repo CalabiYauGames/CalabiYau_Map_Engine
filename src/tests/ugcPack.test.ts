@@ -14,7 +14,7 @@ import type {
   OrientedBoxBatch,
   PlateBatch,
 } from "../data/compileInWorker";
-import type { WasmBuildRequest } from "../data/ugc/wasmProtocol";
+import { WASM_PROTOCOL_VERSION, type WasmBuildRequest } from "../data/ugc/wasmProtocol";
 import { ueRotationToQuaternion } from "../editor/transform";
 import { planBatches, planModel } from "../tools/modelVoxel/planModel";
 import type { SparseVoxels } from "../tools/modelVoxel/voxelize";
@@ -162,10 +162,14 @@ describe("protected UGC WASM pack", () => {
 
   it("returns numeric error frames for malformed and unknown requests", () => {
     const malformed = pack.run(Uint8Array.of(0x55, 0x47, 0x43));
-    expect([...malformed.subarray(0, 8)]).toEqual([0x55, 0x47, 0x43, 0x57, 1, 0, 0xff, 0]);
+    expect([...malformed.subarray(0, 8)]).toEqual([
+      0x55, 0x47, 0x43, 0x57, WASM_PROTOCOL_VERSION, 0, 0xff, 0,
+    ]);
     expect(new DataView(malformed.buffer, malformed.byteOffset).getUint16(12, true)).toBe(1);
 
-    const unknown = Uint8Array.of(0x55, 0x47, 0x43, 0x57, 1, 0, 0x77, 0, 0, 0, 0, 0);
+    const unknown = Uint8Array.of(
+      0x55, 0x47, 0x43, 0x57, WASM_PROTOCOL_VERSION, 0, 0x77, 0, 0, 0, 0, 0,
+    );
     const response = pack.run(unknown);
     expect(response[6]).toBe(0xff);
     expect(new DataView(response.buffer, response.byteOffset).getUint16(12, true)).toBe(3);

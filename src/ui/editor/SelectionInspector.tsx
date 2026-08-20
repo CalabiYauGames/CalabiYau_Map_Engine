@@ -1,5 +1,5 @@
 import { Axis3d, ClipboardCopy, Copy, Crosshair, FlipHorizontal2, FlipVertical2, Link2, Link2Off, RotateCcw, RotateCw, Trash2, X } from "lucide-react";
-import type { ItemAttribute, ItemCatalogEntry } from "../../api/contracts";
+import type { ItemCatalogEntry } from "../../api/contracts";
 import {
   actorLocation,
   actorCell,
@@ -23,7 +23,6 @@ import type { EditorLink } from "../../editor/links";
 import { bytesOf, hexOf } from "./hex";
 import { NumberRow } from "./NumberRow";
 import { PaintPreview } from "./PaintPreview";
-import { ParameterSection } from "./ParameterSection";
 
 interface SelectionInspectorProps {
   /** The resolved selection, in id order. Empty when nothing is picked. */
@@ -48,10 +47,6 @@ interface SelectionInspectorProps {
   linkFor(id: number): EditorLink | null;
   /** Detach it, leaving both actors where they are. */
   onDisconnect(id: number): void;
-  /** The gameplay attribute behind an ID from an item's `customProperty`. */
-  attributeFor(id: number): ItemAttribute | null;
-  /** Write the whole parameter array onto every selected actor. */
-  onParams(values: number[]): void;
 }
 
 const AXIS_LABELS = ["X", "Y", "Z"] as const;
@@ -78,7 +73,7 @@ const TRANSFORM_LABELS = {
 export function SelectionInspector(props: SelectionInspectorProps) {
   const { actors } = props;
   if (actors.length === 0) {
-    return <div className="inspector-empty">选择：左键单击方块，中键拖动选择区域；按住 Shift 可加选。</div>;
+    return <div className="inspector-empty">选择：左键单击方块；中键拖动或依次单击两个角点选择区域；按住 Shift 可加选。</div>;
   }
 
   const persistentTransforms = actors.map((actor) => transformForMode(actor.transform, props.transformModeFor(actor)));
@@ -184,17 +179,6 @@ export function SelectionInspector(props: SelectionInspectorProps) {
       {bulk}
       {flips}
       <p className="inspector-note">方向键移动整组，Page Up / Page Down 升降一层；也可以直接拖拽选中的方块整体移动。</p>
-      {/* Only when the whole selection is one item: two items' parameter
-          arrays mean different things slot for slot, and writing one over the
-          other would be nonsense rather than a bulk edit. The values shown are
-          the first actor's, and applying writes them to all. */}
-      {items.size === 1 ? <ParameterSection
-        customProperty={props.itemFor([...items][0])?.customProperty ?? []}
-        attributeFor={props.attributeFor}
-        values={actors[0].params}
-        actorCount={actors.length}
-        onChange={props.onParams}
-      /> : null}
     </section>;
   }
 
@@ -216,14 +200,6 @@ export function SelectionInspector(props: SelectionInspectorProps) {
     </dl>
 
     <LinkRow actor={actor} {...props} />
-
-    <ParameterSection
-      customProperty={item?.customProperty ?? []}
-      attributeFor={props.attributeFor}
-      values={actor.params}
-      actorCount={1}
-      onChange={props.onParams}
-    />
 
     {cell ? <NumberRow
       label="格坐标"
@@ -359,9 +335,11 @@ export function SelectionInspector(props: SelectionInspectorProps) {
 function LinkRow({ actor, linkFor, itemFor, onFocus, onDisconnect }: SelectionInspectorProps & { actor: EditorActor }) {
   const link = linkFor(actor.id);
   if (!link) return null;
-  const isMain = link.main === actor.id;
-  const others = isMain ? link.children : [link.main];
-  const label = link.kind === "pair" ? "套件配对" : isMain ? "已连接" : "所属主件";
+  const isMain = link.kind !== "orphan" && link.main === actor.id;
+  const others = link.kind === "orphan"
+    ? link.nodes.filter((id) => id !== actor.id)
+    : isMain ? link.children : [link.main];
+  const label = link.kind === "orphan" ? "无主路径" : link.kind === "pair" ? "套件配对" : isMain ? "已连接" : "所属主件";
   return <div className="editor-field">
     <label>{label}</label>
     <div className="editor-field-control">
@@ -375,16 +353,18 @@ function LinkRow({ actor, linkFor, itemFor, onFocus, onDisconnect }: SelectionIn
       ><Crosshair size={12} /></button>)}
       {/* A pair cannot be taken apart: neither half is placeable on its own, so
           "detach" would leave two records the game can spawn and never use. */}
-      {link.kind === "group" ? <button
+      {link.kind !== "pair" ? <button
         type="button"
         className="secondary-command"
-        title="解除连接（两个方块都保留）"
+        title="在此断开路径（物件保留）"
         onClick={() => onDisconnect(actor.id)}
       ><Link2Off size={12} /></button> : null}
     </div>
     {link.kind === "pair"
       ? <p className="inspector-note">套件的两半必须同时存在，删除其一会一并删除另一半。</p>
-      : itemFor(link.main)?.childItemId
+      : link.kind === "orphan"
+        ? <p className="inspector-note">路径已失去主件或上游节点，重新连接后会恢复为有效路径。</p>
+        : itemFor(link.main)?.childItemId
         ? <p className="inspector-note">子件顺序即路径顺序，用「连接」工具按顺序重新点击可以重排。</p>
         : null}
   </div>;

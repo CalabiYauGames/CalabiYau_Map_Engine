@@ -9,7 +9,7 @@ import {
 } from "../state/shortcutStore";
 import { isTextEntryTarget } from "./keyboardGuards";
 
-/** One command as it appears in both the F2 reference and compact hints. */
+/** One command as it appears in both the F1 reference and compact hints. */
 export interface ShortcutEntry {
   id: string;
   /** Alternatives are separate labels; a chord such as Ctrl+E stays together. */
@@ -53,6 +53,7 @@ export function shortcutSections(bindings: ShortcutBindings): readonly ShortcutS
         shortcut("fullscreen", ["F11"], "进入或退出浏览器全屏", "浏览器保留键位"),
         shortcut("close-overlay", ["Esc"], "关闭当前对话框或浮层", "界面固定键位"),
         commandShortcut("edit-mode", "进入或退出编辑模式", bindings),
+        commandShortcut("tower-module-settings", "打开推塔射击模块设置", bindings, "仅编辑状态下的推塔射击模式"),
         commandShortcut("home", "返回默认视角", bindings),
         commandShortcut("viewer-focus", "聚焦选中的 Actor", bindings, "仅浏览状态"),
         pointer("camera-look", ["右键拖动"], "转动视角"),
@@ -79,7 +80,7 @@ export function shortcutSections(bindings: ShortcutBindings): readonly ShortcutS
         pointer("selection-add", ["Shift+左键"], "选择工具下加选物件"),
         pointer("selection-toggle", ["Ctrl+左键"], "选择工具下切换物件"),
         pointer("paint-pick", ["Ctrl+左键"], "涂装工具下吸取颜色"),
-        pointer("region-draw", ["中键拖动"], "创建区域选框"),
+        pointer("region-draw", ["中键拖动", "中键点两次"], "创建区域选框"),
         pointer("edit-menu", ["右键单击"], "打开当前物件或编辑操作面板"),
       ],
     },
@@ -95,6 +96,7 @@ export function shortcutSections(bindings: ShortcutBindings): readonly ShortcutS
         commandShortcut("editor-move-down", "向下移动选中物件或区域面一格", bindings),
         commandShortcut("editor-rotate-clockwise", "顺时针旋转", bindings, "变换工具外"),
         commandShortcut("editor-rotate-counterclockwise", "逆时针旋转", bindings, "变换工具外"),
+        commandShortcut("selection-parameters", "打开选中物件的属性设置", bindings, "仅支持带自定义属性的同类物件"),
         commandShortcut("editor-delete", "删除选中物件", bindings),
         pointer("region-resize", ["滚轮"], "调整区域选框当前面"),
         commandShortcut("region-apply", "用当前工具处理区域选框", bindings),
@@ -155,12 +157,15 @@ export interface ShortcutContext {
   viewerSelection: boolean;
   hasRegion: boolean;
   dragKind: EditDrag["kind"] | null;
+  awaitingRegionPoint: boolean;
   pasting: boolean;
   hasClipboard: boolean;
   pendingPair: boolean;
   connecting: boolean;
   canUndo: boolean;
   canRedo: boolean;
+  canOpenSelectionParameters: boolean;
+  canOpenTowerModuleSettings: boolean;
 }
 
 const TOOL_ACTION: Readonly<Record<EditTool, string>> = {
@@ -192,6 +197,16 @@ export function contextualShortcuts(
   const editorSave = commandShortcut("editor-save", "保存修改", bindings);
   const editorUndo = commandShortcut("editor-undo", "撤销", bindings);
   const editorRedo = commandShortcut("editor-redo", "重做", bindings);
+  const selectionParameters = commandShortcut(
+    "selection-parameters",
+    "选中模块属性设置（部分）",
+    bindings,
+  );
+  const towerModuleSettings = commandShortcut(
+    "tower-module-settings",
+    "设置经济等（推塔射击专用）",
+    bindings,
+  );
   const editorMove = shortcut("editor-move", keysFor([
     "editor-move-left", "editor-move-right", "editor-move-forward", "editor-move-backward", "editor-move-up", "editor-move-down",
   ], bindings), "逐格移动选中物件");
@@ -221,25 +236,37 @@ export function contextualShortcuts(
   ];
   if (context.pendingPair) return [pointer("pair-place", ["左键"], "放置功能套件的配对件"), editorCancel];
   if (context.connecting) return [pointer("connect-pick", ["左键"], "选择子件；再次点击主件结束连接"), editorCancel];
+  if (context.awaitingRegionPoint) return [
+    pointer("region-second-point", ["中键单击"], "确定区域选框第二点"),
+    editorCancel,
+  ];
   if (context.dragKind === "region" || context.dragKind === "face") {
     return [shortcut("region-drag-height", keysFor(["editor-move-up", "editor-move-down"], bindings), "升高或降低正在调整的区域面")];
   }
   if (context.dragKind === "move") return [pointer("selection-drag", ["左键拖动"], "移动选中物件")];
   if (context.dragKind === "stroke") return [pointer("tool-stroke", ["左键拖动"], TOOL_ACTION[context.tool])];
   if (context.hasRegion) return [regionApply, regionResize, editorCopy, editorCancel];
+  const settingHints = [
+    ...(context.canOpenSelectionParameters ? [selectionParameters] : []),
+    ...(context.canOpenTowerModuleSettings ? [towerModuleSettings] : []),
+  ];
   if (context.tool === "transform" && context.selectionCount > 0) {
     return [
+      ...settingHints,
       shortcut("transform-modes", keysFor(["transform-translate", "transform-rotate", "transform-scale"], bindings), "切换移动、旋转或缩放"),
       pointer("transform-drag", ["左键拖动"], "拖动变换手柄"),
       pointer("transform-snap", ["Ctrl+拖动"], "临时关闭变换吸附"),
       editorDelete,
-    ];
+    ].slice(0, 4);
   }
-  if (context.selectionCount > 0) return [editorMove, editorRotate, editorCopy, editorDelete];
+  if (context.selectionCount > 0) return [
+    ...settingHints, editorMove, editorRotate, editorCopy, editorDelete,
+  ].slice(0, 4);
 
   return [
+    ...settingHints,
     pointer("tool-primary", ["左键", "左键拖动"], TOOL_ACTION[context.tool]),
-    pointer("region-draw", ["中键拖动"], "创建区域选框"),
+    pointer("region-draw", ["中键拖动", "中键点两次"], "创建区域选框"),
     ...(context.hasClipboard ? [editorPaste] : []),
     ...(context.canUndo ? [editorUndo] : context.canRedo ? [editorRedo] : [editorSave]),
     editMode,

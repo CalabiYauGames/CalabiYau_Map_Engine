@@ -130,10 +130,18 @@ export interface ActorGroup {
   children: number[];
 }
 
-/** One actor's parameters past the dye, by its index in the record array. */
+/**
+ * One actor's editable parameters, by its index in the record array.
+ *
+ * Ordinary items contain only the values past their three dye floats. Native
+ * singleton settings actors whose first fields are not dye contain the full
+ * parameter array as uint32 float words instead.
+ */
 export interface ActorCustomParams {
   index: number;
   values: number[];
+  /** Item 999 carries exact float32 words; absent means ordinary numeric floats. */
+  encoding?: "float32-bits";
 }
 
 /** The two relationship maps a `.data` file carries, by actor ID. */

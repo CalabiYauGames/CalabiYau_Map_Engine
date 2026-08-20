@@ -17,6 +17,7 @@
 
 import { Minus, Plus } from "lucide-react";
 import type { ItemAttribute } from "../../api/contracts";
+import { CommittedNumberInput } from "./CommittedNumberInput";
 
 interface ParameterSectionProps {
   /** The attribute IDs this item exposes, in record order. */
@@ -101,18 +102,14 @@ export function ParameterSection(props: ParameterSectionProps) {
               disabled={shown <= attribute.min}
               onClick={() => set(slot, shown - attribute.step, attribute)}
             ><Minus size={13} /></button>
-            <input
+            <CommittedNumberInput
               id={`param-${slot}`}
               className="setting-number"
-              type="number"
               min={attribute.min}
               max={attribute.max}
               step={attribute.step}
               value={shown}
-              onChange={(event) => {
-                const typed = Number(event.target.value);
-                if (Number.isFinite(typed)) set(slot, typed, attribute);
-              }}
+              onCommit={(typed) => set(slot, typed, attribute)}
             />
             <button
               type="button"

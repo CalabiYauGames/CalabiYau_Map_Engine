@@ -338,7 +338,7 @@ function QualityPane({ settings, onPatch }: { settings: ViewerSettings; onPatch(
     />
     <ToggleRow
       label="屏幕空间反射"
-      hint="让金属与光滑表面映出周围环境。游戏用的是屏幕空间追踪，只能反射屏幕上已有的东西，所以天然只在近处成立；这里能拿到的是天光的 HDR 探针，两百米外的墙和两米外的墙照的是同一面镜子。所以开启时反射只保留 6 米以内，26 米外衰减到二十分之一。游戏自己的画质面板里这一项是关的，默认也关。"
+      hint="让金属与光滑表面映出周围环境。游戏用的是屏幕空间追踪，只能反射屏幕上已有的东西，所以天然只在近处成立；这里能拿到的是天光的 HDR 探针，两百米外的墙和两米外的墙照的是同一面镜子。所以开启时反射只保留 6 米以内，26 米外衰减到二十分之一。游戏自己的画质面板里这一项是关的。"
       checked={settings.screenSpaceReflections && gameOn}
       disabled={!gameOn}
       onChange={(screenSpaceReflections) => onPatch({ screenSpaceReflections })}
@@ -584,10 +584,12 @@ function AboutPane({ fileSystemSupported, librariesMissing }: {
         <li><span>{keys("camera-up")} / {keys("camera-down")}</span><span>升高 / 降低</span></li>
         <li><span>{keys("camera-boost")}</span><span>加速移动</span></li>
         <li><span>滚轮</span><span>临时调整移动速度</span></li>
-        <li><span><kbd>左键</kbd>单击 / <kbd>中键</kbd>拖动</span><span>选择单个 Actor / 区域选择</span></li>
+        <li><span><kbd>左键</kbd>单击 / <kbd>中键</kbd>拖动或单击两点</span><span>选择单个 Actor / 区域选择</span></li>
         <li><span>{keys("transform-translate")} / {keys("transform-rotate")} / {keys("transform-scale")}</span><span>变换器移动 / 旋转 / 缩放</span></li>
         <li><span><kbd>Ctrl</kbd> + <kbd>左键</kbd></span><span>涂装吸色；拖动变换器时临时关闭吸附</span></li>
         <li><span>{keys("viewer-focus")}</span><span>聚焦选中的 Actor</span></li>
+        <li><span>{keys("selection-parameters")}</span><span>打开选中物件的属性设置</span></li>
+        <li><span>{keys("tower-module-settings")}</span><span>打开推塔射击模块设置</span></li>
         <li><span>{keys("home")}</span><span>返回默认视角</span></li>
         <li><span>{keys("help")}</span><span>查看和编辑键位</span></li>
         <li><span><kbd>Esc</kbd></span><span>关闭本页面</span></li>

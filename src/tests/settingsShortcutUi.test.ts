@@ -38,12 +38,14 @@ describe("settings shortcut reference", () => {
     const about = [...holder.querySelectorAll("button")].find((button) => button.textContent === "关于");
     act(() => (about as HTMLButtonElement).click());
     expect(holder.textContent).toContain("查看和编辑键位");
-    expect(holder.querySelector(".settings-keys")?.textContent).toContain("F2");
+    expect(holder.querySelector(".settings-keys")?.textContent).toContain("F1");
+    expect(holder.querySelector(".settings-keys")?.textContent).toContain("G");
+    expect(holder.querySelector(".settings-keys")?.textContent).toContain("V");
 
     act(() => useShortcutStore.getState().setBinding("help", {
       code: "F3", primary: false, alt: false, shift: false,
     }));
     expect(holder.querySelector(".settings-keys")?.textContent).toContain("F3");
-    expect(holder.querySelector(".settings-keys")?.textContent).not.toContain("F2");
+    expect(holder.querySelector(".settings-keys")?.textContent).not.toContain("F1");
   });
 });

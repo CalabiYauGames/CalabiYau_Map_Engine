@@ -17,12 +17,15 @@ const base: ShortcutContext = {
   viewerSelection: false,
   hasRegion: false,
   dragKind: null,
+  awaitingRegionPoint: false,
   pasting: false,
   hasClipboard: false,
   pendingPair: false,
   connecting: false,
   canUndo: false,
   canRedo: false,
+  canOpenSelectionParameters: false,
+  canOpenTowerModuleSettings: false,
 };
 
 function context(patch: Partial<ShortcutContext> = {}): ShortcutContext {
@@ -35,8 +38,8 @@ function ids(patch: Partial<ShortcutContext> = {}): string[] {
 
 function keystroke(patch: Partial<ShortcutHelpKeystroke> = {}): ShortcutHelpKeystroke {
   return {
-    key: "F2",
-    code: "F2",
+    key: "F1",
+    code: "F1",
     altKey: false,
     ctrlKey: false,
     metaKey: false,
@@ -65,13 +68,13 @@ describe("complete shortcut reference", () => {
     for (const id of [
       "help", "fullscreen", "close-overlay", "edit-mode", "home", "viewer-focus", "editor-undo", "editor-redo", "editor-save",
       "editor-copy", "editor-cut", "editor-paste", "editor-delete", "region-draw", "region-resize",
-      "region-apply", "transform-snap", "tree-open", "tree-rename", "tree-delete", "tree-all",
+      "region-apply", "selection-parameters", "tower-module-settings", "transform-snap", "tree-open", "tree-rename", "tree-delete", "tree-all",
     ]) expect(ids.has(id), id).toBe(true);
   });
 });
 
 describe("contextual shortcut hints", () => {
-  it("leaves only the persistent F2 button before a scene exists", () => {
+  it("leaves only the persistent F1 button before a scene exists", () => {
     expect(ids({ hasScene: false, editing: false })).toEqual([]);
   });
 
@@ -98,6 +101,21 @@ describe("contextual shortcut hints", () => {
     ]);
     expect(ids({ hasRegion: true, dragKind: "region" })).toEqual(["region-drag-height"]);
     expect(ids({ hasRegion: true, dragKind: "face" })).toEqual(["region-drag-height"]);
+    expect(ids({
+      hasRegion: true,
+      dragKind: "region",
+      awaitingRegionPoint: true,
+    })).toEqual(["region-second-point", "editor-cancel"]);
+    const pending = contextualShortcuts(context({
+      hasRegion: true,
+      dragKind: "region",
+      awaitingRegionPoint: true,
+    }));
+    expect(pending[0]).toMatchObject({
+      id: "region-second-point",
+      keys: ["中键单击"],
+      action: "确定区域选框第二点",
+    });
   });
 
   it("uses transformer modes only in transformer context", () => {
@@ -106,6 +124,22 @@ describe("contextual shortcut hints", () => {
     ]);
     expect(ids({ tool: "select", selectionCount: 1 })).toEqual([
       "editor-move", "editor-rotate", "editor-copy", "editor-delete",
+    ]);
+  });
+
+  it("surfaces G and V only when their current editor context supports them", () => {
+    expect(ids({ selectionCount: 1, canOpenSelectionParameters: true })).toEqual([
+      "selection-parameters", "editor-move", "editor-rotate", "editor-copy",
+    ]);
+    expect(ids({ canOpenTowerModuleSettings: true })).toEqual([
+      "tower-module-settings", "tool-primary", "region-draw", "editor-save",
+    ]);
+    expect(ids({
+      selectionCount: 1,
+      canOpenSelectionParameters: true,
+      canOpenTowerModuleSettings: true,
+    })).toEqual([
+      "selection-parameters", "tower-module-settings", "editor-move", "editor-rotate",
     ]);
   });
 
@@ -134,14 +168,15 @@ describe("contextual shortcut hints", () => {
       { dragKind: "region" },
       { tool: "transform", selectionCount: 1 },
       { selectionCount: 1 },
+      { selectionCount: 1, canOpenSelectionParameters: true, canOpenTowerModuleSettings: true },
       { hasClipboard: true, canUndo: true },
     ];
     for (const variant of variants) expect(ids(variant).length, JSON.stringify(variant)).toBeLessThanOrEqual(4);
   });
 });
 
-describe("F2 help routing", () => {
-  it("accepts an unmodified, non-repeating F2", () => {
+describe("F1 help routing", () => {
+  it("accepts an unmodified, non-repeating F1", () => {
     expect(shouldOpenShortcutHelp(keystroke())).toBe(true);
     expect(shouldOpenShortcutHelp(keystroke({ key: "Unidentified" }))).toBe(true);
   });
@@ -156,7 +191,7 @@ describe("F2 help routing", () => {
     expect(shouldOpenShortcutHelp(keystroke({ target: tree }))).toBe(true);
   });
 
-  it("lets an actionable file-tree rename consume F2 before the global route", () => {
+  it("keeps F2 available to file-tree rename after help moves to F1", () => {
     const tree = document.body.appendChild(document.createElement("div"));
     const row = tree.appendChild(document.createElement("button"));
     let opened = 0;
@@ -171,6 +206,8 @@ describe("F2 help routing", () => {
 
     tree.removeEventListener("keydown", rename);
     row.dispatchEvent(new KeyboardEvent("keydown", { key: "F2", code: "F2", bubbles: true }));
+    expect(opened).toBe(0);
+    row.dispatchEvent(new KeyboardEvent("keydown", { key: "F1", code: "F1", bubbles: true }));
     expect(opened).toBe(1);
     window.removeEventListener("keydown", global);
   });
@@ -182,7 +219,7 @@ describe("F2 help routing", () => {
     expect(shouldOpenShortcutHelp(keystroke({ key: "F3", code: "F3" }))).toBe(false);
   });
 
-  it("uses the persisted binding instead of keeping F2 hard-coded", () => {
+  it("uses the persisted binding instead of keeping F1 hard-coded", () => {
     const bindings = { ...DEFAULT_SHORTCUT_BINDINGS, help: [{ code: "F3", primary: false, alt: false, shift: false }] };
     expect(shouldOpenShortcutHelp(keystroke(), bindings)).toBe(false);
     expect(shouldOpenShortcutHelp(keystroke({ key: "F3", code: "F3" }), bindings)).toBe(true);

@@ -1,0 +1,462 @@
+import { useEffect, useId, useRef, useState } from "react";
+import {
+  ChartNoAxesCombined,
+  Coins,
+  Plus,
+  Settings2,
+  ShoppingCart,
+  Shuffle,
+  Trash2,
+  X,
+} from "lucide-react";
+import { MOSA_ATTRIBUTES, MOSA_CARDS, type MosaAttributeMetadata, type MosaCardMetadata } from "../../tools/mosaMetadata";
+import {
+  cloneMosaSettings,
+  createDefaultMosaSettings,
+  updateMosaAttribute,
+  updateMosaCardPrice,
+  type MosaSettings,
+} from "../../tools/mosaSettings";
+import { shortcutMatches, useShortcutStore } from "../../state/shortcutStore";
+import { containModalTab } from "../modalFocus";
+import { isPrimaryButton } from "../pointerGuards";
+import { shouldOpenShortcutHelp } from "../shortcuts";
+import { CommittedNumberInput } from "./CommittedNumberInput";
+
+export interface TowerModuleSettingsDialogProps {
+  open: boolean;
+  /** Null means this map has no setting actor yet and should start from game defaults. */
+  initial: MosaSettings | null;
+  /** Receives one complete staged value. The caller owns persistence and history. */
+  /** False keeps the draft open so the caller can report a persistence error. */
+  onApply(settings: MosaSettings): boolean | void;
+  onClose(): void;
+}
+
+type ModuleTab = "spending" | "income" | "experience" | "general";
+
+const TABS = [
+  { id: "spending", label: "消费设置", icon: ShoppingCart },
+  { id: "income", label: "收入设置", icon: Coins },
+  { id: "experience", label: "经验设置", icon: ChartNoAxesCombined },
+  { id: "general", label: "通用设置", icon: Settings2 },
+] as const;
+
+const RANDOM_CARD = {
+  cardId: 0,
+  name: "随机卡牌",
+  description: "随机获得一张卡牌",
+  rarity: "random",
+  defaultPrice: 0,
+} as const;
+
+const KNOWN_CARD_IDS = new Set<number>(MOSA_CARDS.map((card) => card.cardId));
+const CARD_ROWS: readonly (MosaCardMetadata | typeof RANDOM_CARD)[] = [RANDOM_CARD, ...MOSA_CARDS];
+const INT32_MAX = 0x7fff_ffff;
+
+function freshDraft(initial: MosaSettings | null): MosaSettings {
+  return cloneMosaSettings(initial ?? createDefaultMosaSettings());
+}
+
+function snap(value: number, min: number, max: number, step: number): number {
+  const increment = step > 0 ? step : 1;
+  const rounded = Math.round(value / increment) * increment;
+  return Number(Math.min(Math.max(rounded, min), max).toFixed(6));
+}
+
+function storedPercent(shown: number): number {
+  return Number((snap(shown, 0, 200, 1) / 100).toFixed(6));
+}
+
+function shownPercent(stored: number): number {
+  return snap(stored * 100, 0, 200, 1);
+}
+
+function duplicateRoleIds(settings: MosaSettings): ReadonlySet<number> {
+  const counts = new Map<number, number>();
+  settings.roleMultipliers.forEach((role) => counts.set(role.roleId, (counts.get(role.roleId) ?? 0) + 1));
+  return new Set([...counts].filter(([, count]) => count > 1).map(([roleId]) => roleId));
+}
+
+function conflictingCardModes(settings: MosaSettings): boolean {
+  return settings.prices.some((entry) => entry.cardId === RANDOM_CARD.cardId)
+    && settings.prices.some((entry) => KNOWN_CARD_IDS.has(entry.cardId));
+}
+
+interface NumericInputProps {
+  id?: string;
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  step: number;
+  suffix?: string;
+  disabled?: boolean;
+  invalid?: boolean;
+  onChange(value: number): void;
+}
+
+function NumericInput(props: NumericInputProps) {
+  return <span className="mosa-number-control">
+    <CommittedNumberInput
+      id={props.id}
+      className="setting-number"
+      label={props.label}
+      invalid={props.invalid}
+      min={props.min}
+      max={props.max}
+      step={props.step}
+      value={props.value}
+      disabled={props.disabled}
+      onCommit={(value) => props.onChange(snap(value, props.min, props.max, props.step))}
+    />
+    {props.suffix ? <span aria-hidden="true">{props.suffix}</span> : null}
+  </span>;
+}
+
+function AttributePane(props: {
+  type: 2 | 4;
+  idPrefix: string;
+  draft: MosaSettings;
+  onChange(settings: MosaSettings): void;
+}) {
+  const attributes = MOSA_ATTRIBUTES.filter((attribute) => attribute.attrType === props.type);
+  const shownValue = (attribute: MosaAttributeMetadata): number => {
+    const stored = props.draft.attributes.find((entry) => entry.attributeId === attribute.id)?.value
+      ?? attribute.default;
+    const rate = attribute.conversionRate || 1;
+    return snap(stored / rate, attribute.min, attribute.max, attribute.step);
+  };
+  const setValue = (attribute: MosaAttributeMetadata, shown: number): void => {
+    const stored = Number((snap(shown, attribute.min, attribute.max, attribute.step)
+      * (attribute.conversionRate || 1)).toPrecision(12));
+    props.onChange(updateMosaAttribute(props.draft, attribute.id, stored));
+  };
+
+  return <div className="mosa-attribute-grid">
+    {attributes.map((attribute) => {
+      const id = `${props.idPrefix}-attribute-${attribute.id}`;
+      return <div className="mosa-attribute-row" key={attribute.id} data-mosa-attribute-id={attribute.id}>
+        <label htmlFor={id}>{attribute.label}</label>
+        <NumericInput
+          id={id}
+          label={attribute.label}
+          value={shownValue(attribute)}
+          min={attribute.min}
+          max={attribute.max}
+          step={attribute.step}
+          suffix={attribute.conversionRate === 0.01 ? "%" : undefined}
+          onChange={(value) => setValue(attribute, value)}
+        />
+      </div>;
+    })}
+  </div>;
+}
+
+function SpendingPane(props: { draft: MosaSettings; onChange(settings: MosaSettings): void }) {
+  const toggle = (card: MosaCardMetadata | typeof RANDOM_CARD, enabled: boolean): void => {
+    if (!enabled) {
+      const next = cloneMosaSettings(props.draft);
+      next.prices = next.prices.filter((entry) => entry.cardId !== card.cardId);
+      props.onChange(next);
+      return;
+    }
+
+    if (card.cardId === RANDOM_CARD.cardId) {
+      const previousRandom = props.draft.prices.find((entry) => entry.cardId === RANDOM_CARD.cardId)?.price;
+      const next = cloneMosaSettings(props.draft);
+      next.prices = next.prices.filter((entry) => entry.cardId !== RANDOM_CARD.cardId
+        && !KNOWN_CARD_IDS.has(entry.cardId));
+      next.prices.push({ cardId: RANDOM_CARD.cardId, price: previousRandom ?? RANDOM_CARD.defaultPrice });
+      props.onChange(next);
+      return;
+    }
+
+    const withoutRandom = cloneMosaSettings(props.draft);
+    withoutRandom.prices = withoutRandom.prices.filter((entry) => entry.cardId !== RANDOM_CARD.cardId);
+    props.onChange(updateMosaCardPrice(withoutRandom, card.cardId, card.defaultPrice));
+  };
+
+  return <div className="mosa-card-grid">
+    {CARD_ROWS.map((card) => {
+      const price = props.draft.prices.find((entry) => entry.cardId === card.cardId);
+      const enabled = price !== undefined;
+      const rarity = card.rarity === "random"
+        ? "随机"
+        : card.rarity === "blue" ? "蓝色" : card.rarity === "purple" ? "紫色" : "金色";
+      return <article
+        key={card.cardId}
+        className={`mosa-card-row mosa-card-row--${card.rarity}${enabled ? " is-enabled" : ""}`}
+        data-mosa-card-id={card.cardId}
+      >
+        <label className="mosa-card-toggle">
+          <input
+            className="setting-checkbox"
+            type="checkbox"
+            checked={enabled}
+            aria-label={`启用${card.name}`}
+            onChange={(event) => toggle(card, event.currentTarget.checked)}
+          />
+          {card.cardId === RANDOM_CARD.cardId ? <Shuffle size={14} aria-hidden="true" /> : null}
+          <span>{card.name}</span>
+        </label>
+        <span className={`mosa-rarity mosa-rarity--${card.rarity}`}>{rarity}</span>
+        <p>{card.description}</p>
+        <span className="mosa-card-id">ID {card.cardId}</span>
+        <NumericInput
+          label={`${card.name}价格`}
+          value={price?.price ?? card.defaultPrice}
+          min={0}
+          max={9000}
+          step={10}
+          suffix="经济"
+          disabled={!enabled}
+          onChange={(value) => props.onChange(updateMosaCardPrice(props.draft, card.cardId, value))}
+        />
+      </article>;
+    })}
+  </div>;
+}
+
+function ExperiencePane(props: { draft: MosaSettings; onChange(settings: MosaSettings): void }) {
+  const duplicates = duplicateRoleIds(props.draft);
+  const editLevel = (index: number, patch: Partial<MosaSettings["levels"][number]>): void => {
+    const next = cloneMosaSettings(props.draft);
+    next.levels[index] = { ...next.levels[index], ...patch };
+    props.onChange(next);
+  };
+  const editRole = (index: number, patch: Partial<MosaSettings["roleMultipliers"][number]>): void => {
+    const next = cloneMosaSettings(props.draft);
+    next.roleMultipliers[index] = { ...next.roleMultipliers[index], ...patch };
+    props.onChange(next);
+  };
+  const removeLevel = (index: number): void => {
+    const next = cloneMosaSettings(props.draft);
+    next.levels.splice(index, 1);
+    props.onChange(next);
+  };
+  const removeRole = (index: number): void => {
+    const next = cloneMosaSettings(props.draft);
+    next.roleMultipliers.splice(index, 1);
+    props.onChange(next);
+  };
+  const addLevel = (): void => {
+    if (props.draft.levels.length >= 30) return;
+    const next = cloneMosaSettings(props.draft);
+    next.levels.push({ expRequired: 10, bonusMaxHealth: 0, bonusAttack: 0 });
+    props.onChange(next);
+  };
+  const addRole = (): void => {
+    const used = new Set(props.draft.roleMultipliers.map((role) => role.roleId));
+    let roleId = 1;
+    while (used.has(roleId) && roleId < INT32_MAX) roleId += 1;
+    if (used.has(roleId)) return;
+    const next = cloneMosaSettings(props.draft);
+    next.roleMultipliers.push({ roleId, health: 1, attack: 1 });
+    props.onChange(next);
+  };
+
+  return <div className="mosa-experience">
+    <section className="mosa-experience-section" aria-labelledby="mosa-level-heading">
+      <div className="mosa-section-heading">
+        <div>
+          <h3 id="mosa-level-heading">等级成长</h3>
+          <span>{props.draft.levels.length} / 30</span>
+        </div>
+        <button className="table-command" type="button" disabled={props.draft.levels.length >= 30} onClick={addLevel}>
+          <Plus size={14} />新增等级
+        </button>
+      </div>
+      <div className="mosa-table mosa-level-table">
+        <div className="mosa-table-head" aria-hidden="true">
+          <span>等级</span><span>所需经验</span><span>生命</span><span>攻击</span><span />
+        </div>
+        {props.draft.levels.length === 0 ? <p className="mosa-empty-row">暂无等级数据</p> : null}
+        {props.draft.levels.map((level, index) => {
+          const levelNumber = index + 2;
+          return <div className="mosa-table-row" key={index} data-mosa-level-index={index}>
+            <strong>Lv.{levelNumber}</strong>
+            <NumericInput label={`等级 ${levelNumber} 所需经验`} value={level.expRequired} min={10} max={3000} step={10}
+              onChange={(expRequired) => editLevel(index, { expRequired })} />
+            <NumericInput label={`等级 ${levelNumber} 生命`} value={level.bonusMaxHealth} min={0} max={1000} step={10}
+              onChange={(bonusMaxHealth) => editLevel(index, { bonusMaxHealth })} />
+            <NumericInput label={`等级 ${levelNumber} 攻击`} value={shownPercent(level.bonusAttack)} min={0} max={200} step={1} suffix="%"
+              onChange={(value) => editLevel(index, { bonusAttack: storedPercent(value) })} />
+            <button className="mosa-remove-button" type="button" title={`删除等级 ${levelNumber}`} aria-label={`删除等级 ${levelNumber}`} onClick={() => removeLevel(index)}>
+              <Trash2 size={14} />
+            </button>
+          </div>;
+        })}
+      </div>
+    </section>
+
+    <section className="mosa-experience-section" aria-labelledby="mosa-role-heading">
+      <div className="mosa-section-heading">
+        <div>
+          <h3 id="mosa-role-heading">角色倍率</h3>
+          <span>{props.draft.roleMultipliers.length}</span>
+        </div>
+        <button className="table-command" type="button" onClick={addRole}><Plus size={14} />新增角色</button>
+      </div>
+      {duplicates.size > 0 ? <p className="mosa-validation-error" role="alert">角色 ID 不可重复</p> : null}
+      <div className="mosa-table mosa-role-table">
+        <div className="mosa-table-head" aria-hidden="true">
+          <span>角色 ID</span><span>生命</span><span>攻击</span><span />
+        </div>
+        {props.draft.roleMultipliers.length === 0 ? <p className="mosa-empty-row">暂无角色倍率</p> : null}
+        {props.draft.roleMultipliers.map((role, index) => <div className="mosa-table-row" key={index} data-mosa-role-index={index}>
+          <NumericInput label={`第 ${index + 1} 行角色 ID`} value={role.roleId} min={0} max={INT32_MAX} step={1}
+            invalid={duplicates.has(role.roleId)} onChange={(roleId) => editRole(index, { roleId })} />
+          <NumericInput label={`角色 ${role.roleId} 生命倍率`} value={shownPercent(role.health)} min={0} max={200} step={1} suffix="%"
+            onChange={(value) => editRole(index, { health: storedPercent(value) })} />
+          <NumericInput label={`角色 ${role.roleId} 攻击倍率`} value={shownPercent(role.attack)} min={0} max={200} step={1} suffix="%"
+            onChange={(value) => editRole(index, { attack: storedPercent(value) })} />
+          <button className="mosa-remove-button" type="button" title={`删除角色 ${role.roleId}`} aria-label={`删除角色 ${role.roleId}`} onClick={() => removeRole(index)}>
+            <Trash2 size={14} />
+          </button>
+        </div>)}
+      </div>
+    </section>
+  </div>;
+}
+
+/** The push-tower mode's V panel, staged until a single explicit apply. */
+export function TowerModuleSettingsDialog(props: TowerModuleSettingsDialogProps) {
+  const idPrefix = useId();
+  const dialogRef = useRef<HTMLElement>(null);
+  const returnFocusRef = useRef<HTMLElement | null>(null);
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const [activeTab, setActiveTab] = useState<ModuleTab>("spending");
+  const [draft, setDraft] = useState<MosaSettings>(() => freshDraft(props.initial));
+  const duplicates = duplicateRoleIds(draft);
+  const cardModesConflict = conflictingCardModes(draft);
+
+  useEffect(() => {
+    if (!props.open) return;
+    setDraft(freshDraft(props.initial));
+    setActiveTab("spending");
+    returnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    dialogRef.current?.focus({ preventScroll: true });
+    return () => {
+      const previous = returnFocusRef.current;
+      if (previous?.isConnected) previous.focus({ preventScroll: true });
+      returnFocusRef.current = null;
+    };
+    // Opening starts a session. Later parent renders must not replace its staged values.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [props.open]);
+
+  useEffect(() => {
+    if (!props.open) return;
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (document.querySelector('[data-shortcut-help="true"]')) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        props.onClose();
+        return;
+      }
+      if (shouldOpenShortcutHelp(event, useShortcutStore.getState().bindings)) return;
+      if (containModalTab(event, dialogRef.current)) return;
+      if (event.target instanceof Node && dialogRef.current?.contains(event.target)) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      dialogRef.current?.focus({ preventScroll: true });
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [props.onClose, props.open]);
+
+  if (!props.open) return null;
+
+  const activateAdjacentTab = (event: React.KeyboardEvent, index: number): void => {
+    let target = index;
+    if (event.key === "ArrowRight") target = (index + 1) % TABS.length;
+    else if (event.key === "ArrowLeft") target = (index - 1 + TABS.length) % TABS.length;
+    else if (event.key === "Home") target = 0;
+    else if (event.key === "End") target = TABS.length - 1;
+    else return;
+    event.preventDefault();
+    setActiveTab(TABS[target].id);
+    tabRefs.current[target]?.focus();
+  };
+
+  return <div
+    className="modal-backdrop tower-module-settings-backdrop"
+    role="presentation"
+    onMouseDown={(event) => { if (isPrimaryButton(event)) props.onClose(); }}
+  >
+    <section
+      className="tower-module-settings-dialog"
+      ref={dialogRef}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby={`${idPrefix}-title`}
+      data-tower-module-settings="true"
+      tabIndex={-1}
+      onKeyDown={(event) => {
+        if (!shortcutMatches(event.nativeEvent, "help", useShortcutStore.getState().bindings)) {
+          event.stopPropagation();
+        }
+      }}
+      onMouseDown={(event) => event.stopPropagation()}
+    >
+      <header className="dialog-header mosa-dialog-header">
+        <div className="mosa-dialog-title">
+          <Settings2 size={18} aria-hidden="true" />
+          <h2 id={`${idPrefix}-title`}>模块设置</h2>
+        </div>
+        <button className="icon-button" type="button" title="关闭" aria-label="关闭" onClick={props.onClose}><X size={18} /></button>
+      </header>
+
+      <div className="mosa-tabs" role="tablist" aria-label="模块设置分类">
+        {TABS.map((tab, index) => {
+          const Icon = tab.icon;
+          return <button
+            key={tab.id}
+            ref={(element) => { tabRefs.current[index] = element; }}
+            id={`${idPrefix}-tab-${tab.id}`}
+            type="button"
+            role="tab"
+            aria-selected={activeTab === tab.id}
+            aria-controls={`${idPrefix}-panel-${tab.id}`}
+            tabIndex={activeTab === tab.id ? 0 : -1}
+            data-mosa-tab={tab.id}
+            onClick={() => setActiveTab(tab.id)}
+            onKeyDown={(event) => activateAdjacentTab(event, index)}
+          ><Icon size={15} aria-hidden="true" /><span>{tab.label}</span></button>;
+        })}
+      </div>
+
+      <div className="mosa-dialog-body">
+        <div
+          id={`${idPrefix}-panel-${activeTab}`}
+          role="tabpanel"
+          aria-labelledby={`${idPrefix}-tab-${activeTab}`}
+          data-mosa-panel={activeTab}
+        >
+          {activeTab === "spending" ? <SpendingPane draft={draft} onChange={setDraft} /> : null}
+          {activeTab === "income" ? <AttributePane type={2} idPrefix={idPrefix} draft={draft} onChange={setDraft} /> : null}
+          {activeTab === "experience" ? <ExperiencePane draft={draft} onChange={setDraft} /> : null}
+          {activeTab === "general" ? <AttributePane type={4} idPrefix={idPrefix} draft={draft} onChange={setDraft} /> : null}
+        </div>
+      </div>
+
+      {cardModesConflict ? <p className="mosa-validation-error mosa-dialog-validation" role="alert">
+        随机卡牌与指定卡牌不可同时启用，请在消费设置中选择一种。
+      </p> : null}
+
+      <footer className="dialog-footer">
+        <button className="secondary-command" type="button" onClick={props.onClose}>取消</button>
+        <button
+          className="primary-command"
+          type="button"
+          disabled={duplicates.size > 0 || cardModesConflict}
+          onClick={() => {
+            if (props.onApply(cloneMosaSettings(draft)) !== false) props.onClose();
+          }}
+        >应用</button>
+      </footer>
+    </section>
+  </div>;
+}

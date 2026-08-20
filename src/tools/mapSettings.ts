@@ -54,6 +54,7 @@ export const GAME_MODE_OPTIONS: MapSettingChoice[] = [
   { value: 36, label: "晶源追击" },
   { value: 23, label: "炸弹派对" },
   { value: 39, label: "团队跑酷" },
+  { value: 21, label: "推塔射击" },
 ];
 
 /** `Switch_FloorType`, index = `groundNameIndex`. */

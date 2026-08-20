@@ -1,6 +1,6 @@
 use crate::binary::{Error, ErrorCode, Reader, Result, Writer};
 use crate::map::{Group as MapGroup, Limits, Links as MapLinks};
-use crate::scene::{Bounds, CompileOutput};
+use crate::scene::{Bounds, CompileOutput, CustomParamValues};
 use crate::writer::{
     self, ActorEdit, ActorSpec, AxisAlignedBatch, Batch, BlankOptions, BlockBatch, BoxBatch,
     BuildOutput, EditPlan, HeaderPatch, ItemParam, LinkGroup, Links, OrientedBoxBatch, PlateBatch,
@@ -8,7 +8,7 @@ use crate::writer::{
 };
 
 const MAGIC: &[u8; 4] = b"UGCW";
-const VERSION: u16 = 1;
+const VERSION: u16 = 2;
 const HEADER_SIZE: usize = 12;
 const COMPILE_REQUEST: u8 = 0x01;
 const BLANK_BATCH_REQUEST: u8 = 0x02;
@@ -207,6 +207,15 @@ fn read_f64_list(reader: &mut Reader<'_>) -> Result<Vec<f64>> {
     Ok(values)
 }
 
+fn read_u32_list(reader: &mut Reader<'_>) -> Result<Vec<u32>> {
+    let count = limited_count(reader, MAX_PROTOCOL_ENTRIES, 4)?;
+    let mut values = reserved_vec(count)?;
+    for _ in 0..count {
+        values.push(reader.read_u32()?);
+    }
+    Ok(values)
+}
+
 fn read_f64_3(reader: &mut Reader<'_>) -> Result<[f64; 3]> {
     Ok([reader.read_f64()?, reader.read_f64()?, reader.read_f64()?])
 }
@@ -321,11 +330,11 @@ fn read_actor(reader: &mut Reader<'_>) -> Result<ActorSpec> {
     let transform = read_transform(reader)?;
     let item_id = reader.read_f64()?;
     let mask = reader.read_u8()?;
-    if mask & !0x07 != 0 {
+    if mask & !0x0f != 0 {
         return Err(Error::new(
             ErrorCode::InvalidArgument,
             i64::from(mask),
-            0x07,
+            0x0f,
         ));
     }
     Ok(ActorSpec {
@@ -343,6 +352,11 @@ fn read_actor(reader: &mut Reader<'_>) -> Result<ActorSpec> {
         },
         params: if mask & 4 != 0 {
             Some(read_f64_list(reader)?)
+        } else {
+            None
+        },
+        raw_param_bits: if mask & 8 != 0 {
+            Some(read_u32_list(reader)?)
         } else {
             None
         },
@@ -382,11 +396,11 @@ fn read_actor_edits(reader: &mut Reader<'_>) -> Result<Vec<ActorEdit>> {
     for _ in 0..count {
         let index = reader.read_f64()?;
         let mask = reader.read_u8()?;
-        if mask & !0x1f != 0 {
+        if mask & !0x3f != 0 {
             return Err(Error::new(
                 ErrorCode::InvalidArgument,
                 i64::from(mask),
-                0x1f,
+                0x3f,
             ));
         }
         edits.push(ActorEdit {
@@ -413,6 +427,11 @@ fn read_actor_edits(reader: &mut Reader<'_>) -> Result<Vec<ActorEdit>> {
             },
             params: if mask & 16 != 0 {
                 Some(read_f64_list(reader)?)
+            } else {
+                None
+            },
+            raw_param_bits: if mask & 32 != 0 {
+                Some(read_u32_list(reader)?)
             } else {
                 None
             },
@@ -600,12 +619,29 @@ fn compile_response(output: CompileOutput) -> core::result::Result<Vec<u8>, Boun
         })?)?;
         for (index, values) in &output.custom_params {
             response.write_u32(*index)?;
+            response.write_u8(match values {
+                CustomParamValues::Floats(_) => 0,
+                CustomParamValues::FloatBits(_) => 1,
+            })?;
+            let value_count = match values {
+                CustomParamValues::Floats(values) => values.len(),
+                CustomParamValues::FloatBits(values) => values.len(),
+            };
             response.write_u32(
-                u32::try_from(values.len())
-                    .map_err(|_| Error::new(ErrorCode::SizeOverflow, as_i64(values.len()), 0))?,
+                u32::try_from(value_count)
+                    .map_err(|_| Error::new(ErrorCode::SizeOverflow, as_i64(value_count), 0))?,
             )?;
-            for value in values {
-                response.write_f32(*value)?;
+            match values {
+                CustomParamValues::Floats(values) => {
+                    for value in values {
+                        response.write_f32(*value)?;
+                    }
+                }
+                CustomParamValues::FloatBits(values) => {
+                    for value in values {
+                        response.write_u32(*value)?;
+                    }
+                }
             }
         }
         write_blob(&mut response, &output.actors)?;

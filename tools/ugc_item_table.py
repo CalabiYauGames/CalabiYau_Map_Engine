@@ -82,6 +82,7 @@ MAX_BLUEPRINT_SUPER_DEPTH = 64
 # so silently assigning it the common mode would corrupt authored transforms.
 NATIVE_TRANSFORM_MODES = {
     "/Script/PMGame.CyUGCAttributeActor": 2,
+    "/Script/PMGame.CyMosaSettingActor": 1,
     "/Script/PMGame.PMUGCSlideActor": 1,
     "/Script/PMGame.PMUGCTriggerActor": 3,
     "/Script/UGC.UGCAtomActor": 1,
@@ -312,7 +313,7 @@ def read_param_scale(
     template is `FX_PaoTai_AttackRange` -- the attack-range ring -- while the
     tower body hangs off the native root and keeps its size.
 
-    Returns None for the 149 items that scale nothing, which is the common path.
+    Returns None for items that scale nothing, which is the common path.
     """
 
     if not blueprint:
@@ -617,8 +618,8 @@ def read_item_table(
     items: list[UGCItem] = []
     seen: set[int] = set()
     for row_name, row in _iter_rows(reader, names, row_count):
-        # The row name is a stale CSV import artifact: 132 of the 150 shipped
-        # rows disagree with their Id column.  UGCItemProxy.lua keys its config
+        # The row name is a stale CSV import artifact; shipped rows can
+        # disagree with their Id column.  UGCItemProxy.lua keys its config
         # by `tostring(itemInfo.Id)`, and the ST_UGCItem keys follow Id too, so
         # Id is the identifier that `.data` actor records refer to.
         item_id = _int_value(row.get("Id"), default=-1)
@@ -700,10 +701,11 @@ def load_item_catalog(paks_root: Path | str) -> tuple[UGCItem, ...]:
     the game crash on load, so a missing one fails the bake.
 
     Each row's Blueprint is then opened for its relationship columns. That is
-    150 extra packages, and it is worth it: an item's partner and child IDs are
-    declared only there, and a writer that does not know them produces half a
-    传送门. An unreadable Blueprint fails the bake rather than being skipped --
-    all 150 shipped ones resolve, so a failure means the pak is wrong.
+    one extra package per row, and it is worth it: an item's partner and child
+    IDs are declared only there, and a writer that does not know them produces
+    half a 传送门. An unreadable Blueprint fails the bake rather than being
+    skipped -- all shipped rows are expected to resolve, so a failure means the
+    pak is wrong.
     """
 
     root = Path(paks_root)
@@ -842,9 +844,9 @@ def catalog_as_json(
         "sourceSha256": source_sha256,
         "itemCount": len(items),
         "items": [item.as_json() for item in items],
-        # Every attribute, not only the referenced ones: the list is 29 rows and
-        # an item's `customProperty` is the index into it, so a catalog missing
-        # one would leave a control the panel cannot label.
+        # Every attribute, not only the referenced ones: an item's
+        # `customProperty` is the index into this list, so a catalog missing one
+        # would leave a control the panel cannot label.
         "attributes": [attribute.as_json() for attribute in attributes],
     }
 

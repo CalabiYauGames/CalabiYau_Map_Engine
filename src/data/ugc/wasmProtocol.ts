@@ -23,7 +23,7 @@ import type {
 
 const FRAME_MAGIC = Uint8Array.of(0x55, 0x47, 0x43, 0x57); // "UGCW"
 const FRAME_HEADER_SIZE = 12;
-const FRAME_VERSION = 1;
+const FRAME_VERSION = 2;
 const WRITER_PAGE_SIZE = 64 * 1024;
 
 export const WASM_PROTOCOL_VERSION = FRAME_VERSION;
@@ -470,11 +470,18 @@ function writeActors(writer: BinaryWriter, actors: readonly ActorSpec[]): void {
 function writeActor(writer: BinaryWriter, actor: ActorSpec): void {
   writeTransform(writer, actor.transform);
   writer.writeF64(actor.itemId);
-  const mask = (actor.actorId !== undefined ? 1 : 0) | (actor.color !== null ? 2 : 0) | (actor.params !== undefined ? 4 : 0);
+  if (actor.rawParamBits !== undefined && (actor.color !== null || actor.params !== undefined)) {
+    throw new RangeError("raw actor parameters cannot be combined with dye or custom parameters");
+  }
+  const mask = (actor.actorId !== undefined ? 1 : 0)
+    | (actor.color !== null ? 2 : 0)
+    | (actor.params !== undefined ? 4 : 0)
+    | (actor.rawParamBits !== undefined ? 8 : 0);
   writer.writeU8(mask);
   if (actor.actorId !== undefined) writer.writeF64(actor.actorId);
   if (actor.color !== null) writeNumber3(writer, actor.color);
   if (actor.params !== undefined) writeNumberList(writer, actor.params);
+  if (actor.rawParamBits !== undefined) writeU32List(writer, actor.rawParamBits);
 }
 
 function writeTransform(writer: BinaryWriter, transform: TransformSpec): void {
@@ -513,6 +520,11 @@ function writeNumberList(writer: BinaryWriter, values: readonly number[]): void 
   for (const value of values) writer.writeF64(value);
 }
 
+function writeU32List(writer: BinaryWriter, values: readonly number[]): void {
+  writer.writeU32(values.length);
+  for (const value of values) writer.writeU32(value);
+}
+
 function writeLinks(writer: BinaryWriter, links: MapLinks): void {
   writer.writeU32(links.pairs.length);
   for (const [first, second] of links.pairs) {
@@ -545,18 +557,23 @@ function writeActorEdits(writer: BinaryWriter, edits: readonly ActorEditSpec[]):
   writer.writeU32(edits.length);
   for (const edit of edits) {
     writer.writeF64(edit.index);
+    if (edit.rawParamBits !== undefined && (edit.color !== undefined || edit.params !== undefined)) {
+      throw new RangeError("raw actor parameters cannot be combined with dye or custom parameters");
+    }
     const mask =
       (edit.transform !== undefined ? 1 : 0) |
       (edit.itemId !== undefined ? 2 : 0) |
       (edit.actorId !== undefined ? 4 : 0) |
       (edit.color !== undefined ? 8 : 0) |
-      (edit.params !== undefined ? 16 : 0);
+      (edit.params !== undefined ? 16 : 0) |
+      (edit.rawParamBits !== undefined ? 32 : 0);
     writer.writeU8(mask);
     if (edit.transform !== undefined) writeTransform(writer, edit.transform);
     if (edit.itemId !== undefined) writer.writeF64(edit.itemId);
     if (edit.actorId !== undefined) writer.writeF64(edit.actorId);
     if (edit.color !== undefined) writeNumber3(writer, edit.color);
     if (edit.params !== undefined) writeNumberList(writer, edit.params);
+    if (edit.rawParamBits !== undefined) writeU32List(writer, edit.rawParamBits);
   }
 }
 
@@ -657,10 +674,25 @@ function readLinks(reader: BinaryReader): MapLinks {
 }
 
 function readCustomParams(reader: BinaryReader): SceneManifest["customParams"] {
-  return Array.from({ length: reader.readU32("custom parameter actor count") }, () => ({
-    index: reader.readU32("custom parameter actor index"),
-    values: Array.from({ length: reader.readU32("custom parameter count") }, () => reader.readF32("custom parameter")),
-  }));
+  return Array.from({ length: reader.readU32("custom parameter actor count") }, () => {
+    const index = reader.readU32("custom parameter actor index");
+    const encoding = reader.readU8("custom parameter encoding");
+    const count = reader.readU32("custom parameter count");
+    if (encoding === 0) {
+      return {
+        index,
+        values: Array.from({ length: count }, () => reader.readF32("custom parameter")),
+      };
+    }
+    if (encoding === 1) {
+      return {
+        index,
+        values: Array.from({ length: count }, () => reader.readU32("raw custom parameter word")),
+        encoding: "float32-bits" as const,
+      };
+    }
+    throw new WasmProtocolError(`unsupported custom parameter encoding ${encoding}`);
+  });
 }
 
 export function decodeCompileResponse(

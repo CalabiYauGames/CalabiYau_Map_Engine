@@ -16,9 +16,9 @@ export interface ItemLookup {
   /**
    * The floats each item's record carries after its dye, for the writer.
    *
-   * Only the items that have any are in here -- 16 of the 150 shipped rows --
-   * so a missing ItemID means "the dye is the whole array", which is the truth
-   * for every other item and the safe answer for a catalog that failed to load.
+   * Only items that have custom defaults are in here, so a missing ItemID means
+   * "the dye is the whole array", which is the truth for every other item and
+   * the safe answer for a catalog that failed to load.
    */
   itemParams: ItemParamTable;
   /** The gameplay attributes an item's `customProperty` indexes into. */

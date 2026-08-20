@@ -19,7 +19,7 @@ const bind = (code: string, options: Partial<Omit<ShortcutBinding, "code">> = {}
 
 /** Commands backed by keyboard handlers. Pointer gestures remain reference-only. */
 export const DEFAULT_SHORTCUT_BINDINGS = {
-  help: [bind("F2")],
+  help: [bind("F1")],
   "edit-mode": [bind("KeyE", { primary: true })],
   home: [bind("Home")],
   "viewer-focus": [bind("KeyF")],
@@ -56,6 +56,8 @@ export const DEFAULT_SHORTCUT_BINDINGS = {
   "editor-move-backward": [bind("ArrowDown")],
   "editor-move-up": [bind("PageUp")],
   "editor-move-down": [bind("PageDown")],
+  "selection-parameters": [bind("KeyG")],
+  "tower-module-settings": [bind("KeyV")],
   "region-apply": [bind("Enter"), bind("NumpadEnter")],
   "tree-open": [bind("Enter")],
   "tree-rename": [bind("F2")],
@@ -80,6 +82,9 @@ const MODIFIER_CODES = new Set([
 ]);
 const HOLD_RESERVED_CODES = new Set(["ControlLeft", "ControlRight", "MetaLeft", "MetaRight"]);
 const BROWSER_RESERVED_CODES = new Set(["F11", "F12", "Tab"]);
+const OPTIONAL_MIGRATED_COMMANDS = new Set<ShortcutCommandId>([
+  "selection-parameters", "tower-module-settings",
+]);
 
 function cloneDefaults(): ShortcutBindings {
   return Object.fromEntries(COMMAND_IDS.map((id) => [id, DEFAULT_SHORTCUT_BINDINGS[id].map((binding) => ({ ...binding }))])) as unknown as ShortcutBindings;
@@ -98,7 +103,9 @@ export function sanitizeShortcutBindings(value: unknown): ShortcutBindings {
   const incoming = value as Partial<Record<ShortcutCommandId, unknown>>;
   for (const id of COMMAND_IDS) {
     const bindings = incoming[id];
-    if (Array.isArray(bindings) && bindings.length > 0 && bindings.every(validBinding)) {
+    if (Array.isArray(bindings)
+      && (bindings.length > 0 || OPTIONAL_MIGRATED_COMMANDS.has(id))
+      && bindings.every(validBinding)) {
       result[id] = bindings.map((binding) => ({ ...binding }));
     }
   }
@@ -158,8 +165,8 @@ function sameBinding(left: ShortcutBinding, right: ShortcutBinding): boolean {
  * Commands that already own a replacement chord.
  *
  * Some defaults deliberately overlap across mutually exclusive contexts (for
- * example F2 help and file-tree rename). Keep those established pairs valid,
- * while rejecting new overlaps introduced by editing.
+ * example editor and file-tree clipboard commands). Keep those established
+ * pairs valid, while rejecting new overlaps introduced by editing.
  */
 export function shortcutBindingConflicts(
   command: ShortcutCommandId,
@@ -170,7 +177,11 @@ export function shortcutBindingConflicts(
     if (other === command || !bindings[other].some((current) => sameBinding(current, binding))) return false;
     const isDefaultPair = DEFAULT_SHORTCUT_BINDINGS[command].some((current) => sameBinding(current, binding))
       && DEFAULT_SHORTCUT_BINDINGS[other].some((current) => sameBinding(current, binding));
-    return !isDefaultPair;
+    const isLegacyHelpPair = sameBinding(binding, OLD_HELP_DEFAULT)
+      && new Set([command, other]).size === 2
+      && [command, other].includes("help")
+      && [command, other].includes("tree-rename");
+    return !isDefaultPair && !isLegacyHelpPair;
   });
 }
 
@@ -251,6 +262,51 @@ interface ShortcutState {
   resetAll(): void;
 }
 
+const OLD_HELP_DEFAULT: ShortcutBinding = bind("F2");
+
+function isOldHelpDefault(value: unknown): boolean {
+  return Array.isArray(value)
+    && value.length === 1
+    && validBinding(value[0])
+    && sameBinding(value[0], OLD_HELP_DEFAULT);
+}
+
+/** Upgrade the former F2 help default without rewriting user-chosen bindings. */
+export function migrateShortcutState(persistedState: unknown, version: number): unknown {
+  if (version >= 2 || !persistedState || typeof persistedState !== "object") return persistedState;
+  const state = persistedState as { bindings?: unknown };
+  if (!state.bindings || typeof state.bindings !== "object") return persistedState;
+  const bindings = state.bindings as Record<string, unknown>;
+  const migrated = Object.fromEntries(Object.entries(bindings).map(([command, entries]) => [
+    command,
+    Array.isArray(entries) ? entries.map((entry) => validBinding(entry) ? { ...entry } : entry) : entries,
+  ])) as Record<string, unknown>;
+  let changed = false;
+  const usedByLegacyCommand = (binding: ShortcutBinding, except: string): boolean => Object.entries(bindings)
+    .some(([command, entries]) => command !== except
+      && Array.isArray(entries)
+      && entries.some((entry) => validBinding(entry) && sameBinding(entry, binding)));
+
+  if (isOldHelpDefault(bindings.help)
+    && !usedByLegacyCommand(DEFAULT_SHORTCUT_BINDINGS.help[0], "help")) {
+    migrated.help = DEFAULT_SHORTCUT_BINDINGS.help.map((binding) => ({ ...binding }));
+    changed = true;
+  }
+  for (const command of OPTIONAL_MIGRATED_COMMANDS) {
+    if (command in bindings) continue;
+    const defaults = DEFAULT_SHORTCUT_BINDINGS[command];
+    migrated[command] = defaults.some((binding) => usedByLegacyCommand(binding, command))
+      ? []
+      : defaults.map((binding) => ({ ...binding }));
+    changed = true;
+  }
+  if (!changed) return persistedState;
+  return {
+    ...state,
+    bindings: migrated,
+  };
+}
+
 export const useShortcutStore = create<ShortcutState>()(
   persist(
     (set) => ({
@@ -267,7 +323,8 @@ export const useShortcutStore = create<ShortcutState>()(
     }),
     {
       name: "map-engine.shortcuts.v1",
-      version: 1,
+      version: 2,
+      migrate: migrateShortcutState,
       partialize: (state) => ({ bindings: state.bindings }),
       merge: (persisted, current) => ({
         ...current,

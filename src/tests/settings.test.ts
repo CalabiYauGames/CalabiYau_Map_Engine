@@ -61,6 +61,12 @@ describe("viewer settings", () => {
     expect(sanitizeSettings({ gpuAcceleration: false }).gpuAcceleration).toBe(false);
   });
 
+  it("uses the requested default render settings", () => {
+    expect(DEFAULT_SETTINGS.shadowResolution).toBe(0);
+    expect(DEFAULT_SETTINGS.ambientOcclusion).toBe(true);
+    expect(DEFAULT_SETTINGS.screenSpaceReflections).toBe(true);
+  });
+
   it("accepts only #rrggbb colours, normalised to lower case", () => {
     expect(sanitizeSettings({ backgroundColor: "#1A2B3C" }).backgroundColor).toBe("#1a2b3c");
     expect(sanitizeSettings({ backgroundColor: "red" }).backgroundColor).toBe(DEFAULT_SETTINGS.backgroundColor);

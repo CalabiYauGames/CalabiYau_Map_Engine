@@ -21,7 +21,7 @@ const EDITABLE_SECTIONS: ShortcutSection[] = [{
   id: "global",
   title: "全局",
   entries: [
-    { id: "help", command: "help", keys: ["F2"], action: "查看键位" },
+    { id: "help", command: "help", keys: ["F1"], action: "查看键位" },
     { id: "viewer-focus", command: "viewer-focus", keys: ["F"], action: "聚焦选中 Actor" },
   ],
 }];
@@ -157,7 +157,7 @@ describe("keyboard help", () => {
       key: "f", code: "KeyF", bubbles: true, cancelable: true,
     })));
 
-    expect(useShortcutStore.getState().bindings.help).toEqual([{ code: "F2", primary: false, alt: false, shift: false }]);
+    expect(useShortcutStore.getState().bindings.help).toEqual([{ code: "F1", primary: false, alt: false, shift: false }]);
     expect(binding.textContent).toContain("请按新键位");
     expect(holder.querySelector('[role="alert"]')?.textContent).toContain("聚焦选中 Actor");
     expect(holder.querySelector('[role="alert"]')?.textContent).toContain("请按其他键位");

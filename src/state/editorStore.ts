@@ -4,7 +4,7 @@ import type { MapGrid } from "../data/mapGrid";
 import type { ActorCustomParams, MapLinks } from "../api/contracts";
 import { DEFAULT_PAINT_ITEM_ID } from "../tools/imageMap/paintBlocks";
 import type { Cell, CellBox } from "../editor/cells";
-import { DEFAULT_DYE_COLOR, type PersistentTransformMode } from "../editor/actors";
+import { DEFAULT_DYE_COLOR, MOSA_SETTINGS_ITEM_ID, type PersistentTransformMode } from "../editor/actors";
 import {
   DEFAULT_PLACE_BRUSH_POLICY,
   defaultBrushSettings,
@@ -244,6 +244,21 @@ function withRecent(recent: number[], itemId: number): number[] {
   return [itemId, ...recent.filter((id) => id !== itemId)].slice(0, RECENT_LIMIT);
 }
 
+function placeableItemId(value: unknown): number {
+  return typeof value === "number" && Number.isInteger(value)
+    && value >= 0 && value <= 0xffff && value !== MOSA_SETTINGS_ITEM_ID
+    ? value
+    : DEFAULT_PAINT_ITEM_ID;
+}
+
+function placeableRecentItemIds(value: unknown): number[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((itemId): itemId is number => (
+    typeof itemId === "number" && Number.isInteger(itemId)
+      && itemId >= 0 && itemId <= 0xffff && itemId !== MOSA_SETTINGS_ITEM_ID
+  )).slice(0, RECENT_LIMIT);
+}
+
 /**
  * The editor's own state.
  *
@@ -430,7 +445,10 @@ export const useEditorStore = create<EditorState>()(
           });
       },
       setTool: (tool) => set({ tool, pendingPair: null, connecting: null }),
-      setItemId: (itemId) => set((state) => ({ itemId, recentItemIds: withRecent(state.recentItemIds, itemId) })),
+      setItemId: (itemId) => set((state) => {
+        const nextItemId = placeableItemId(itemId);
+        return { itemId: nextItemId, recentItemIds: withRecent(state.recentItemIds, nextItemId) };
+      }),
       setColor: (color) => set({ color }),
       setRotationIndex: (rotationIndex) => set({ rotationIndex: ((rotationIndex % 4) + 4) % 4 }),
       rotatePlacement: (quarterTurns) => set((state) => ({ rotationIndex: ((state.rotationIndex + quarterTurns) % 4 + 4) % 4 })),
@@ -512,6 +530,8 @@ export const useEditorStore = create<EditorState>()(
         return {
           ...current,
           ...saved,
+          itemId: placeableItemId(saved.itemId),
+          recentItemIds: placeableRecentItemIds(saved.recentItemIds),
           buildHeight: normalizeBuildPlaneValue(saved.buildHeight),
           buildX: normalizeBuildPlaneValue(saved.buildX),
           brushes: {

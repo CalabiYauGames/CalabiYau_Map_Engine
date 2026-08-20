@@ -27,7 +27,7 @@ function conflictMessage(
   return `${prefix}：已用于“${actions.join("”、“")}”，请按其他键位`;
 }
 
-/** The complete keyboard and pointer reference, reached globally with F2. */
+/** The complete keyboard and pointer reference, reached globally with F1. */
 export function KeyboardHelpDialog({ open, sections, onClose }: KeyboardHelpDialogProps) {
   const dialogRef = useRef<HTMLElement>(null);
   const returnFocusRef = useRef<HTMLElement | null>(null);

@@ -6,6 +6,7 @@ use crate::map::{self, Limits, Map};
 
 const FILE_VERSION: i32 = 7;
 const PARAM_COUNT: usize = 3;
+const MOSA_SETTINGS_ITEM_ID: u16 = 999;
 const MAX_ACTOR_COUNT: usize = i32::MAX as usize;
 
 /// Numeric details carried in `Error.a` when writer validation fails.
@@ -209,6 +210,8 @@ pub struct ActorSpec {
     pub color: Option<[f64; 3]>,
     /// Everything after the three dye floats.
     pub params: Option<Vec<f64>>,
+    /// Complete native float32 words, mutually exclusive with dye/params.
+    pub raw_param_bits: Option<Vec<u32>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -219,6 +222,7 @@ pub struct ActorEdit {
     pub actor_id: Option<f64>,
     pub color: Option<[f64; 3]>,
     pub params: Option<Vec<f64>>,
+    pub raw_param_bits: Option<Vec<u32>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -645,6 +649,10 @@ fn dye_params(color: Option<&[f64; 3]>, tail: &[f64], detail: i64) -> Result<Vec
     Ok(params)
 }
 
+fn complete_param_bits(values: &[u32]) -> Vec<f32> {
+    values.iter().map(|value| f32::from_bits(*value)).collect()
+}
+
 fn actor_id(spec: &ActorSpec, detail: i64) -> Result<i32> {
     spec.actor_id
         .map(|value| int32(value, detail))
@@ -660,8 +668,15 @@ fn write_actor_spec(
 ) -> Result<i32> {
     let item_id = uint16(spec.item_id, detail)?;
     let actor_id = actor_id(spec, detail)?;
-    let tail = spec.params.as_deref().or(fallback_tail).unwrap_or(&[]);
-    let params = dye_params(spec.color.as_ref(), tail, detail)?;
+    let params = if let Some(raw) = spec.raw_param_bits.as_deref() {
+        if spec.color.is_some() || spec.params.is_some() {
+            return Err(invalid(WriterFault::ConflictingEdit, detail));
+        }
+        complete_param_bits(raw)
+    } else {
+        let tail = spec.params.as_deref().or(fallback_tail).unwrap_or(&[]);
+        dye_params(spec.color.as_ref(), tail, detail)?
+    };
     write_transform(writer, &spec.transform, detail)?;
     write_actor_tail(writer, item_id, actor_id, 0, &params)?;
     Ok(actor_id)
@@ -951,9 +966,24 @@ fn repaired_params(params: &[f32]) -> Vec<f32> {
     }
 }
 
-fn edited_params(source: &[f32], edit: &ActorEdit, detail: i64) -> Result<Vec<f32>> {
+fn edited_params(
+    source: &[f32],
+    edit: &ActorEdit,
+    detail: i64,
+    preserve_raw_source: bool,
+) -> Result<Vec<f32>> {
+    if let Some(raw) = edit.raw_param_bits.as_deref() {
+        if edit.color.is_some() || edit.params.is_some() {
+            return Err(invalid(WriterFault::ConflictingEdit, detail));
+        }
+        return Ok(complete_param_bits(raw));
+    }
     if edit.color.is_none() && edit.params.is_none() {
-        return Ok(repaired_params(source));
+        return Ok(if preserve_raw_source {
+            source.to_vec()
+        } else {
+            repaired_params(source)
+        });
     }
     let repaired = repaired_params(source);
     let tail = if let Some(values) = &edit.params {
@@ -1015,7 +1045,12 @@ fn write_edited_actor(
         .map(|value| int32(value, detail))
         .transpose()?
         .unwrap_or(source.actor_id);
-    let params = edited_params(&source.params, edit, detail)?;
+    let params = edited_params(
+        &source.params,
+        edit,
+        detail,
+        source.item_id == MOSA_SETTINGS_ITEM_ID,
+    )?;
     write_actor_tail(writer, item_id, actor_id, source.unknown_value, &params)?;
     Ok(actor_id)
 }
@@ -1191,7 +1226,9 @@ pub fn apply_edits(source: &[u8], plan: &EditPlan, limits: &Limits) -> Result<Bu
         }
         let actor_id = if let Some(edit) = edits.get(&actor_index) {
             write_edited_actor(&mut payload, &map, actor_index, edit)?
-        } else if map.actors[actor_index].params.len() < PARAM_COUNT {
+        } else if map.actors[actor_index].item_id != MOSA_SETTINGS_ITEM_ID
+            && map.actors[actor_index].params.len() < PARAM_COUNT
+        {
             repaired_count += 1;
             write_repaired_actor(&mut payload, &map, actor_index)?
         } else {
@@ -1260,6 +1297,20 @@ mod tests {
         })
     }
 
+    fn mosa_actor(raw_param_bits: Vec<u32>) -> ActorSpec {
+        ActorSpec {
+            transform: TransformSpec::Compact {
+                cell: [0.0, 0.0, 0.0],
+                rotation_index: 0.0,
+            },
+            item_id: 999.0,
+            actor_id: Some(7.0),
+            color: None,
+            params: None,
+            raw_param_bits: Some(raw_param_bits),
+        }
+    }
+
     #[test]
     fn blank_batch_round_trips_all_actor_fields() {
         let built = build_blank_batches(
@@ -1297,6 +1348,7 @@ mod tests {
             actor_id: None,
             color: None,
             params: None,
+            raw_param_bits: None,
         };
         let built = build_blank_actors(
             &[actor],
@@ -1373,6 +1425,7 @@ mod tests {
                 actor_id: Some(40.0),
                 color: None,
                 params: None,
+                raw_param_bits: None,
             }],
             &BlankOptions::default(),
             &[],
@@ -1439,6 +1492,103 @@ mod tests {
     }
 
     #[test]
+    fn raw_float_words_round_trip_when_building_and_editing() {
+        let initial = vec![0xffff_ffff, 0x7f80_0001, 0x8000_0000, 0xff80_0000];
+        let source = build_blank_actors(
+            &[mosa_actor(initial.clone())],
+            &BlankOptions::default(),
+            &[],
+            &Links::default(),
+        )
+        .expect("raw source");
+        let parsed = map::parse(&source.bytes, &Limits::default()).expect("parse raw source");
+        assert_eq!(
+            parsed.actors[0]
+                .params
+                .iter()
+                .map(|value| value.to_bits())
+                .collect::<Vec<_>>(),
+            initial
+        );
+
+        let replacement = vec![0x0000_0000, 0x8000_0000, 0x7fc0_1234, 0xffff_ffff];
+        let edited = apply_edits(
+            &source.bytes,
+            &EditPlan {
+                edited: Some(vec![ActorEdit {
+                    index: 0.0,
+                    transform: None,
+                    item_id: None,
+                    actor_id: None,
+                    color: None,
+                    params: None,
+                    raw_param_bits: Some(replacement.clone()),
+                }]),
+                ..EditPlan::default()
+            },
+            &Limits::default(),
+        )
+        .expect("replace raw words");
+        let parsed = map::parse(&edited.bytes, &Limits::default()).expect("parse raw edit");
+        assert_eq!(
+            parsed.actors[0]
+                .params
+                .iter()
+                .map(|value| value.to_bits())
+                .collect::<Vec<_>>(),
+            replacement
+        );
+    }
+
+    #[test]
+    fn short_mosa_params_survive_unrelated_saves_without_repair() {
+        let words = vec![0xffff_ffff];
+        let source = build_blank_actors(
+            &[mosa_actor(words.clone())],
+            &BlankOptions::default(),
+            &[],
+            &Links::default(),
+        )
+        .expect("short MOSA source");
+
+        let untouched = apply_edits(&source.bytes, &EditPlan::default(), &Limits::default())
+            .expect("unrelated save");
+        assert_eq!(untouched.bytes, source.bytes);
+        assert_eq!(untouched.repaired_count, Some(0));
+
+        let transformed = apply_edits(
+            &source.bytes,
+            &EditPlan {
+                edited: Some(vec![ActorEdit {
+                    index: 0.0,
+                    transform: Some(TransformSpec::Compact {
+                        cell: [1.0, 2.0, 3.0],
+                        rotation_index: 1.0,
+                    }),
+                    item_id: None,
+                    actor_id: None,
+                    color: None,
+                    params: None,
+                    raw_param_bits: None,
+                }]),
+                ..EditPlan::default()
+            },
+            &Limits::default(),
+        )
+        .expect("transform short MOSA actor");
+        let parsed = map::parse(&transformed.bytes, &Limits::default()).expect("parse transform");
+        assert_eq!(
+            parsed.actors[0]
+                .params
+                .iter()
+                .map(|value| value.to_bits())
+                .collect::<Vec<_>>(),
+            words
+        );
+        assert_eq!(transformed.repaired_count, Some(0));
+    }
+
+    #[test]
     fn edit_repaints_and_keeps_custom_tail() {
         let source = build_blank_batches(
             &[one_block()],
@@ -1459,6 +1609,7 @@ mod tests {
                     actor_id: None,
                     color: Some([0.0, 128.0, 255.0]),
                     params: None,
+                    raw_param_bits: None,
                 }]),
                 ..EditPlan::default()
             },
@@ -1483,6 +1634,7 @@ mod tests {
             actor_id: Some(10.0),
             color: None,
             params: None,
+            raw_param_bits: None,
         }];
         let error = build_blank_actors(
             &actors,
