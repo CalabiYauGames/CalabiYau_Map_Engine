@@ -6,6 +6,7 @@ import { encodeOverlay } from "../editor/overlay";
 import {
   ByteBudgetHistory,
   HISTORY_COMMAND_BUDGET_BYTES,
+  HISTORY_ENTRY_LIMIT,
   HISTORY_TOTAL_BUDGET_BYTES,
   PackedEditCommand,
   type HistoryLimits,
@@ -39,6 +40,7 @@ describe("packed edit commands", () => {
     expect(model.historyLimits).toMatchObject({
       totalBytes: HISTORY_TOTAL_BUDGET_BYTES,
       commandBytes: HISTORY_COMMAND_BUDGET_BYTES,
+      maxEntries: HISTORY_ENTRY_LIMIT,
     });
   });
 
@@ -161,6 +163,43 @@ describe("byte-budget history", () => {
     expect(history.redoBytes).toBe(0);
     expect(history.totalBytes).toBe(10);
   });
+
+  it("exposes one complete retained branch and jumps without creating a new one", () => {
+    const history = new ByteBudgetHistory<{ name: string; byteSize: number }>({
+      totalBytes: 100,
+      commandBytes: 100,
+      maxEntries: 200,
+    });
+    history.record(item("first", 4));
+    history.record(item("second", 5));
+    history.record(item("third", 6));
+    history.takeUndo();
+    history.takeUndo();
+    const bytes = history.totalBytes;
+
+    expect(history.cursor).toBe(1);
+    expect(history.length).toBe(3);
+    expect(history.timeline.map(({ cursor, item: entry }) => [cursor, entry.name])).toEqual([
+      [1, "first"],
+      [2, "second"],
+      [3, "third"],
+    ]);
+
+    const replayed: string[] = [];
+    expect(history.jumpTo(3, (entry, direction) => replayed.push(`${direction}:${entry.name}`))).toBe(true);
+    expect(replayed).toEqual(["after:second", "after:third"]);
+    expect(history.cursor).toBe(3);
+    expect(history.totalBytes).toBe(bytes);
+
+    replayed.length = 0;
+    expect(history.jumpTo(0, (entry, direction) => replayed.push(`${direction}:${entry.name}`))).toBe(true);
+    expect(replayed).toEqual(["before:third", "before:second", "before:first"]);
+    expect(history.timeline.map(({ item: entry }) => entry.name)).toEqual(["first", "second", "third"]);
+    expect(history.totalBytes).toBe(bytes);
+    expect(history.jumpTo(-1, () => undefined)).toBe(false);
+    expect(history.jumpTo(4, () => undefined)).toBe(false);
+    expect(history.cursor).toBe(0);
+  });
 });
 
 describe("EditorModel history budgets", () => {
@@ -256,5 +295,64 @@ describe("EditorModel history budgets", () => {
     expect(model.actor(0)).toBeNull();
     expect(model.actor(1)).toBeNull();
     expect(model.actor(2)).toBeNull();
+  });
+
+  it("publishes lightweight state metadata and jumps across the retained branch", () => {
+    const model = modelOf([
+      gridActor([0, 0, 0]),
+      gridActor([1, 0, 0]),
+      gridActor([2, 0, 0]),
+    ], { totalBytes: 2_000, commandBytes: 1_000 });
+    model.erase([0], "first delete");
+    model.erase([1], "second delete");
+    model.erase([2], "third delete");
+    const bytes = model.historyBytes;
+
+    expect(model.historyCursor).toBe(3);
+    expect(model.historyTimeline.map((entry) => [entry.cursor, entry.kind, entry.label])).toEqual([
+      [0, "origin", "历史起点"],
+      [1, "command", "first delete"],
+      [2, "command", "second delete"],
+      [3, "command", "third delete"],
+    ]);
+    expect(model.historyTimeline.slice(1).map((entry) => entry.actorChangeCount)).toEqual([1, 1, 1]);
+
+    expect(model.undo()).toBe(true);
+    expect(model.undo()).toBe(true);
+    model.drainDelta();
+    expect(model.historyCursor).toBe(1);
+    expect(model.historyTimeline).toHaveLength(4);
+
+    expect(model.jumpHistory(3)).toBe(true);
+    expect([0, 1, 2].map((id) => model.actor(id))).toEqual([null, null, null]);
+    expect(model.canRedo).toBe(false);
+    expect(model.historyBytes).toBe(bytes);
+
+    expect(model.jumpHistory(0)).toBe(true);
+    expect([0, 1, 2].every((id) => model.actor(id) !== null)).toBe(true);
+    expect(model.canRedo).toBe(true);
+    expect(model.historyCursor).toBe(0);
+    expect(model.historyTimeline.map((entry) => entry.label)).toEqual([
+      "历史起点", "first delete", "second delete", "third delete",
+    ]);
+    expect(model.historyBytes).toBe(bytes);
+    expect(model.drainDelta()).not.toBeNull();
+  });
+
+  it("refuses to jump while a grouped stroke or edit job command is incomplete", () => {
+    const model = modelOf([gridActor([0, 0, 0])], { totalBytes: 1_000, commandBytes: 500 });
+    model.beginGroup("active stroke");
+    model.erase([0]);
+
+    expect(model.historyJumpAvailable).toBe(false);
+    expect(model.jumpHistory(0)).toBe(false);
+    expect(model.actor(0)).toBeNull();
+    expect(model.historyTimeline).toEqual([expect.objectContaining({ cursor: 0, kind: "origin" })]);
+
+    model.endGroup();
+    expect(model.historyJumpAvailable).toBe(true);
+    expect(model.historyTimeline).toHaveLength(2);
+    expect(model.jumpHistory(0)).toBe(true);
+    expect(model.actor(0)).not.toBeNull();
   });
 });

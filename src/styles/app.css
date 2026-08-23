@@ -738,15 +738,40 @@ kbd { display: inline-block; min-width: 18px; padding: 1px 5px; border: 1px soli
 .editor-quarter:disabled { cursor: not-allowed; opacity: .45; }
 .editor-note { display: flex; align-items: baseline; gap: 5px; margin: 0; padding: 0 14px 10px; color: #8fa2a7; font-size: 11px; line-height: 1.6; }
 .editor-note.is-dirty { color: #ecd797; }
-/* Outside the scrolling body, so it is the column's floor rather than something
-   pinned over what scrolls under it: 更改 is the one row worth having in view at
-   every moment of a build. */
-.editor-footer { flex: 0 0 auto; border-top: 1px solid #2b353c; background: #171d22; }
+/* The retained branch starts as the editor's floor. Dragging changes only its
+   containing block; the same accessible history list becomes a fixed window. */
+.editor-history-panel { flex: 0 0 auto; min-width: 220px; border-top: 1px solid #2b353c; background: #171d22; box-shadow: 0 -5px 16px rgb(0 0 0 / 12%); }
+.editor-history-panel.is-floating { position: fixed; z-index: 8; display: flex; flex-direction: column; min-width: 0; max-width: calc(100vw - 16px); max-height: calc(100vh - 16px); overflow: hidden; border: 1px solid #46545b; border-radius: 6px; box-shadow: 0 12px 34px rgb(0 0 0 / 48%); }
+.editor-history-header { display: flex; align-items: center; min-height: 31px; border-bottom: 1px solid #2b353c; background: #1b2429; }
+.editor-history-handle { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; min-height: 30px; padding: 0 9px; border: 0; background: transparent; color: #b9c9cc; cursor: move; touch-action: none; text-align: left; }
+.editor-history-handle span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.editor-history-position { flex: 0 0 auto; padding: 0 8px; color: #809499; font-family: "Cascadia Mono", Consolas, monospace; font-size: 10px; white-space: nowrap; }
+.editor-history-dock { flex: 0 0 auto; min-height: 23px; margin-right: 5px; padding: 0 7px; border: 1px solid #3b4a50; border-radius: 3px; background: #202c31; color: #a9bbbf; cursor: pointer; font-size: 10px; }
+.editor-history-dock:hover { background: #29383e; color: #eef7f6; }
+.editor-history-handle:focus-visible, .editor-history-dock:focus-visible, .editor-history-entry:focus-visible { position: relative; z-index: 1; outline: 2px solid #6fcfc2; outline-offset: -2px; }
 .editor-counts { display: flex; flex-wrap: wrap; gap: 3px 13px; margin: 0; padding: 9px 12px 7px; }
 .editor-counts > div { display: flex; align-items: baseline; gap: 5px; min-width: 0; }
 .editor-counts dt { color: #8a9aa0; font-size: 11px; }
 .editor-counts dd { margin: 0; color: #cfe6e2; font-family: "Cascadia Mono", Consolas, monospace; font-size: 12px; }
 .editor-counts.is-dirty dd { color: #ecd797; }
+.editor-history-list { max-height: min(25vh, 210px); margin: 0; padding: 0; overflow: auto; border-top: 1px solid #263137; list-style: none; scrollbar-width: thin; }
+.editor-history-list li { margin: 0; padding: 0; }
+.editor-history-entry { display: grid; grid-template-columns: 24px minmax(0, 1fr) auto; gap: 7px; align-items: center; width: 100%; min-height: 39px; padding: 4px 8px 4px 5px; border: 0; border-bottom: 1px solid #263137; background: transparent; color: #c7d2d4; cursor: default; text-align: left; }
+.editor-history-list li:last-child .editor-history-entry { border-bottom: 0; }
+.editor-history-entry:hover:not([aria-disabled="true"]) { background: #233137; color: #eef6f6; cursor: pointer; }
+.editor-history-index { color: #71868c; font-family: "Cascadia Mono", Consolas, monospace; font-size: 10px; text-align: right; }
+.editor-history-copy { display: grid; min-width: 0; gap: 1px; }
+.editor-history-copy strong, .editor-history-copy small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.editor-history-copy strong { font-size: 11px; font-weight: 600; }
+.editor-history-copy small { color: #7f9398; font-size: 10px; }
+.editor-history-current { padding: 1px 5px; border: 1px solid #3c837e; border-radius: 8px; background: #1d3939; color: #a7ece2; font-size: 9px; }
+.editor-history-list .is-current .editor-history-entry { border-left: 2px solid #6fcfc2; padding-left: 3px; background: #1c302f; color: #dff7f3; }
+.editor-history-list .is-future .editor-history-entry { color: #85969a; opacity: .72; }
+.editor-history-entry[aria-disabled="true"] { cursor: not-allowed; }
+.editor-history-empty { display: grid; gap: 3px; padding: 12px; border-top: 1px solid #263137; }
+.editor-history-empty strong { color: #aebdc0; font-size: 11px; }
+.editor-history-empty span { color: #71858a; font-size: 10px; line-height: 1.45; }
+.editor-history-panel.is-floating .editor-history-list { flex: 1; min-height: 0; max-height: min(46vh, 320px); }
 .editor-actions { display: flex; gap: 6px; padding: 0 12px 8px; }
 .editor-actions > button { flex: 1; min-width: 0; min-height: 28px; padding: 0 6px; }
 .editor-selection-actions { display: flex; gap: 6px; margin-top: 12px; }

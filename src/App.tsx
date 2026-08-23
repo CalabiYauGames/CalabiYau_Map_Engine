@@ -37,7 +37,7 @@ import type { Cell } from "./editor/cells";
 import { boxSize, boxVolume, clipBox, withinGrid } from "./editor/cells";
 import { quaternionFromAxisAngle, sceneToUeLocation, swapScaleAxes, ueLocationToScene } from "./editor/transform";
 import { committedRegion, type EditCommit, type EditDrag, type EditDragMode } from "./editor/drag";
-import { historyAvailable, STROKE_BLOCKED_COMMANDS } from "./editor/history";
+import { historyAvailable, historyJumpAvailable, STROKE_BLOCKED_COMMANDS } from "./editor/history";
 import { linkMembers } from "./editor/links";
 import type { EditorModel } from "./editor/model";
 import { encodeOverlay } from "./editor/overlay";
@@ -2605,6 +2605,13 @@ export function App() {
     editor.mutate((model) => model[direction]());
   }, []);
 
+  /** A timeline jump is history traversal, but never closes a live stroke/job. */
+  const jumpHistory = useCallback((cursor: number) => {
+    const editor = useEditorStore.getState();
+    if (!historyJumpAvailable(editor.drag, editor.editJobActive)) return;
+    editor.mutate((model) => model.jumpHistory(cursor));
+  }, []);
+
   /**
    * Write the current edit snapshot.
    *
@@ -3184,7 +3191,6 @@ export function App() {
       {workspaceOpen && panelView === "edit" ? <EditorPanel
         width={workspaceWidth}
         busy={busy}
-        saving={saving}
         hasScene={currentMap !== null}
         enabled={editing}
         itemId={editItemId}
@@ -3193,14 +3199,13 @@ export function App() {
         assets={assetMap}
         icons={iconLibrary}
         counts={editCounts}
-        dirty={unsavedWork}
-        generatedUnsaved={generatedUnsaved}
-        canOverwrite={canOverwrite}
+        historyTimeline={editModel?.historyTimeline ?? []}
+        historyCursor={editModel?.historyCursor ?? 0}
+        historyDisabled={!historyJumpAvailable(editDrag, editJobActive) || editModel?.historyJumpAvailable !== true}
         onWidthChange={setWorkspaceWidth}
         onToggleEnabled={() => withoutActiveStroke(() => setEditing(!editing))}
         onItem={(itemId) => withoutActiveStroke(() => setEditItemId(itemId))}
-        onSave={() => void saveEdits("overwrite")}
-        onSaveAs={() => void saveEdits("copy")}
+        onHistoryJump={jumpHistory}
       /> : null}
       {workspaceOpen && panelView === "tools" ? <ToolsPanel
         width={workspaceWidth}

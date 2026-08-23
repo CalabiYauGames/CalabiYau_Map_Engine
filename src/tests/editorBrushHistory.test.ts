@@ -1,12 +1,21 @@
 import { describe, expect, it } from "vitest";
 import type { EditDrag } from "../editor/drag";
-import { historyAvailable, STROKE_BLOCKED_COMMANDS } from "../editor/history";
+import { historyAvailable, historyJumpAvailable, STROKE_BLOCKED_COMMANDS } from "../editor/history";
 
 describe("brush history guard", () => {
   it("blocks history only while a stroke transaction is still open", () => {
     expect(historyAvailable(null)).toBe(true);
     expect(historyAvailable({ kind: "stroke", cell: [2, 3, 0], planeAxis: 2 })).toBe(false);
     expect(historyAvailable({ kind: "move", delta: [1, 0, 0] } as EditDrag)).toBe(true);
+  });
+
+  it("blocks timeline jumps for every live gesture and a cooperative edit job", () => {
+    const stroke: EditDrag = { kind: "stroke", cell: [2, 3, 0], planeAxis: 2 };
+    expect(historyJumpAvailable(null, false)).toBe(true);
+    expect(historyJumpAvailable(stroke, false)).toBe(false);
+    expect(historyJumpAvailable({ kind: "move", delta: [1, 0, 0] } as EditDrag, false)).toBe(false);
+    expect(historyJumpAvailable(null, true)).toBe(false);
+    expect(historyJumpAvailable({ kind: "move", delta: [1, 0, 0] } as EditDrag, true)).toBe(false);
   });
 
   it("blocks every editor command that could observe or change a partial stroke", () => {

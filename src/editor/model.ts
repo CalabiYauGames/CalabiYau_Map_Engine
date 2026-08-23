@@ -103,6 +103,17 @@ interface FreeCellBucket {
   readonly ids: Set<number>;
 }
 
+export interface EditorHistoryTimelineEntry {
+  /** State cursor represented by this row; zero is the oldest retained state. */
+  readonly cursor: number;
+  readonly kind: "origin" | "command";
+  readonly label: string;
+  readonly byteSize: number;
+  readonly actorChangeCount: number;
+  readonly selectionChanged: boolean;
+  readonly linksChanged: boolean;
+}
+
 /** A collision-free numeric key for every cell the editor can build in. */
 function indexedCellKey(cell: Cell): number | null {
   if (!cell.every(Number.isSafeInteger)
@@ -416,6 +427,33 @@ export class EditorModel {
   get undoHistoryBytes(): number { return this.history.undoBytes; }
   get redoHistoryBytes(): number { return this.history.redoBytes; }
   get historyLimits(): HistoryLimits { return { ...this.history.limits }; }
+  /** Current state within the complete retained undo/redo branch. */
+  get historyCursor(): number { return this.history.cursor; }
+  /** A group is a half-built history command and cannot be traversed safely. */
+  get historyJumpAvailable(): boolean { return this.group === null; }
+  /** Lightweight state rows for UI; packed command payloads never leave the model. */
+  get historyTimeline(): readonly EditorHistoryTimelineEntry[] {
+    return [
+      {
+        cursor: 0,
+        kind: "origin",
+        label: "历史起点",
+        byteSize: 0,
+        actorChangeCount: 0,
+        selectionChanged: false,
+        linksChanged: false,
+      },
+      ...this.history.timeline.map(({ cursor, byteSize, item }) => ({
+        cursor,
+        kind: "command" as const,
+        label: item.label,
+        byteSize,
+        actorChangeCount: item.changeCount,
+        selectionChanged: item.selectionChanged,
+        linksChanged: item.linksChanged,
+      })),
+    ];
+  }
   get header(): MapHeaderPatch { return { ...this.headerPatch }; }
 
   /** Consume all edits since the previous drain as one contiguous patch. */
@@ -830,6 +868,12 @@ export class EditorModel {
     if (!command) return false;
     this.replay(command, "after");
     return true;
+  }
+
+  /** Jump along the existing branch; unlike a transaction this never records. */
+  jumpHistory(cursor: number): boolean {
+    if (this.group !== null) return false;
+    return this.history.jumpTo(cursor, (command, direction) => this.replay(command, direction));
   }
 
   /* ---------------------------------------------------------------------- *

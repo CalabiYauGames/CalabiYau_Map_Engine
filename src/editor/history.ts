@@ -25,3 +25,8 @@ export const STROKE_BLOCKED_COMMANDS: readonly ShortcutCommandId[] = [
 export function historyAvailable(drag: EditDrag | null): boolean {
   return drag?.kind !== "stroke";
 }
+
+/** Timeline traversal waits for every live gesture and cooperative edit job to release the model. */
+export function historyJumpAvailable(drag: EditDrag | null, editJobActive: boolean): boolean {
+  return drag === null && !editJobActive;
+}

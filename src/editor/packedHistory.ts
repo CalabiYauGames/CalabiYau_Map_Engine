@@ -27,6 +27,16 @@ export interface ByteSized {
 
 export type HistoryRecordResult = "recorded" | "oversized";
 
+export type HistoryDirection = "before" | "after";
+
+/** One retained command in chronological order, without copying its payload. */
+export interface ByteBudgetTimelineEntry<T extends ByteSized> {
+  /** The state immediately after this command is applied. */
+  readonly cursor: number;
+  readonly byteSize: number;
+  readonly item: T;
+}
+
 /** Owns the undo/redo stacks and keeps their combined payload under budget. */
 export class ByteBudgetHistory<T extends ByteSized> {
   private readonly undoItems: T[] = [];
@@ -52,6 +62,16 @@ export class ByteBudgetHistory<T extends ByteSized> {
   get totalBytes(): number { return this.undoPayloadBytes + this.redoPayloadBytes; }
   get undoTop(): T | null { return this.undoItems[this.undoItems.length - 1] ?? null; }
   get redoTop(): T | null { return this.redoItems[this.redoItems.length - 1] ?? null; }
+  /** Number of retained commands currently applied. State zero is the retained origin. */
+  get cursor(): number { return this.undoItems.length; }
+  get length(): number { return this.undoItems.length + this.redoItems.length; }
+  /** Past and redo future as one chronological, shallow-reference timeline. */
+  get timeline(): readonly ByteBudgetTimelineEntry<T>[] {
+    return [
+      ...this.undoItems,
+      ...this.redoItems.slice().reverse(),
+    ].map((item, index) => ({ cursor: index + 1, byteSize: item.byteSize, item }));
+  }
 
   /**
    * Add a branch tip. An oversized edit is a history barrier: retaining older
@@ -117,6 +137,29 @@ export class ByteBudgetHistory<T extends ByteSized> {
     return command;
   }
 
+  /**
+   * Move along the retained branch without recording or clearing either side.
+   * The callback replays each command before its stack ownership is changed, so
+   * an invalid target and a callback that fails before mutation leave history
+   * metadata untouched.
+   */
+  jumpTo(cursor: number, replay: (item: T, direction: HistoryDirection) => void): boolean {
+    if (!Number.isInteger(cursor) || cursor < 0 || cursor > this.length || cursor === this.cursor) return false;
+    while (this.cursor > cursor) {
+      const command = this.undoTop;
+      if (!command) return false;
+      replay(command, "before");
+      this.takeUndo();
+    }
+    while (this.cursor < cursor) {
+      const command = this.redoTop;
+      if (!command) return false;
+      replay(command, "after");
+      this.takeRedo();
+    }
+    return true;
+  }
+
   private clearUndo(): void {
     this.undoItems.length = 0;
     this.undoPayloadBytes = 0;
@@ -130,7 +173,6 @@ function validLimit(value: number | undefined, fallback: number): number {
 }
 
 export type HistoryEntry = EditorActor | null | undefined;
-export type HistoryDirection = "before" | "after";
 
 export interface HistorySnapshotInput {
   id: number;
@@ -219,6 +261,8 @@ export class PackedEditCommand implements ByteSized {
   readonly actorContentAfter: number;
   readonly linksBefore: EditorLink[];
   readonly linksAfter: EditorLink[];
+  readonly selectionChanged: boolean;
+  readonly linksChanged: boolean;
   readonly byteSize: number;
 
   private readonly ids: Int32Array;
@@ -238,6 +282,8 @@ export class PackedEditCommand implements ByteSized {
     this.actorContentAfter = input.actorContentAfter;
     this.linksBefore = input.linksBefore;
     this.linksAfter = input.linksAfter;
+    this.selectionChanged = !sameIds(input.selectionBefore, input.selectionAfter);
+    this.linksChanged = input.linksBefore !== input.linksAfter;
 
     this.ids = new Int32Array(input.changes.length);
     this.entryTags = new Uint8Array(input.changes.length * ENTRY_SLOTS);
@@ -395,6 +441,12 @@ function unpackActor(
 
 function utf8Bytes(value: string): number {
   return new TextEncoder().encode(value).byteLength;
+}
+
+function sameIds(a: readonly number[], b: readonly number[]): boolean {
+  if (a.length !== b.length) return false;
+  const ids = new Set(a);
+  return ids.size === b.length && b.every((id) => ids.has(id));
 }
 
 function linksByteSize(links: readonly EditorLink[]): number {
