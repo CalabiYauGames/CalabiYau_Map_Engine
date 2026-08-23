@@ -53,12 +53,12 @@ describe("mobile workspace layout", () => {
     expect(cssRule(narrow, ".mosa-card-row")).toContain('grid-template-areas: "icon toggle rarity"');
   });
 
-  it("keeps coarse-pointer command targets at least 44 pixels in both axes", () => {
-    const coarse = CSS.slice(CSS.indexOf("@media (pointer: coarse)"));
-    expect(cssRule(coarse, "button")).toContain("min-width: 44px !important");
-    expect(cssRule(coarse, "button")).toContain("min-height: 44px !important");
-    expect(coarse).toMatch(
-      /\.tool-button,[^{]*\.shortcut-reset-button\s*\{[^}]*min-width:\s*44px;[^}]*min-height:\s*44px;/,
-    );
+  it("keeps touch-mode command targets at least 44 pixels without widening hybrid PCs", () => {
+    expect(CSS).not.toContain("@media (pointer: coarse)");
+    expect(CSS).not.toContain("(any-pointer: coarse)");
+    const button = cssRule(CSS, '.app-shell[data-input-mode="touch"] button');
+    expect(button).toContain("min-width: 44px !important");
+    expect(button).toContain("min-height: 44px !important");
+    expect(CSS).toContain('.app-shell[data-input-mode="touch"] .shortcut-reset-button { min-width: 44px; min-height: 44px; }');
   });
 });

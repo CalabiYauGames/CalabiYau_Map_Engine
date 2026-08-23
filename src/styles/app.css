@@ -785,7 +785,7 @@ kbd { display: inline-block; min-width: 18px; padding: 1px 5px; border: 1px soli
 .editor-history-empty span { color: #71858a; font-size: 10px; line-height: 1.45; }
 .editor-history-panel.is-floating .editor-history-list { flex: 1; min-height: 0; max-height: min(46dvh, 320px); }
 
-@media (max-width: 600px), (pointer: coarse), (any-pointer: coarse) {
+@media (max-width: 600px) {
   .editor-history-panel.is-docked { max-height: min(34dvh, 240px); overflow: hidden; }
   .editor-history-panel.is-docked .editor-history-list { flex: 1; min-height: 0; max-height: none; }
   .editor-history-header, .editor-history-handle { min-height: 44px; }
@@ -794,14 +794,19 @@ kbd { display: inline-block; min-width: 18px; padding: 1px 5px; border: 1px soli
   .editor-counts { flex: 0 0 auto; padding-block: 6px; }
 }
 
-@media (hover: none), (pointer: coarse), (any-pointer: coarse) {
-  .editor-history-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
-  .editor-history-touch-jump { display: inline-flex; align-items: center; justify-content: center; min-width: 52px; min-height: 44px; padding: 0 8px; border: 0; border-bottom: 1px solid #263137; border-left: 1px solid #314047; background: #202c31; color: #a7ece2; font-size: 11px; font-weight: 650; }
-  .editor-history-touch-jump:disabled { color: #71858a; }
-}
+.app-shell[data-input-mode="touch"] .editor-history-panel.is-docked { max-height: min(34dvh, 240px); overflow: hidden; }
+.app-shell[data-input-mode="touch"] .editor-history-panel.is-docked .editor-history-list { flex: 1; min-height: 0; max-height: none; }
+.app-shell[data-input-mode="touch"] .editor-history-header,
+.app-shell[data-input-mode="touch"] .editor-history-handle { min-height: 44px; }
+.app-shell[data-input-mode="touch"] .editor-history-dock { min-width: 44px; min-height: 44px; margin-right: 0; border-block: 0; border-radius: 0; }
+.app-shell[data-input-mode="touch"] .editor-history-entry { min-height: 44px; }
+.app-shell[data-input-mode="touch"] .editor-counts { flex: 0 0 auto; padding-block: 6px; }
+.app-shell[data-input-mode="touch"] .editor-history-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
+.app-shell[data-input-mode="touch"] .editor-history-touch-jump { display: inline-flex; align-items: center; justify-content: center; min-width: 52px; min-height: 44px; padding: 0 8px; border: 0; border-bottom: 1px solid #263137; border-left: 1px solid #314047; background: #202c31; color: #a7ece2; font-size: 11px; font-weight: 650; }
+.app-shell[data-input-mode="touch"] .editor-history-touch-jump:disabled { color: #71858a; }
 
-@media (max-height: 520px) and (pointer: coarse), (max-height: 520px) and (any-pointer: coarse) {
-  .editor-history-panel.is-docked .editor-counts { display: none; }
+@media (max-height: 520px) {
+  .app-shell[data-input-mode="touch"] .editor-history-panel.is-docked .editor-counts { display: none; }
 }
 
 @media (max-width: 240px) {
@@ -1028,27 +1033,45 @@ kbd { display: inline-block; min-width: 18px; padding: 1px 5px; border: 1px soli
   .voxel-preview-canvas { height: min(54vh, 240px); min-height: 132px; }
 }
 
-@media (pointer: coarse) {
-  button, input, select, textarea { touch-action: manipulation; }
-  /* Touch targets override the few compact desktop-only component rules whose
-     selectors are more specific than the shared button classes. */
-  button { min-width: 44px !important; min-height: 44px !important; }
-  .scene-canvas, .voxel-preview-canvas { touch-action: none; }
-  .tool-button, .icon-button, .workspace-entry-button, .map-tab-button,
-  .settings-nav button, .mosa-tabs button, .table-command,
-  .primary-command, .secondary-command { min-height: 44px; }
-  .tool-button, .icon-button, .activity-button, .tree-actions .icon-button,
-  .workspace-entry-close, .map-tab-close, .mosa-remove-button,
-  .shortcut-reset-button { min-width: 44px; min-height: 44px; }
-  .tree-row, .viewport-dock-button, .viewport-shortcut-help { min-height: 44px; }
-  .map-tab-close { position: relative; width: 44px; height: 44px; margin-right: 0; opacity: 1; }
-  .map-tab:not(.is-active):not(.is-dirty) .map-tab-close { opacity: 1; }
-  .tree-row { padding-right: 48px; }
-  .tree-row-more { right: 0; width: 44px; height: 44px; opacity: 1; pointer-events: auto; }
-  .tree-menu-item { min-height: 44px; }
-  .map-tab.is-dirty .map-tab-x { display: block; }
-  .map-tab.is-dirty .map-tab-dot { position: absolute; top: 7px; right: 7px; width: 6px; height: 6px; }
-  .setting-checkbox { width: 22px; height: 22px; }
-  .setting-number, .setting-select, .setting-text,
-  .mosa-card-filters input, .mosa-card-filters select { min-height: 40px; font-size: 16px; }
-}
+.app-shell[data-input-mode="touch"] button,
+.app-shell[data-input-mode="touch"] input,
+.app-shell[data-input-mode="touch"] select,
+.app-shell[data-input-mode="touch"] textarea { touch-action: manipulation; }
+/* Touch targets override the few compact desktop-only component rules whose
+   selectors are more specific than the shared button classes. */
+.app-shell[data-input-mode="touch"] button { min-width: 44px !important; min-height: 44px !important; }
+.app-shell[data-input-mode="touch"] .scene-canvas,
+.app-shell[data-input-mode="touch"] .voxel-preview-canvas { touch-action: none; }
+.app-shell[data-input-mode="touch"] .tool-button,
+.app-shell[data-input-mode="touch"] .icon-button,
+.app-shell[data-input-mode="touch"] .workspace-entry-button,
+.app-shell[data-input-mode="touch"] .map-tab-button,
+.app-shell[data-input-mode="touch"] .settings-nav button,
+.app-shell[data-input-mode="touch"] .mosa-tabs button,
+.app-shell[data-input-mode="touch"] .table-command,
+.app-shell[data-input-mode="touch"] .primary-command,
+.app-shell[data-input-mode="touch"] .secondary-command { min-height: 44px; }
+.app-shell[data-input-mode="touch"] .tool-button,
+.app-shell[data-input-mode="touch"] .icon-button,
+.app-shell[data-input-mode="touch"] .activity-button,
+.app-shell[data-input-mode="touch"] .tree-actions .icon-button,
+.app-shell[data-input-mode="touch"] .workspace-entry-close,
+.app-shell[data-input-mode="touch"] .map-tab-close,
+.app-shell[data-input-mode="touch"] .mosa-remove-button,
+.app-shell[data-input-mode="touch"] .shortcut-reset-button { min-width: 44px; min-height: 44px; }
+.app-shell[data-input-mode="touch"] .tree-row,
+.app-shell[data-input-mode="touch"] .viewport-dock-button,
+.app-shell[data-input-mode="touch"] .viewport-shortcut-help { min-height: 44px; }
+.app-shell[data-input-mode="touch"] .map-tab-close { position: relative; width: 44px; height: 44px; margin-right: 0; opacity: 1; }
+.app-shell[data-input-mode="touch"] .map-tab:not(.is-active):not(.is-dirty) .map-tab-close { opacity: 1; }
+.app-shell[data-input-mode="touch"] .tree-row { padding-right: 48px; }
+.app-shell[data-input-mode="touch"] .tree-row-more { right: 0; width: 44px; height: 44px; opacity: 1; pointer-events: auto; }
+.app-shell[data-input-mode="touch"] .tree-menu-item { min-height: 44px; }
+.app-shell[data-input-mode="touch"] .map-tab.is-dirty .map-tab-x { display: block; }
+.app-shell[data-input-mode="touch"] .map-tab.is-dirty .map-tab-dot { position: absolute; top: 7px; right: 7px; width: 6px; height: 6px; }
+.app-shell[data-input-mode="touch"] .setting-checkbox { width: 22px; height: 22px; }
+.app-shell[data-input-mode="touch"] .setting-number,
+.app-shell[data-input-mode="touch"] .setting-select,
+.app-shell[data-input-mode="touch"] .setting-text,
+.app-shell[data-input-mode="touch"] .mosa-card-filters input,
+.app-shell[data-input-mode="touch"] .mosa-card-filters select { min-height: 40px; font-size: 16px; }

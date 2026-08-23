@@ -8,6 +8,7 @@ import {
 } from "react";
 import { GripHorizontal, History as HistoryIcon } from "lucide-react";
 import type { EditCounts, EditorHistoryTimelineEntry } from "../../editor/model";
+import { useInputInterfaceMode } from "../inputInterface";
 
 const VIEWPORT_MARGIN = 8;
 const DOCK_SNAP_DISTANCE = 32;
@@ -181,6 +182,7 @@ export function HistoryPanel(props: HistoryPanelProps) {
   const rootRef = useRef<HTMLElement>(null);
   const dragRef = useRef<DragState | null>(null);
   const [floating, setFloating] = useState<HistoryPanelPosition | null>(null);
+  const inputMode = useInputInterfaceMode();
 
   const clampToViewport = (bounds: HistoryPanelBounds): HistoryPanelPosition => {
     const viewport = viewportMetrics();
@@ -261,7 +263,9 @@ export function HistoryPanel(props: HistoryPanelProps) {
         type="button"
         className="editor-history-handle"
         aria-describedby={descriptionId}
-        title={floating ? "拖动面板；按 Home 或 Escape 停靠到底部" : "拖动历史记录到任意位置"}
+        title={inputMode === "touch"
+          ? floating ? "单指拖动面板；轻触停靠按钮放回底部" : "单指拖动历史记录到任意位置"
+          : floating ? "拖动面板；按 Home 或 Escape 停靠到底部" : "拖动历史记录到任意位置"}
         onPointerDown={(event) => {
           if (event.button !== 0 || event.isPrimary === false || dragRef.current) return;
           const bounds = currentBounds();
@@ -341,7 +345,9 @@ export function HistoryPanel(props: HistoryPanelProps) {
     </div>
 
     <p className="visually-hidden" id={descriptionId}>
-      拖动此标题可移动面板；方向键移动，Home 或 Escape 停靠。桌面端双击历史状态，或聚焦后按 Enter 跳转；触屏可轻触每行右侧的跳转按钮。
+      {inputMode === "touch"
+        ? "单指拖动此标题可移动面板，轻触停靠按钮可放回底部；轻触每行右侧的跳转按钮可恢复该状态。"
+        : "拖动此标题可移动面板；方向键移动，Home 或 Escape 停靠。双击历史状态，或聚焦后按 Enter 跳转。"}
     </p>
 
     <dl className="editor-counts">
@@ -369,7 +375,11 @@ export function HistoryPanel(props: HistoryPanelProps) {
               className="editor-history-entry"
               aria-current={current ? "step" : undefined}
               aria-disabled={blocked}
-              title={current ? "当前状态" : props.disabled ? "请先结束当前编辑操作" : "双击跳转到此状态"}
+              title={current
+                ? "当前状态"
+                : props.disabled
+                  ? "请先结束当前编辑操作"
+                  : inputMode === "touch" ? "轻触右侧按钮跳转到此状态" : "双击跳转到此状态"}
               onDoubleClick={activate}
               onKeyDown={(event) => {
                 if (event.key !== "Enter" && event.key !== " ") return;

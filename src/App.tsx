@@ -83,6 +83,7 @@ import { ContextShortcutHints } from "./ui/ContextShortcutHints";
 import { ErrorState } from "./ui/ErrorState";
 import { ActorInspector } from "./ui/Inspector";
 import { KeyboardHelpDialog } from "./ui/KeyboardHelpDialog";
+import { useInputInterfaceMode } from "./ui/inputInterface";
 import { installKeyboardLock, viewportKeyboardBlocked } from "./ui/keyboardGuards";
 import { LoadingState } from "./ui/LoadingState";
 import { MapTabs } from "./ui/MapTabs";
@@ -429,6 +430,7 @@ export function App() {
   const patchSettings = useSettingsStore((state) => state.patch);
   const resetSettings = useSettingsStore((state) => state.reset);
   const shortcutBindings = useShortcutStore((state) => state.bindings);
+  const inputInterfaceMode = useInputInterfaceMode();
   const mapSettings = useMapSettingsStore((state) => state.settings);
   const patchMapSettings = useMapSettingsStore((state) => state.patch);
   const environmentPreview = useMapSettingsStore((state) => state.preview);
@@ -1020,7 +1022,7 @@ export function App() {
       title: "放弃未保存的修改？",
       message: "当前地图有未保存的修改，继续将丢弃它们。",
       details: changes,
-      note: "先按 Ctrl+S 保存，或用「另存为」留一份副本。",
+      note: "先使用顶部的保存按钮，或用「另存为」留一份副本。",
       confirmLabel: "放弃修改并继续",
       danger: true,
     });
@@ -2781,7 +2783,7 @@ export function App() {
           // on a later tick after that error has been dealt with.
           if (useViewerStore.getState().error !== null) return;
           autoSaveBlockedRef.current.add(origin.sourceId);
-          setError("自动保存需要该地图目录的写入授权：手动保存（Ctrl+S）一次即可授予，之后自动保存会照常进行。");
+          setError("自动保存需要该地图目录的写入授权：使用顶部的保存按钮手动保存一次即可授予，之后自动保存会照常进行。");
           return;
         }
         autoSaveBlockedRef.current.delete(origin.sourceId);
@@ -3081,7 +3083,9 @@ export function App() {
     // so rather than leaving a box that has turned ninety degrees unexplained.
     if (editDrag?.kind === "region" && editDrag.replanted) parts.push("已贴到新面");
     if (editDrag?.kind === "region" && editDrag.awaitingSecondPoint) {
-      parts.push("已确定第一点，中键单击确定第二点，Esc 取消");
+      parts.push(inputInterfaceMode === "touch"
+        ? "已确定区域选框第一点"
+        : "已确定第一点，中键单击确定第二点，Esc 取消");
     }
     if (editDrag?.kind === "move") parts.push(`移动 ${editDrag.delta.join(", ")}`);
     if (pasteStamp) parts.push(`粘贴 ${pasteStamp.actors.length} 个`);
@@ -3090,15 +3094,17 @@ export function App() {
     if (pendingPair) {
       const partner = itemCatalog?.byId.get(pendingPair.partnerItemId);
       const main = itemCatalog?.byId.get(pendingPair.itemId);
-      parts.push(`放置${main?.name ?? pendingPair.itemId}的配对件${partner?.name ? `（${partner.name}）` : ""}，Esc 取消`);
+      parts.push(inputInterfaceMode === "touch"
+        ? `单指轻触场景，放置${main?.name ?? pendingPair.itemId}的配对件${partner?.name ? `（${partner.name}）` : ""}`
+        : `放置${main?.name ?? pendingPair.itemId}的配对件${partner?.name ? `（${partner.name}）` : ""}，Esc 取消`);
     }
     if (connecting) {
       const child = itemCatalog?.byId.get(connecting.childItemId);
-      parts.push(`连接中：已选 ${connecting.children.length} 个${child?.name ?? ""}，再次点击主件结束`);
+      parts.push(`连接中：已选 ${connecting.children.length} 个${child?.name ?? ""}，再次${inputInterfaceMode === "touch" ? "轻触" : "点击"}主件结束`);
     }
     if (selectedActors.length) parts.push(`选中 ${selectedActors.length}`);
     return parts.length ? parts.join(" · ") : null;
-  }, [editing, editHover, editDrag, liveRegionBox, pasteStamp, selectedActors.length, pendingPair, connecting, itemCatalog]);
+  }, [editing, editHover, editDrag, liveRegionBox, pasteStamp, selectedActors.length, pendingPair, connecting, itemCatalog, inputInterfaceMode]);
 
   const shortcutHints = useMemo(() => contextualShortcuts({
     hasScene: currentMap !== null,
@@ -3117,15 +3123,18 @@ export function App() {
     canRedo: !editJobActive && historyAvailable(editDrag) && editModel?.canRedo === true,
     canOpenSelectionParameters,
     canOpenTowerModuleSettings,
-  }, shortcutBindings), [
+  }, shortcutBindings, inputInterfaceMode), [
     canOpenSelectionParameters, canOpenTowerModuleSettings, clipboardStamp, connecting, currentMap,
     editDrag?.kind, editDrag?.kind === "region" && editDrag.awaitingSecondPoint,
     editJobActive, editModel?.canRedo, editModel?.canUndo, editTool, editing,
-    liveRegionBox, pasting, pendingPair, selectedActor, selectedActors.length, shortcutBindings,
+    liveRegionBox, pasting, pendingPair, selectedActor, selectedActors.length, shortcutBindings, inputInterfaceMode,
   ]);
-  const shortcutReference = useMemo(() => shortcutSections(shortcutBindings), [shortcutBindings]);
+  const shortcutReference = useMemo(
+    () => shortcutSections(shortcutBindings, inputInterfaceMode),
+    [shortcutBindings, inputInterfaceMode],
+  );
 
-  return <div className="app-shell">
+  return <div className="app-shell" data-input-mode={inputInterfaceMode}>
     <TopToolbar
       phase={phase}
       hasScene={currentMap !== null}

@@ -3,6 +3,7 @@ import type { MapGrid } from "../../data/mapGrid";
 import { boxSize, boxVolume, type CellBox } from "../../editor/cells";
 import { moveBox, withFace, type RegionAction, type RegionFace } from "../../editor/region";
 import { NumberRow } from "./NumberRow";
+import { useInputInterfaceMode } from "../inputInterface";
 
 const AXIS_LABELS = ["X", "Y", "Z"] as const;
 const FACE_LABELS = ["X", "Y", "Z"] as const;
@@ -33,10 +34,13 @@ interface RegionSectionProps {
  * tool, for a hand that is already on the keyboard.
  */
 export function RegionSection(props: RegionSectionProps) {
+  const inputMode = useInputInterfaceMode();
   const { box, grid } = props;
   if (!box) {
     return <p className="editor-note">
-      中键拖动，或依次中键单击两个角点创建选区。选区会留在场景里，可以拖动面手柄、滚动滚轮或按 PageUp/PageDown 继续调整，最后按 Enter 生效。
+      {inputMode === "touch"
+        ? "尚未创建区域选框。可单指轻触场景中的物件进行选择，或使用当前编辑工具直接操作。"
+        : "中键拖动，或依次中键单击两个角点创建选区。选区会留在场景里，可以拖动面手柄、滚动滚轮或按 PageUp/PageDown 继续调整，最后按 Enter 生效。"}
     </p>;
   }
 
@@ -85,7 +89,7 @@ export function RegionSection(props: RegionSectionProps) {
         type="button"
         className="secondary-command"
         disabled={!props.enabled}
-        title="用当前物件填满这个区域（Enter，放置工具下）"
+        title={inputMode === "touch" ? "用当前物件填满这个区域" : "用当前物件填满这个区域（Enter，放置工具下）"}
         onClick={() => props.onApply("fill")}
       ><PackagePlus size={14} />填充</button>
       <button
@@ -115,7 +119,7 @@ export function RegionSection(props: RegionSectionProps) {
         type="button"
         className="secondary-command"
         disabled={!props.enabled}
-        title="清除这个区域框（Esc）"
+        title={inputMode === "touch" ? "清除这个区域框" : "清除这个区域框（Esc）"}
         onClick={() => props.onBox(null)}
       ><X size={14} />清除</button>
     </div>

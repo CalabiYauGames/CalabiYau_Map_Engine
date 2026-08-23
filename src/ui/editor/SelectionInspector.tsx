@@ -23,6 +23,7 @@ import type { EditorLink } from "../../editor/links";
 import { bytesOf, hexOf } from "./hex";
 import { NumberRow } from "./NumberRow";
 import { PaintPreview } from "./PaintPreview";
+import { useInputInterfaceMode } from "../inputInterface";
 
 interface SelectionInspectorProps {
   /** The resolved selection, in id order. Empty when nothing is picked. */
@@ -72,8 +73,14 @@ const TRANSFORM_LABELS = {
  */
 export function SelectionInspector(props: SelectionInspectorProps) {
   const { actors } = props;
+  const inputMode = useInputInterfaceMode();
+  const withDesktopKey = (label: string, key: string): string => (
+    inputMode === "desktop" ? `${label}（${key}）` : label
+  );
   if (actors.length === 0) {
-    return <div className="inspector-empty">选择：左键单击方块；中键拖动或依次单击两个角点选择区域；按住 Shift 可加选。</div>;
+    return <div className="inspector-empty">{inputMode === "touch"
+      ? "选择：单指轻触方块；拖动已选方块可移动。"
+      : "选择：左键单击方块；中键拖动或依次单击两个角点选择区域；按住 Shift 可加选。"}</div>;
   }
 
   const persistentTransforms = actors.map((actor) => transformForMode(actor.transform, props.transformModeFor(actor)));
@@ -89,7 +96,7 @@ export function SelectionInspector(props: SelectionInspectorProps) {
     <button
       type="button"
       className="secondary-command"
-      title="取消选择（Esc）"
+      title={withDesktopKey("取消选择", "Esc")}
       aria-label="取消编辑选择"
       onClick={props.onClearSelection}
     ><X size={14} /></button>
@@ -104,14 +111,14 @@ export function SelectionInspector(props: SelectionInspectorProps) {
     <button
       type="button"
       className="secondary-command"
-      title="向右旋转 90°（R）"
+      title={withDesktopKey("向右旋转 90°", "R")}
       aria-label="向右旋转 90°"
       disabled={!canRotateYaw}
       onClick={() => props.onRotate(1)}
     ><RotateCw size={14} /></button>
-    <button type="button" className="secondary-command" title="向上复制一格（Ctrl+D）" onClick={props.onDuplicate}><Copy size={14} /></button>
-    <button type="button" className="secondary-command" title="复制到剪贴板（Ctrl+C），可粘贴到别的地图" onClick={props.onCopy}><ClipboardCopy size={14} /></button>
-    <button type="button" className="secondary-command is-danger" title="删除（Delete）" onClick={props.onDelete}><Trash2 size={14} /></button>
+    <button type="button" className="secondary-command" title={withDesktopKey("向上复制一格", "Ctrl+D")} onClick={props.onDuplicate}><Copy size={14} /></button>
+    <button type="button" className="secondary-command" title={withDesktopKey("复制到剪贴板，可粘贴到别的地图", "Ctrl+C")} onClick={props.onCopy}><ClipboardCopy size={14} /></button>
+    <button type="button" className="secondary-command is-danger" title={withDesktopKey("删除", "Delete")} onClick={props.onDelete}><Trash2 size={14} /></button>
   </div>;
 
   const flips = <div
@@ -178,7 +185,9 @@ export function SelectionInspector(props: SelectionInspectorProps) {
       </div>
       {bulk}
       {flips}
-      <p className="inspector-note">方向键移动整组，Page Up / Page Down 升降一层；也可以直接拖拽选中的方块整体移动。</p>
+      <p className="inspector-note">{inputMode === "touch"
+        ? "单指拖拽选中的方块可整体移动；精确位置也可在坐标字段中调整。"
+        : "方向键移动整组，Page Up / Page Down 升降一层；也可以直接拖拽选中的方块整体移动。"}</p>
     </section>;
   }
 
@@ -292,11 +301,11 @@ export function SelectionInspector(props: SelectionInspectorProps) {
       <button
         type="button"
         className="secondary-command"
-        title="取消选择（Esc）"
+        title={withDesktopKey("取消选择", "Esc")}
         aria-label="取消编辑选择"
         onClick={props.onClearSelection}
       ><X size={14} /></button>
-      <button type="button" className="secondary-command" title="聚焦（F）" onClick={() => props.onFocus(actor.id)}><Crosshair size={14} /></button>
+      <button type="button" className="secondary-command" title={withDesktopKey("聚焦", "F")} onClick={() => props.onFocus(actor.id)}><Crosshair size={14} /></button>
       <button
         type="button"
         className="secondary-command"
@@ -308,14 +317,14 @@ export function SelectionInspector(props: SelectionInspectorProps) {
       <button
         type="button"
         className="secondary-command"
-        title="向右旋转 90°（R）"
+        title={withDesktopKey("向右旋转 90°", "R")}
         aria-label="向右旋转 90°"
         disabled={!canRotateYaw}
         onClick={() => props.onRotate(1)}
       ><RotateCw size={14} /></button>
-      <button type="button" className="secondary-command" title="向上复制一格（Ctrl+D）" onClick={props.onDuplicate}><Copy size={14} /></button>
-      <button type="button" className="secondary-command" title="复制到剪贴板（Ctrl+C），可粘贴到别的地图" onClick={props.onCopy}><ClipboardCopy size={14} /></button>
-      <button type="button" className="secondary-command is-danger" title="删除（Delete）" onClick={props.onDelete}><Trash2 size={14} /></button>
+      <button type="button" className="secondary-command" title={withDesktopKey("向上复制一格", "Ctrl+D")} onClick={props.onDuplicate}><Copy size={14} /></button>
+      <button type="button" className="secondary-command" title={withDesktopKey("复制到剪贴板，可粘贴到别的地图", "Ctrl+C")} onClick={props.onCopy}><ClipboardCopy size={14} /></button>
+      <button type="button" className="secondary-command is-danger" title={withDesktopKey("删除", "Delete")} onClick={props.onDelete}><Trash2 size={14} /></button>
     </div>
     {flips}
     {item?.description ? <p className="inspector-note">{item.description}</p> : null}

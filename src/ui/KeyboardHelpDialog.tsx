@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Keyboard, Pencil, RotateCcw, X } from "lucide-react";
+import { Hand, Keyboard, Pencil, RotateCcw, X } from "lucide-react";
 import {
   DEFAULT_SHORTCUT_BINDINGS,
   shortcutBindingConflicts,
@@ -10,6 +10,7 @@ import {
 import { useViewPreferencesStore } from "../state/viewPreferencesStore";
 import { isPrimaryButton } from "./pointerGuards";
 import { shouldOpenShortcutHelp, type ShortcutSection } from "./shortcuts";
+import { useInputInterfaceMode } from "./inputInterface";
 
 interface KeyboardHelpDialogProps {
   open: boolean;
@@ -27,7 +28,7 @@ function conflictMessage(
   return `${prefix}：已用于“${actions.join("”、“")}”，请按其他键位`;
 }
 
-/** The complete keyboard and pointer reference, reached globally with F1. */
+/** Complete reference for the active desktop or touch input vocabulary. */
 export function KeyboardHelpDialog({ open, sections, onClose }: KeyboardHelpDialogProps) {
   const dialogRef = useRef<HTMLElement>(null);
   const returnFocusRef = useRef<HTMLElement | null>(null);
@@ -40,6 +41,7 @@ export function KeyboardHelpDialog({ open, sections, onClose }: KeyboardHelpDial
   const resetAll = useShortcutStore((state) => state.resetAll);
   const showShortcutHints = useViewPreferencesStore((state) => state.showShortcutHints);
   const setShowShortcutHints = useViewPreferencesStore((state) => state.setShowShortcutHints);
+  const inputMode = useInputInterfaceMode();
   useEffect(() => {
     if (!open) return;
     returnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -99,6 +101,13 @@ export function KeyboardHelpDialog({ open, sections, onClose }: KeyboardHelpDial
     setCaptureError(null);
   }, [open]);
 
+  useEffect(() => {
+    if (inputMode === "desktop") return;
+    setEditing(false);
+    setCapturing(null);
+    setCaptureError(null);
+  }, [inputMode]);
+
   if (!open) return null;
   return <div
     className="modal-backdrop shortcut-help-backdrop"
@@ -120,21 +129,21 @@ export function KeyboardHelpDialog({ open, sections, onClose }: KeyboardHelpDial
     >
       <header className="dialog-header">
         <div className="shortcut-help-title">
-          <Keyboard size={18} aria-hidden="true" />
-          <h2 id="shortcut-help-title">键位设置</h2>
+          {inputMode === "touch" ? <Hand size={18} aria-hidden="true" /> : <Keyboard size={18} aria-hidden="true" />}
+          <h2 id="shortcut-help-title">{inputMode === "touch" ? "触控操作" : "键位设置"}</h2>
         </div>
         <div className="shortcut-help-header-actions">
-          <button
+          {inputMode === "desktop" ? <button
             className={`table-command${editing ? " is-active" : ""}`}
             type="button"
             aria-pressed={editing}
             onClick={() => { setEditing((value) => !value); setCapturing(null); }}
-          ><Pencil size={14} />{editing ? "结束编辑" : "编辑键位"}</button>
+          ><Pencil size={14} />{editing ? "结束编辑" : "编辑键位"}</button> : null}
           <button className="icon-button" type="button" title="关闭" aria-label="关闭" onClick={onClose}><X size={18} /></button>
         </div>
       </header>
       <label className="shortcut-hint-preference">
-        <span>显示右下角键位提示</span>
+        <span>显示右下角{inputMode === "touch" ? "触控" : "键位"}提示</span>
         <input
           className="setting-checkbox"
           type="checkbox"
@@ -191,9 +200,9 @@ export function KeyboardHelpDialog({ open, sections, onClose }: KeyboardHelpDial
         </section>)}
       </div>
       <footer className="dialog-footer shortcut-help-footer">
-        {editing
+        {inputMode === "desktop" && editing
           ? <button className="secondary-command" type="button" onClick={() => { resetAll(); setCapturing(null); setCaptureError(null); }}>恢复全部默认</button>
-          : <span>查看和调整当前键位</span>}
+          : <span>{inputMode === "touch" ? "查看当前触控操作" : "查看和调整当前键位"}</span>}
         <button className="primary-command" type="button" onClick={onClose}>完成</button>
       </footer>
     </section>

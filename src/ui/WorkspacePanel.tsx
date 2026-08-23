@@ -36,6 +36,7 @@ import { askConfirm } from "../state/confirmStore";
 import { shortcutLabel, shortcutMatches, useShortcutStore } from "../state/shortcutStore";
 import { mapNameError, settingsSummary } from "../tools/mapSettings";
 import { PanelResizer } from "./PanelResizer";
+import { useInputInterfaceMode } from "./inputInterface";
 import { requiresRootRefresh } from "./sourceBrowser";
 import { NameDialog } from "./workspace/NameDialog";
 import { createBlankProject } from "./workspace/newProject";
@@ -274,6 +275,7 @@ export function WorkspacePanel(props: WorkspacePanelProps) {
   const { busy, expandedPaths, onError, onImportSource, onOpenProject, onPathsChanged, onPathsRemoved, onToggleExpanded, onWidthChange } = props;
   const mapSettings = useMapSettingsStore((state) => state.settings);
   const shortcutBindings = useShortcutStore((state) => state.bindings);
+  const inputMode = useInputInterfaceMode();
   const [roots, setRoots] = useState<SourceRoot[] | null>(null);
   const [nodes, setNodes] = useState<ReadonlyMap<string, TreeNode>>(() => new Map());
   const [selection, setSelection] = useState<TreeSelection>(EMPTY_SELECTION);
@@ -655,7 +657,7 @@ export function WorkspacePanel(props: WorkspacePanelProps) {
         id: "cut",
         label: "剪切",
         icon: <Scissors size={14} />,
-        shortcut: shortcutLabel("tree-cut", shortcutBindings),
+        shortcut: inputMode === "desktop" ? shortcutLabel("tree-cut", shortcutBindings) : undefined,
         separated: true,
         disabled: disabled || !movable.length,
         run: () => setClipboard({ mode: "cut", refs: movable }),
@@ -664,7 +666,7 @@ export function WorkspacePanel(props: WorkspacePanelProps) {
         id: "copy",
         label: "复制",
         icon: <Copy size={14} />,
-        shortcut: shortcutLabel("tree-copy", shortcutBindings),
+        shortcut: inputMode === "desktop" ? shortcutLabel("tree-copy", shortcutBindings) : undefined,
         disabled: disabled || !movable.length,
         run: () => setClipboard({ mode: "copy", refs: movable }),
       },
@@ -672,7 +674,7 @@ export function WorkspacePanel(props: WorkspacePanelProps) {
         id: "paste",
         label: "粘贴",
         icon: <ClipboardPaste size={14} />,
-        shortcut: shortcutLabel("tree-paste", shortcutBindings),
+        shortcut: inputMode === "desktop" ? shortcutLabel("tree-paste", shortcutBindings) : undefined,
         disabled: disabled || !clipboard || !commandTarget,
         run: () => commandTarget && void paste(commandTarget),
       },
@@ -687,7 +689,7 @@ export function WorkspacePanel(props: WorkspacePanelProps) {
         id: "rename",
         label: "重命名",
         icon: <Pencil size={14} />,
-        shortcut: shortcutLabel("tree-rename", shortcutBindings),
+        shortcut: inputMode === "desktop" ? shortcutLabel("tree-rename", shortcutBindings) : undefined,
         separated: true,
         disabled: disabled || !single || single.isRoot,
         run: () => single && setDialog({ kind: "rename", node: single }),
@@ -703,14 +705,14 @@ export function WorkspacePanel(props: WorkspacePanelProps) {
         id: "delete",
         label: "删除",
         icon: <Trash2 size={14} />,
-        shortcut: shortcutLabel("tree-delete", shortcutBindings),
+        shortcut: inputMode === "desktop" ? shortcutLabel("tree-delete", shortcutBindings) : undefined,
         danger: true,
         separated: true,
         disabled: disabled || !movable.length,
         run: () => void deleteNodes(movable),
       },
     ];
-  }, [clipboard, commandTarget, deleteNodes, duplicateNode, busy, openNode, paste, refreshDirectories, selectedNodes, shortcutBindings, working]);
+  }, [clipboard, commandTarget, deleteNodes, duplicateNode, busy, inputMode, openNode, paste, refreshDirectories, selectedNodes, shortcutBindings, working]);
 
   const tree: TreeView = {
     nodes,

@@ -3,6 +3,7 @@ import type { GizmoSnap, TransformMode } from "../../editor/gizmo";
 import type { TransformCapabilities } from "../../editor/actors";
 import { TRANSFORM_MODES } from "../../state/editorStore";
 import { shortcutLabel, useShortcutStore, type ShortcutCommandId } from "../../state/shortcutStore";
+import { useInputInterfaceMode } from "../inputInterface";
 
 interface TransformToggleProps {
   mode: TransformMode;
@@ -43,6 +44,7 @@ function snapLabel(mode: TransformMode, snap: GizmoSnap): string {
  */
 export function TransformToggle(props: TransformToggleProps) {
   const bindings = useShortcutStore((state) => state.bindings);
+  const inputMode = useInputInterfaceMode();
   return <div className="viewport-dock viewport-dock--transform">
     {props.selectionCount === 0
       ? <span className="viewport-dock-note">选中方块后出现变换手柄</span>
@@ -56,19 +58,23 @@ export function TransformToggle(props: TransformToggleProps) {
         disabled={mode.id === "rotate"
           ? !props.capabilities.rotateAxes.some(Boolean)
           : mode.id === "scale" && !props.capabilities.scale}
-        title={`${mode.label}（${shortcutLabel(`transform-${mode.id}` as ShortcutCommandId, bindings)}）：${mode.hint}`}
+        title={inputMode === "touch"
+          ? `${mode.label}：轻触切换，单指拖动手柄操作`
+          : `${mode.label}（${shortcutLabel(`transform-${mode.id}` as ShortcutCommandId, bindings)}）：${mode.hint}`}
         onClick={() => props.onMode(mode.id)}
       >
         {MODE_ICONS[mode.id]}
         <span>{mode.label}</span>
-        <kbd>{shortcutLabel(`transform-${mode.id}` as ShortcutCommandId, bindings)}</kbd>
+        {inputMode === "desktop" ? <kbd>{shortcutLabel(`transform-${mode.id}` as ShortcutCommandId, bindings)}</kbd> : null}
       </button>)}
     </div>
     <button
       type="button"
       className={`viewport-dock-button${props.snapping ? " is-active" : ""}`}
       aria-pressed={props.snapping}
-      title={`吸附：拖动时按 ${snapLabel(props.mode, props.snap)} 取整。按住 Ctrl 可临时关闭`}
+      title={inputMode === "touch"
+        ? `吸附：拖动时按 ${snapLabel(props.mode, props.snap)} 取整`
+        : `吸附：拖动时按 ${snapLabel(props.mode, props.snap)} 取整。按住 Ctrl 可临时关闭`}
       onClick={() => props.onSnapping(!props.snapping)}
     >
       <Magnet size={15} />

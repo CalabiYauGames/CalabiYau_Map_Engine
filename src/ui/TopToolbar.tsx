@@ -20,6 +20,7 @@ import {
 import type { ViewerPhase } from "../api/contracts";
 import { EDIT_TOOLS, type EditTool } from "../state/editorStore";
 import { shortcutLabel, useShortcutStore, type ShortcutCommandId } from "../state/shortcutStore";
+import { useInputInterfaceMode } from "./inputInterface";
 
 /** The six tools, drawn at the bar's icon size rather than the panel's. */
 const TOOL_ICONS: Record<EditTool, React.ReactNode> = {
@@ -91,7 +92,11 @@ function ToolButton({ title, active, disabled, expanded, pressed, onClick, child
 export function TopToolbar(props: TopToolbarProps) {
   const busy = props.phase === "importing" || props.phase === "exporting-data";
   const bindings = useShortcutStore((state) => state.bindings);
+  const inputMode = useInputInterfaceMode();
   const key = (command: ShortcutCommandId): string => shortcutLabel(command, bindings);
+  const commandTitle = (label: string, command: ShortcutCommandId): string => (
+    inputMode === "desktop" ? `${label} (${key(command)})` : label
+  );
   return (
     <header className="top-toolbar">
       <div className="brand-mark" aria-label="CalabiYau Map Engine">
@@ -103,7 +108,7 @@ export function TopToolbar(props: TopToolbarProps) {
         <ToolButton title="刷新目录" disabled={busy} onClick={props.onRefresh}><RefreshCw size={17} /></ToolButton>
       </div>
       <div className="toolbar-group toolbar-group--divided">
-        <ToolButton title={`返回默认视角 (${key("home")})`} disabled={!props.hasScene} onClick={props.onHome}><Home size={17} /></ToolButton>
+        <ToolButton title={commandTitle("返回默认视角", "home")} disabled={!props.hasScene} onClick={props.onHome}><Home size={17} /></ToolButton>
         <ToolButton title="NavMesh" active={props.navmeshVisible} disabled={!props.navmeshAvailable} onClick={props.onToggleNavmesh}><Navigation size={17} /></ToolButton>
         <ToolButton title="网格" active={props.gridVisible} onClick={props.onToggleGrid}><Grid3X3 size={17} /></ToolButton>
         <ToolButton title="Actor 占位对象" active={props.actorsVisible} onClick={props.onToggleActors}><Box size={17} /></ToolButton>
@@ -112,7 +117,7 @@ export function TopToolbar(props: TopToolbarProps) {
           the file commands: what it changes is what a click in the viewport
           means, which is a property of the view, not of the file. */}
       <div className="toolbar-group toolbar-group--divided">
-        <ToolButton title={`编辑模式 (${key("edit-mode")})`} active={props.editing} disabled={!props.hasScene} onClick={props.onToggleEditing}>
+        <ToolButton title={commandTitle("编辑模式", "edit-mode")} active={props.editing} disabled={!props.hasScene} onClick={props.onToggleEditing}>
           <PencilRuler size={17} /><span>编辑</span>
         </ToolButton>
       </div>
@@ -124,9 +129,13 @@ export function TopToolbar(props: TopToolbarProps) {
       {props.editing ? <div className="toolbar-group" role="group" aria-label="编辑工具">
         {EDIT_TOOLS.map((tool) => <ToolButton
           key={tool.id}
-          title={tool.id === "select"
-            ? `${tool.label}（${key(`tool-${tool.id}` as ShortcutCommandId)}）：左键或单指单选，中键拖动或单击两点选择区域`
-            : `${tool.label}（${key(`tool-${tool.id}` as ShortcutCommandId)}）：左键或单指操作`}
+          title={inputMode === "touch"
+            ? tool.id === "select"
+              ? `${tool.label}：单指轻触选择物件，拖动已选物件可移动`
+              : `${tool.label}：单指轻触或拖动操作`
+            : tool.id === "select"
+              ? `${tool.label}（${key(`tool-${tool.id}` as ShortcutCommandId)}）：左键单选，中键拖动或单击两点选择区域`
+              : `${tool.label}（${key(`tool-${tool.id}` as ShortcutCommandId)}）：左键操作`}
           active={props.tool === tool.id}
           pressed={props.tool === tool.id}
           onClick={() => props.onTool(tool.id)}
@@ -141,16 +150,16 @@ export function TopToolbar(props: TopToolbarProps) {
           command was greyed out in one place and live in the other. */}
       <div className="toolbar-group">
         <ToolButton
-          title={props.undoLabel ? `撤销${props.undoLabel} (${key("editor-undo")})` : `撤销 (${key("editor-undo")})`}
+          title={commandTitle(props.undoLabel ? `撤销${props.undoLabel}` : "撤销", "editor-undo")}
           disabled={!props.editing || !props.canUndo}
           onClick={props.onUndo}
         ><Undo2 size={17} /></ToolButton>
         <ToolButton
-          title={props.redoLabel ? `重做${props.redoLabel} (${key("editor-redo")})` : `重做 (${key("editor-redo")})`}
+          title={commandTitle(props.redoLabel ? `重做${props.redoLabel}` : "重做", "editor-redo")}
           disabled={!props.editing || !props.canRedo}
           onClick={props.onRedo}
         ><Redo2 size={17} /></ToolButton>
-        <ToolButton title={`保存修改 (${key("editor-save")})`} active={props.editDirty} disabled={!props.editDirty || busy} onClick={props.onSave}><Save size={17} /></ToolButton>
+        <ToolButton title={commandTitle("保存修改", "editor-save")} active={props.editDirty} disabled={!props.editDirty || busy} onClick={props.onSave}><Save size={17} /></ToolButton>
       </div>
       {/* The far end of the bar is where the map itself is described, rather
           than any one view of it: what the file is called, how big it is, which

@@ -236,7 +236,7 @@ export function MapSettingsDialog(props: MapSettingsDialogProps) {
               : null}
             <p className="map-settings-note">
               {props.staged
-                ? "上面的改动已进入暂存，和方块的改动一起等着保存（Ctrl+S），出生点与导航网格原样保留。"
+                ? "上面的改动已进入暂存，和方块的改动一起等待保存，出生点与导航网格原样保留。"
                 : "改动这里的设置会进入暂存，和方块的改动一起保存。"}
             </p>
           </div>

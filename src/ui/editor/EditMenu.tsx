@@ -15,6 +15,7 @@ import { BrushSettingsSection } from "./BrushSettingsSection";
 import { IntegerRangeInput } from "./IntegerRangeInput";
 import { PaintPreview } from "./PaintPreview";
 import { RegionSection } from "./RegionSection";
+import { useInputInterfaceMode } from "../inputInterface";
 
 interface MenuBaseProps {
   /** Viewport coordinates of the click that opened it. */
@@ -96,6 +97,7 @@ export function EditMenu(props: EditMenuProps) {
   const menuRef = useRef<HTMLDivElement>(null);
   const [placement, setPlacement] = useState<{ left: number; top: number }>({ left: props.x, top: props.y });
   const { onClose } = props;
+  const inputMode = useInputInterfaceMode();
 
   // Measured rather than guessed: the panel is as tall as the groups the state
   // allows, so a fixed offset would hang off the bottom for some clicks and not
@@ -177,14 +179,14 @@ export function EditMenu(props: EditMenuProps) {
           type="button"
           className="secondary-command"
           disabled={props.selectionCount === 0}
-          title="复制选中的方块（Ctrl+C）"
+          title={inputMode === "touch" ? "复制选中的方块" : "复制选中的方块（Ctrl+C）"}
           onClick={props.onCopy}
         ><ClipboardCopy size={14} />复制</button>
         <button
           type="button"
           className="secondary-command"
           disabled={props.selectionCount === 0}
-          title="剪切选中的方块（Ctrl+X）"
+          title={inputMode === "touch" ? "剪切选中的方块" : "剪切选中的方块（Ctrl+X）"}
           onClick={props.onCut}
         ><Scissors size={14} />剪切</button>
         <button
@@ -192,7 +194,7 @@ export function EditMenu(props: EditMenuProps) {
           className={`secondary-command${props.pasting ? " is-active" : ""}`}
           disabled={props.stamp === null}
           aria-pressed={props.pasting}
-          title="粘贴（Ctrl+V）：图章跟随光标，点击放下"
+          title={inputMode === "touch" ? "粘贴：图章跟随手指，单指轻触放下" : "粘贴（Ctrl+V）：图章跟随光标，左键单击放下"}
           onClick={() => { onClose(); props.onPaste(); }}
         ><ClipboardPaste size={14} />粘贴</button>
       </div>
@@ -200,13 +202,13 @@ export function EditMenu(props: EditMenuProps) {
         <button
           type="button"
           className="secondary-command"
-          title="旋转 90°（R）"
+          title={inputMode === "touch" ? "旋转 90°" : "旋转 90°（R）"}
           onClick={props.onRotatePaste}
         ><RotateCw size={14} />旋转</button>
         <button
           type="button"
           className="secondary-command"
-          title="结束粘贴（Esc）"
+          title={inputMode === "touch" ? "结束粘贴" : "结束粘贴（Esc）"}
           onClick={props.onCancelPaste}
         ><X size={14} />结束</button>
       </div> : null}
@@ -271,7 +273,7 @@ export function EditMenu(props: EditMenuProps) {
             <button
               type="button"
               className="icon-button"
-              title="旋转 90°（R）"
+              title={inputMode === "touch" ? "旋转 90°" : "旋转 90°（R）"}
               aria-label="旋转 90 度"
               onClick={() => props.onRotation((props.rotationIndex + 1) % 4)}
             ><RotateCw size={14} /></button>

@@ -34,6 +34,7 @@ import { sortRoots } from "./workspace/sourceTree";
 import { keyboardLockSupported } from "./keyboardGuards";
 import { isPrimaryButton } from "./pointerGuards";
 import { shortcutLabels, useShortcutStore, type ShortcutCommandId } from "../state/shortcutStore";
+import { useInputInterfaceMode } from "./inputInterface";
 
 type SettingsSection = "camera" | "display" | "quality" | "editing" | "roots" | "about";
 
@@ -181,27 +182,30 @@ function ChoiceRow({ label, hint, value, choices, format, disabled, onChange }: 
 }
 
 function CameraPane({ settings, onPatch }: { settings: ViewerSettings; onPatch(values: Partial<ViewerSettings>): void }) {
+  const inputMode = useInputInterfaceMode();
   return <section className="settings-section">
     <h3>相机与操作</h3>
     <SliderRow
       label="基准移动速度"
-      hint="键盘移动时每秒经过的世界单位。滚轮可临时调整，改动此项会覆盖临时值。"
+      hint={inputMode === "touch"
+        ? "双指平移或捏合视角时的基准速度。"
+        : "键盘移动时每秒经过的世界单位。滚轮可临时调整，改动此项会覆盖临时值。"}
       value={settings.moveSpeed}
       range={SETTING_RANGES.moveSpeed}
       format={(value) => `${value.toFixed(1)} u/s`}
       onChange={(moveSpeed) => onPatch({ moveSpeed })}
     />
-    <SliderRow
+    {inputMode === "desktop" ? <SliderRow
       label="加速倍率"
       hint="按住 Shift 时的速度倍数。"
       value={settings.boostMultiplier}
       range={SETTING_RANGES.boostMultiplier}
       format={(value) => `${value.toFixed(1)}×`}
       onChange={(boostMultiplier) => onPatch({ boostMultiplier })}
-    />
+    /> : null}
     <SliderRow
       label="视角灵敏度"
-      hint="右键拖动或双指旋转视角时的速度倍数。"
+      hint={inputMode === "touch" ? "双指旋转视角时的速度倍数。" : "右键拖动视角时的速度倍数。"}
       value={settings.pointerSensitivity}
       range={SETTING_RANGES.pointerSensitivity}
       format={(value) => `${value.toFixed(2)}×`}
@@ -221,7 +225,7 @@ function CameraPane({ settings, onPatch }: { settings: ViewerSettings; onPatch(v
       format={(value) => `${Math.round(value)}°`}
       onChange={(fieldOfView) => onPatch({ fieldOfView })}
     />
-    <ToggleRow
+    {inputMode === "desktop" ? <ToggleRow
       label="全屏时接管系统快捷键"
       hint={keyboardLockSupported()
         ? "浏览器快捷键（Ctrl+S、Ctrl+F、F5、Alt+←…）一律已被拦截。开启本项后，进入全屏还会接管 Ctrl+W、Ctrl+T、Ctrl+Tab 这些平时拦不下来的键。按 F11 进出全屏。"
@@ -229,7 +233,7 @@ function CameraPane({ settings, onPatch }: { settings: ViewerSettings; onPatch(v
       checked={settings.keyboardLock}
       disabled={!keyboardLockSupported()}
       onChange={(keyboardLock) => onPatch({ keyboardLock })}
-    />
+    /> : null}
   </section>;
 }
 
@@ -245,6 +249,7 @@ function CameraPane({ settings, onPatch }: { settings: ViewerSettings; onPatch(v
  */
 function DisplayPane({ settings, onPatch }: { settings: ViewerSettings; onPatch(values: Partial<ViewerSettings>): void }) {
   const gpu = gpuReport();
+  const inputMode = useInputInterfaceMode();
   const vetoed = gpu.status !== "hardware";
   const accelerated = settings.gpuAcceleration && !vetoed;
   return <section className="settings-section">
@@ -274,7 +279,9 @@ function DisplayPane({ settings, onPatch }: { settings: ViewerSettings; onPatch(
     />
     <ToggleRow
       label="载入后使用默认视角"
-      hint="首次载入一张地图时回到原点上方并面向地图；切回本次会话看过的地图会回到离开时的视角。关闭后载入完全不移动相机，可用工具栏 Home 按钮或 Home 键手动定位。"
+      hint={inputMode === "touch"
+        ? "首次载入一张地图时回到原点上方并面向地图；关闭后可轻触顶部的默认视角按钮手动定位。"
+        : "首次载入一张地图时回到原点上方并面向地图；切回本次会话看过的地图会回到离开时的视角。关闭后载入完全不移动相机，可用工具栏 Home 按钮或 Home 键手动定位。"}
       checked={settings.frameOnLoad}
       onChange={(frameOnLoad) => onPatch({ frameOnLoad })}
     />
@@ -549,6 +556,7 @@ function AboutPane({ fileSystemSupported, librariesMissing }: {
   librariesMissing: string[] | null;
 }) {
   const bindings = useShortcutStore((state) => state.bindings);
+  const inputMode = useInputInterfaceMode();
   const keys = (...commands: ShortcutCommandId[]) => commands.flatMap((command) => (
     shortcutLabels(command, bindings).map((label) => <kbd key={`${command}:${label}`}>{label}</kbd>)
   ));
@@ -579,21 +587,29 @@ function AboutPane({ fileSystemSupported, librariesMissing }: {
     <section className="settings-section">
       <h3>操作说明</h3>
       <ul className="settings-keys">
-        <li><span><kbd>右键</kbd>拖动</span><span>转动视角</span></li>
-        <li><span><kbd>双指</kbd>拖动 / 捏合 / 旋转</span><span>平移 / 推近拉远 / 转动视角</span></li>
-        <li><span>{keys("camera-forward", "camera-left", "camera-backward", "camera-right")}</span><span>水平移动</span></li>
-        <li><span>{keys("camera-up")} / {keys("camera-down")}</span><span>升高 / 降低</span></li>
-        <li><span>{keys("camera-boost")}</span><span>加速移动</span></li>
-        <li><span>滚轮</span><span>临时调整移动速度</span></li>
-        <li><span><kbd>左键</kbd>或<kbd>单指</kbd>轻触 / <kbd>中键</kbd>拖动或单击两点</span><span>选择单个 Actor / 区域选择</span></li>
-        <li><span>{keys("transform-translate")} / {keys("transform-rotate")} / {keys("transform-scale")}</span><span>变换器移动 / 旋转 / 缩放</span></li>
-        <li><span><kbd>Ctrl</kbd> + <kbd>左键</kbd></span><span>涂装吸色；拖动变换器时临时关闭吸附</span></li>
-        <li><span>{keys("viewer-focus")}</span><span>聚焦选中的 Actor</span></li>
-        <li><span>{keys("selection-parameters")}</span><span>打开选中物件的属性设置</span></li>
-        <li><span>{keys("tower-module-settings")}</span><span>打开推塔射击模块设置</span></li>
-        <li><span>{keys("home")}</span><span>返回默认视角</span></li>
-        <li><span>{keys("help")}</span><span>查看和编辑键位</span></li>
-        <li><span><kbd>Esc</kbd></span><span>关闭本页面</span></li>
+        {inputMode === "touch" ? <>
+          <li><span><kbd>双指</kbd>拖动</span><span>平移视角</span></li>
+          <li><span><kbd>双指</kbd>捏合 / 旋转</span><span>推近拉远 / 转动视角</span></li>
+          <li><span><kbd>单指</kbd>轻触</span><span>选择 Actor 或使用当前工具</span></li>
+          <li><span><kbd>单指</kbd>拖动</span><span>连续编辑、移动选择或拖动变换手柄</span></li>
+          <li><span>轻触顶部按钮</span><span>切换工具、撤销、重做或保存</span></li>
+          <li><span>轻触面板按钮</span><span>执行选择、区域或文件操作</span></li>
+        </> : <>
+          <li><span><kbd>右键</kbd>拖动</span><span>转动视角</span></li>
+          <li><span>{keys("camera-forward", "camera-left", "camera-backward", "camera-right")}</span><span>水平移动</span></li>
+          <li><span>{keys("camera-up")} / {keys("camera-down")}</span><span>升高 / 降低</span></li>
+          <li><span>{keys("camera-boost")}</span><span>加速移动</span></li>
+          <li><span>滚轮</span><span>临时调整移动速度</span></li>
+          <li><span><kbd>左键</kbd>单击 / <kbd>中键</kbd>拖动或单击两点</span><span>选择单个 Actor / 区域选择</span></li>
+          <li><span>{keys("transform-translate")} / {keys("transform-rotate")} / {keys("transform-scale")}</span><span>变换器移动 / 旋转 / 缩放</span></li>
+          <li><span><kbd>Ctrl</kbd> + <kbd>左键</kbd></span><span>涂装吸色；拖动变换器时临时关闭吸附</span></li>
+          <li><span>{keys("viewer-focus")}</span><span>聚焦选中的 Actor</span></li>
+          <li><span>{keys("selection-parameters")}</span><span>打开选中物件的属性设置</span></li>
+          <li><span>{keys("tower-module-settings")}</span><span>打开推塔射击模块设置</span></li>
+          <li><span>{keys("home")}</span><span>返回默认视角</span></li>
+          <li><span>{keys("help")}</span><span>查看和编辑键位</span></li>
+          <li><span><kbd>Esc</kbd></span><span>关闭本页面</span></li>
+        </>}
       </ul>
     </section>
   </>;
