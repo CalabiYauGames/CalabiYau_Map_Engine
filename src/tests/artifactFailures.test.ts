@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NoColorSpace, SRGBColorSpace } from "three";
 import { loadIconLibrary, ICON_INDEX_URL } from "../api/loadIconLibrary";
@@ -38,9 +39,8 @@ function payloadBytes(): Uint8Array<ArrayBuffer> {
   return payload;
 }
 
-async function digestOf(payload: Uint8Array<ArrayBuffer>): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", payload);
-  return Array.from(new Uint8Array(digest), (part) => part.toString(16).padStart(2, "0")).join("");
+function digestOf(payload: Uint8Array<ArrayBuffer>): string {
+  return createHash("sha256").update(payload).digest("hex");
 }
 
 /** Answer each URL from a table; anything absent from it 404s. */
@@ -78,7 +78,8 @@ describe("baked library failures", () => {
     expect(result.failure?.kind).toBe("absent");
   });
 
-  it("reports a payload that fails its digest as invalid, not as unbaked", async () => {
+  it("keeps reporting a digest mismatch as invalid without Web Crypto", async () => {
+    vi.stubGlobal("crypto", {});
     const payload = payloadBytes();
     stubFetch({
       [TEXTURE_INDEX_URL]: rawIndex(4, "0".repeat(64)),
@@ -116,7 +117,8 @@ describe("baked library failures", () => {
     expect(result.failure?.detail).toContain("T_Ramp");
   });
 
-  it("pins the payload request to the index's digest so a stale pair is unreachable", async () => {
+  it("loads a matching payload without Web Crypto and pins it to the index digest", async () => {
+    vi.stubGlobal("crypto", {});
     const payload = payloadBytes();
     const digest = await digestOf(payload);
     const calls = stubFetch({ [TEXTURE_INDEX_URL]: rawIndex(4, digest), [PAYLOAD_URL]: payload });

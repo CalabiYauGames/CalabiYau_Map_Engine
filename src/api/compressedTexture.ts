@@ -235,8 +235,3 @@ export function averageOf(entry: TextureLibraryEntry): [number, number, number] 
   if (!channels.every((channel) => Number.isFinite(channel) && channel >= 0 && channel <= 255)) return null;
   return [channels[0], channels[1], channels[2]];
 }
-
-export async function sha256(buffer: ArrayBuffer): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", buffer);
-  return Array.from(new Uint8Array(digest), (part) => part.toString(16).padStart(2, "0")).join("");
-}

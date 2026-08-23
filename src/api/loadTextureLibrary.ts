@@ -1,8 +1,9 @@
 import { type Texture } from "three";
 import { requestBuffer, requestJson } from "./client";
-import { availableFormats, averageOf, outOfRange, sha256, textureFrom } from "./compressedTexture";
+import { availableFormats, averageOf, outOfRange, textureFrom } from "./compressedTexture";
 import { failureFrom, invalid, isAbort, loaded, REVALIDATE, versionMismatch, type ArtifactResult } from "./artifact";
 import type { TextureLibraryIndex } from "./contracts";
+import { sha256Hex } from "./sha256";
 
 export const TEXTURE_INDEX_URL = "/artifacts/texture-v1/index.json";
 const ARTIFACT_BASE = "/artifacts/";
@@ -45,7 +46,7 @@ export async function loadTextureLibrary(signal?: AbortSignal): Promise<Artifact
     // request on the digest puts that stale pair out of reach instead.
     url.search = `v=${index.sha256.slice(0, 16)}`;
     const payload = await (await requestBuffer(url.toString(), signal)).arrayBuffer();
-    if (payload.byteLength !== index.byteLength || (await sha256(payload)) !== index.sha256.toLowerCase()) {
+    if (payload.byteLength !== index.byteLength || (await sha256Hex(payload)) !== index.sha256.toLowerCase()) {
       return invalid("贴图库数据与索引不一致，请重新运行 tools.map_baker textures");
     }
     for (const entry of index.textures) {

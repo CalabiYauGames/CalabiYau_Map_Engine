@@ -3,6 +3,7 @@ import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { requestBuffer, requestJson } from "./client";
 import { failureFrom, invalid, isAbort, loaded, REVALIDATE, versionMismatch, type ArtifactResult } from "./artifact";
 import type { MeshLibraryIndex } from "./contracts";
+import { sha256Hex } from "./sha256";
 
 export const MESH_INDEX_URL = "/artifacts/mesh-v1/index.json";
 // `index.url` is relative to the artifact root, not to the index's own folder.
@@ -11,11 +12,6 @@ const ARTIFACT_BASE = "/artifacts/";
 export interface MeshLibrary {
   geometryByAssetKey: Map<string, BufferGeometry>;
   triangleCount: number;
-}
-
-async function sha256(buffer: ArrayBuffer): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", buffer);
-  return Array.from(new Uint8Array(digest), (part) => part.toString(16).padStart(2, "0")).join("");
 }
 
 /**
@@ -60,7 +56,7 @@ export async function loadMeshLibrary(signal?: AbortSignal): Promise<ArtifactRes
     libraryUrl.search = `v=${index.sha256.slice(0, 16)}`;
     const response = await requestBuffer(libraryUrl.toString(), signal);
     const payload = await response.arrayBuffer();
-    if (payload.byteLength !== index.byteLength || (await sha256(payload)) !== index.sha256.toLowerCase()) {
+    if (payload.byteLength !== index.byteLength || (await sha256Hex(payload)) !== index.sha256.toLowerCase()) {
       return invalid("模型库数据与索引不一致，请重新运行 tools.map_baker meshes");
     }
 

@@ -1,8 +1,9 @@
 import { ClampToEdgeWrapping, type Texture } from "three";
 import { requestBuffer, requestJson } from "./client";
-import { availableFormats, averageOf, facesOf, outOfRange, sha256, textureFrom } from "./compressedTexture";
+import { availableFormats, averageOf, facesOf, outOfRange, textureFrom } from "./compressedTexture";
 import { failureFrom, invalid, isAbort, loaded, REVALIDATE, versionMismatch, type ArtifactResult } from "./artifact";
 import type { EnvironmentGroundPreset, EnvironmentLibraryIndex, EnvironmentSkyPreset } from "./contracts";
+import { sha256Hex } from "./sha256";
 
 export const ENVIRONMENT_INDEX_URL = "/artifacts/environment-v1/index.json";
 const ARTIFACT_BASE = "/artifacts/";
@@ -73,7 +74,7 @@ export async function loadEnvironmentLibrary(signal?: AbortSignal): Promise<Arti
     // payload fails the digest below with nothing to show for it.
     url.search = `v=${index.sha256.slice(0, 16)}`;
     const payload = await (await requestBuffer(url.toString(), signal)).arrayBuffer();
-    if (payload.byteLength !== index.byteLength || (await sha256(payload)) !== index.sha256.toLowerCase()) {
+    if (payload.byteLength !== index.byteLength || (await sha256Hex(payload)) !== index.sha256.toLowerCase()) {
       return invalid("环境库数据与索引不一致，请重新运行 tools.map_baker environment");
     }
     for (const entry of index.textures) {
