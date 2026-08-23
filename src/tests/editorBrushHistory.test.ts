@@ -3,10 +3,21 @@ import type { EditDrag } from "../editor/drag";
 import { historyAvailable, historyJumpAvailable, STROKE_BLOCKED_COMMANDS } from "../editor/history";
 
 describe("brush history guard", () => {
-  it("blocks history only while a stroke transaction is still open", () => {
+  it("blocks history while any gesture still has an uncommitted final state", () => {
     expect(historyAvailable(null)).toBe(true);
     expect(historyAvailable({ kind: "stroke", cell: [2, 3, 0], planeAxis: 2 })).toBe(false);
-    expect(historyAvailable({ kind: "move", delta: [1, 0, 0] } as EditDrag)).toBe(true);
+    expect(historyAvailable({ kind: "move", delta: [1, 0, 0] } as EditDrag)).toBe(false);
+    expect(historyAvailable({
+      kind: "region",
+      box: { min: [1, 1, 1], max: [2, 2, 2] },
+      moved: true,
+      awaitingSecondPoint: false,
+    })).toBe(false);
+    expect(historyAvailable({
+      kind: "face",
+      box: { min: [1, 1, 1], max: [2, 2, 2] },
+      face: { axis: 0, side: 1 },
+    })).toBe(false);
   });
 
   it("blocks timeline jumps for every live gesture and a cooperative edit job", () => {

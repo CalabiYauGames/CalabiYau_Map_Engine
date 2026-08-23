@@ -114,6 +114,42 @@ describe("one selection concept", () => {
     expect(model.selection).toEqual([]);
     expect(useEditorStore.getState().revision).toBe(model.revision);
   });
+
+  it("records one step per committed region and mirrors undo, redo, and jump", () => {
+    const { buffer } = encodeOverlay([]);
+    const editor = useEditorStore.getState();
+    const model = editor.beginSession(buffer, { x: 16, y: 16, z: 16 });
+    const expanded: CellBox = { min: [2, 3, 0], max: [5, 8, 4] };
+    const expandedFace: RegionFace = { axis: 2, side: 1 };
+
+    editor.setDrag({ kind: "region", box: null, moved: false, awaitingSecondPoint: false });
+    editor.setDrag({ kind: "region", box, moved: true, awaitingSecondPoint: false });
+    expect(model.historyCursor).toBe(0);
+    editor.setRegionBox(box, face);
+    expect(model.historyCursor).toBe(1);
+
+    editor.setDrag({ kind: "face", box, face });
+    editor.setDrag({ kind: "face", box: expanded, face: expandedFace });
+    expect(model.historyCursor).toBe(1);
+    editor.setRegionBox(expanded, expandedFace);
+    expect(model.historyCursor).toBe(2);
+    const timelineLength = model.historyTimeline.length;
+    editor.setRegionBox({ min: [...expanded.min], max: [...expanded.max] }, { ...expandedFace });
+    expect(model.historyTimeline).toHaveLength(timelineLength);
+
+    editor.mutate((current) => current.undo());
+    expect(useEditorStore.getState().regionBox).toEqual(box);
+    expect(useEditorStore.getState().regionFace).toEqual(face);
+    editor.mutate((current) => current.redo());
+    expect(useEditorStore.getState().regionBox).toEqual(expanded);
+    expect(useEditorStore.getState().regionFace).toEqual(expandedFace);
+    editor.mutate((current) => current.jumpHistory(0));
+    expect(useEditorStore.getState().regionBox).toBeNull();
+    expect(useEditorStore.getState().regionFace).toBeNull();
+    editor.mutate((current) => current.jumpHistory(2));
+    expect(useEditorStore.getState().regionBox).toEqual(expanded);
+    expect(useEditorStore.getState().regionFace).toEqual(expandedFace);
+  });
 });
 
 describe("autosave interaction state", () => {
@@ -149,6 +185,10 @@ describe("autosave interaction state", () => {
     saved.mutate((current) => current.undo());
     expect(useEditorStore.getState().model).toBe(model);
     expect(model.canRedo).toBe(true);
+    expect(useEditorStore.getState().regionBox).toBeNull();
+    expect(model.dirty).toBe(false);
+
+    useEditorStore.getState().mutate((current) => current.undo());
     expect(model.dirty).toBe(true);
   });
 

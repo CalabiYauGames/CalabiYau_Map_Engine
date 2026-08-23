@@ -10,6 +10,7 @@ import type { Cell } from "../editor/cells";
 import { quaternionFromAxisAngle, ueRotationToQuaternion } from "../editor/transform";
 import { EditorModel, SourceActors } from "../editor/model";
 import { encodeOverlay } from "../editor/overlay";
+import type { RegionSelection } from "../editor/regionSelection";
 import { loadWasmPack, type WasmPack } from "./wasmPackHarness";
 
 const GRID = { x: 128, y: 128, z: 128 };
@@ -352,6 +353,83 @@ describe("undo", () => {
     expect(model.selection).toEqual([0, 1]);
   });
 
+  it("restores a created and adjusted region, including its armed face", () => {
+    const model = modelOf([]);
+    const first: RegionSelection = {
+      box: { min: [1, 2, 3], max: [4, 5, 3] },
+      face: null,
+    };
+    const adjusted: RegionSelection = {
+      box: { min: [1, 2, 3], max: [4, 5, 8] },
+      face: { axis: 2, side: 1 },
+    };
+
+    expect(model.setRegionSelection(first)).toBe(true);
+    expect(model.undoLabel).toBe("创建区域选择");
+    expect(model.setRegionSelection(adjusted)).toBe(true);
+    expect(model.undoLabel).toBe("调整区域选择");
+    expect(model.historyTimeline).toHaveLength(3);
+    expect(model.dirty).toBe(false);
+
+    expect(model.undo()).toBe(true);
+    expect(model.regionSelection).toEqual(first);
+    expect(model.redo()).toBe(true);
+    expect(model.regionSelection).toEqual(adjusted);
+    expect(model.jumpHistory(0)).toBe(true);
+    expect(model.regionSelection).toBeNull();
+    expect(model.jumpHistory(2)).toBe(true);
+    expect(model.regionSelection).toEqual(adjusted);
+  });
+
+  it("does not record an unchanged region or discard its redo branch", () => {
+    const model = modelOf([]);
+    const first: RegionSelection = {
+      box: { min: [1, 1, 1], max: [2, 2, 2] },
+      face: { axis: 0, side: 0 },
+    };
+    const adjusted: RegionSelection = {
+      box: { min: [0, 1, 1], max: [2, 2, 2] },
+      face: { axis: 0, side: 0 },
+    };
+    model.setRegionSelection(first);
+    model.setRegionSelection(adjusted);
+    model.undo();
+    const timelineLength = model.historyTimeline.length;
+
+    expect(model.setRegionSelection({
+      box: { min: [...first.box.min], max: [...first.box.max] },
+      face: first.face === null ? null : { ...first.face },
+    })).toBe(false);
+    expect(model.historyTimeline).toHaveLength(timelineLength);
+    expect(model.canRedo).toBe(true);
+  });
+
+  it("switches atomically between actor ids and a region selection", () => {
+    const model = modelOf([grid([0, 0, 0]), grid([1, 0, 0])]);
+    const region: RegionSelection = {
+      box: { min: [3, 3, 3], max: [6, 6, 6] },
+      face: { axis: 1, side: 1 },
+    };
+    model.select([0]);
+    model.setRegionSelection(region);
+
+    expect(model.selection).toEqual([]);
+    expect(model.regionSelection).toEqual(region);
+    expect(model.undo()).toBe(true);
+    expect(model.selection).toEqual([0]);
+    expect(model.regionSelection).toBeNull();
+    expect(model.redo()).toBe(true);
+    expect(model.selection).toEqual([]);
+    expect(model.regionSelection).toEqual(region);
+
+    model.select([1]);
+    expect(model.selection).toEqual([1]);
+    expect(model.regionSelection).toBeNull();
+    expect(model.undo()).toBe(true);
+    expect(model.selection).toEqual([]);
+    expect(model.regionSelection).toEqual(region);
+  });
+
   it("keeps duplicate creation and its resulting selection in one history entry", () => {
     const model = modelOf([grid([0, 0, 0])]);
     model.select([0]);
@@ -374,6 +452,25 @@ describe("undo", () => {
     expect(model.undoLabel).toBe("区域选择");
     expect(model.undo()).toBe(true);
     expect(model.selection).toEqual([]);
+  });
+
+  it("restores a region when a grouped region action selects actors", () => {
+    const model = modelOf([grid([0, 0, 0]), grid([1, 0, 0])]);
+    const region: RegionSelection = {
+      box: { min: [0, 0, 0], max: [1, 0, 0] },
+      face: { axis: 1, side: 0 },
+    };
+    model.setRegionSelection(region);
+    model.beginGroup("区域选择");
+    model.select([0, 1]);
+    model.endGroup();
+
+    expect(model.historyTimeline).toHaveLength(3);
+    expect(model.selection).toEqual([0, 1]);
+    expect(model.regionSelection).toBeNull();
+    expect(model.undo()).toBe(true);
+    expect(model.selection).toEqual([]);
+    expect(model.regionSelection).toEqual(region);
   });
 
   it("keeps a selection-only group clean when its content edits cancel out", () => {

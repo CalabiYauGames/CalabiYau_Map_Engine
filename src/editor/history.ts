@@ -21,9 +21,9 @@ export const STROKE_BLOCKED_COMMANDS: readonly ShortcutCommandId[] = [
   "region-apply",
 ];
 
-/** A held stroke is one unfinished history entry, so it cannot be traversed. */
+/** No history traversal may race a gesture whose final state is not committed yet. */
 export function historyAvailable(drag: EditDrag | null): boolean {
-  return drag?.kind !== "stroke";
+  return drag === null;
 }
 
 /** Timeline traversal waits for every live gesture and cooperative edit job to release the model. */

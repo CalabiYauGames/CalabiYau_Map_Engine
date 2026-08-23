@@ -110,7 +110,90 @@ describe("packed edit commands", () => {
       linksAfter: [],
     });
 
-    expect(command.byteSize).toBe(77);
+    expect(command.byteSize).toBe(79);
+  });
+
+  it("round-trips packed region selections and isolates decoded tuples", () => {
+    const command = new PackedEditCommand({
+      label: "region round trip",
+      changes: [],
+      selectionBefore: [],
+      selectionAfter: [],
+      regionBefore: {
+        box: { min: [-4, 2, 9], max: [8, 6, 12] },
+        face: null,
+      },
+      regionAfter: {
+        box: { min: [1, 3, 5], max: [7, 11, 13] },
+        face: { axis: 2, side: 1 },
+      },
+      actorContentBefore: 0,
+      actorContentAfter: 0,
+      linksBefore: [],
+      linksAfter: [],
+    });
+
+    expect(command.regionBefore).toEqual({
+      box: { min: [-4, 2, 9], max: [8, 6, 12] },
+      face: null,
+    });
+    expect(command.regionAfter).toEqual({
+      box: { min: [1, 3, 5], max: [7, 11, 13] },
+      face: { axis: 2, side: 1 },
+    });
+    const decoded = command.regionAfter;
+    if (decoded) decoded.box.min[0] = 99;
+    expect(command.regionAfter?.box.min[0]).toBe(1);
+  });
+
+  it("detects a region-only selection change", () => {
+    const command = new PackedEditCommand({
+      label: "arm face",
+      changes: [],
+      selectionBefore: [3],
+      selectionAfter: [3],
+      regionBefore: {
+        box: { min: [1, 2, 3], max: [4, 5, 6] },
+        face: null,
+      },
+      regionAfter: {
+        box: { min: [1, 2, 3], max: [4, 5, 6] },
+        face: { axis: 0, side: 1 },
+      },
+      actorContentBefore: 0,
+      actorContentAfter: 0,
+      linksBefore: [],
+      linksAfter: [],
+    });
+
+    expect(command.selectionChanged).toBe(true);
+  });
+
+  it("charges tags and only the non-null packed region values", () => {
+    const base = {
+      label: "x",
+      changes: [],
+      selectionBefore: [],
+      selectionAfter: [],
+      actorContentBefore: 0,
+      actorContentAfter: 0,
+      linksBefore: [],
+      linksAfter: [],
+    };
+    const noRegions = new PackedEditCommand(base);
+    const oneRegion = new PackedEditCommand({
+      ...base,
+      regionAfter: { box: { min: [0, 1, 2], max: [3, 4, 5] }, face: null },
+    });
+    const twoRegions = new PackedEditCommand({
+      ...base,
+      regionBefore: { box: { min: [0, 0, 0], max: [1, 1, 1] }, face: null },
+      regionAfter: { box: { min: [2, 2, 2], max: [3, 3, 3] }, face: { axis: 1, side: 0 } },
+    });
+
+    expect(noRegions.byteSize).toBe(71);
+    expect(oneRegion.byteSize).toBe(noRegions.byteSize + 8 * Int32Array.BYTES_PER_ELEMENT);
+    expect(twoRegions.byteSize).toBe(noRegions.byteSize + 16 * Int32Array.BYTES_PER_ELEMENT);
   });
 });
 

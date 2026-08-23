@@ -359,16 +359,17 @@ export const useEditorStore = create<EditorState>()(
         run(model);
         const renderChanged = collectModelDelta(model);
         const state = get();
-        const selected = model.selectionSize > 0;
+        const region = model.regionSelection;
         // The model's own counter, not an increment of ours: an operation that
-        // changed nothing leaves it alone. Actor selection and a region box are
-        // two shapes of the same selection, so publishing one removes the other.
-        if (model.revision !== state.revision || (selected && state.regionBox)) {
+        // changed nothing leaves it alone. Region selection is owned by the
+        // model as well, so history traversal republishes the same snapshot.
+        if (model.revision !== state.revision) {
           set({
             revision: model.revision,
             revisions: model.revisions,
             ...(renderChanged ? { renderToken: state.renderToken + 1 } : {}),
-            ...(selected && state.regionBox ? { regionBox: null, regionFace: null } : {}),
+            regionBox: region?.box ?? null,
+            regionFace: region?.face ?? null,
           });
         }
       },
@@ -382,13 +383,14 @@ export const useEditorStore = create<EditorState>()(
         if (activeEditJobModel !== model || get().model !== model) return false;
         const renderChanged = collectModelDelta(model);
         const state = get();
-        const selected = model.selectionSize > 0;
-        if (model.revision !== state.revision || (selected && state.regionBox)) {
+        const region = model.regionSelection;
+        if (model.revision !== state.revision) {
           set({
             revision: model.revision,
             revisions: model.revisions,
             ...(renderChanged ? { renderToken: state.renderToken + 1 } : {}),
-            ...(selected && state.regionBox ? { regionBox: null, regionFace: null } : {}),
+            regionBox: region?.box ?? null,
+            regionFace: region?.face ?? null,
           });
         }
         return true;
@@ -399,11 +401,14 @@ export const useEditorStore = create<EditorState>()(
         if (get().model !== model) return;
         const renderChanged = collectModelDelta(model);
         const state = get();
+        const region = model.regionSelection;
         set({
           editJobActive: false,
           revision: model.revision,
           revisions: model.revisions,
           ...(renderChanged ? { renderToken: state.renderToken + 1 } : {}),
+          regionBox: region?.box ?? null,
+          regionFace: region?.face ?? null,
         });
       },
       takeRenderDelta: () => {
@@ -425,7 +430,7 @@ export const useEditorStore = create<EditorState>()(
         // switch (toolbar, panel, or Ctrl+E) synchronous and leaves no edit
         // outline waiting to reappear after the mode has been left.
         let renderChanged = false;
-        if (!enabled && model?.selectionSize) {
+        if (!enabled && model && (model.selectionSize > 0 || model.regionSelection !== null)) {
           model.clearSelection();
           renderChanged = collectModelDelta(model);
         }
@@ -486,18 +491,22 @@ export const useEditorStore = create<EditorState>()(
       setRegionBox: (regionBox, face) => {
         const model = get().model;
         if (activeEditJobModel !== null) return;
-        let renderChanged = false;
-        if (regionBox && model?.selectionSize) {
-          model.clearSelection();
-          renderChanged = collectModelDelta(model);
+        const state = get();
+        const regionFace = regionBox === null ? null : face === undefined ? state.regionFace : face;
+        if (!model) {
+          set({ regionBox, regionFace });
+          return;
         }
-        set((state) => ({
-          revision: model?.revision ?? state.revision,
-          revisions: model?.revisions ?? state.revisions,
+        model.setRegionSelection(regionBox === null ? null : { box: regionBox, face: regionFace });
+        const renderChanged = collectModelDelta(model);
+        const region = model.regionSelection;
+        set({
+          revision: model.revision,
+          revisions: model.revisions,
           ...(renderChanged ? { renderToken: state.renderToken + 1 } : {}),
-          regionBox,
-          regionFace: regionBox === null ? null : face === undefined ? state.regionFace : face,
-        }));
+          regionBox: region?.box ?? null,
+          regionFace: region?.face ?? null,
+        });
       },
       });
     },

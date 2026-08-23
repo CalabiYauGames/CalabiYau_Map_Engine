@@ -4,6 +4,7 @@ import {
   type EditorTransform,
 } from "./actors";
 import type { EditorLink } from "./links";
+import { regionSelectionsEqual, type RegionSelection } from "./regionSelection";
 
 export const HISTORY_TOTAL_BUDGET_BYTES = 64 * 1024 * 1024;
 export const HISTORY_COMMAND_BUDGET_BYTES = 32 * 1024 * 1024;
@@ -185,6 +186,8 @@ export interface EditCommandInput {
   changes: readonly HistorySnapshotInput[];
   selectionBefore: readonly number[];
   selectionAfter: readonly number[];
+  regionBefore?: RegionSelection | null;
+  regionAfter?: RegionSelection | null;
   actorContentBefore: number;
   actorContentAfter: number;
   linksBefore: EditorLink[];
@@ -198,6 +201,11 @@ const ENTRY_SLOTS = 2;
 const ACTOR_META_STRIDE = 4;
 const ACTOR_VALUE_STRIDE = 12;
 const TRANSFORM_VALUE_COUNT = 9;
+const REGION_NULL = 0;
+const REGION_SELECTION = 1;
+const REGION_SLOTS = 2;
+const REGION_VALUE_STRIDE = 8;
+const REGION_FACE_NULL = -1;
 
 /** Exact contribution of one before/after actor snapshot to the packed payload. */
 export function packedSnapshotByteSize(change: HistorySnapshotInput): number {
@@ -215,6 +223,8 @@ export function packedCommandFixedByteSize(
   selectionAfter: readonly number[],
   linksBefore: readonly EditorLink[],
   linksAfter: readonly EditorLink[],
+  regionBefore: RegionSelection | null = null,
+  regionAfter: RegionSelection | null = null,
 ): number {
   return 7 * Uint32Array.BYTES_PER_ELEMENT
     // The actor param-offset table always has its final zero/terminal entry.
@@ -223,6 +233,9 @@ export function packedCommandFixedByteSize(
     + 2 * Float64Array.BYTES_PER_ELEMENT
     + 2 * Uint32Array.BYTES_PER_ELEMENT
     + (selectionBefore.length + selectionAfter.length) * Int32Array.BYTES_PER_ELEMENT
+    + REGION_SLOTS * Uint8Array.BYTES_PER_ELEMENT
+    + (Number(regionBefore !== null) + Number(regionAfter !== null))
+      * REGION_VALUE_STRIDE * Int32Array.BYTES_PER_ELEMENT
     + linksByteSize(linksBefore)
     + linksByteSize(linksAfter);
 }
@@ -234,6 +247,8 @@ export function packedEditCommandByteSize(input: EditCommandInput): number {
     input.selectionAfter,
     input.linksBefore,
     input.linksAfter,
+    input.regionBefore ?? null,
+    input.regionAfter ?? null,
   ) + input.changes.reduce((bytes, change) => bytes + packedSnapshotByteSize(change), 0);
 }
 
@@ -273,6 +288,8 @@ export class PackedEditCommand implements ByteSized {
   private readonly paramOffsets: Uint32Array;
   private readonly params: Float64Array;
   private readonly identityActors: Map<number, EditorActor> | null;
+  private readonly regionTags: Uint8Array;
+  private readonly regionValues: Int32Array;
 
   constructor(input: EditCommandInput) {
     this.label = input.label;
@@ -282,8 +299,25 @@ export class PackedEditCommand implements ByteSized {
     this.actorContentAfter = input.actorContentAfter;
     this.linksBefore = input.linksBefore;
     this.linksAfter = input.linksAfter;
-    this.selectionChanged = !sameIds(input.selectionBefore, input.selectionAfter);
+    const regionBefore = input.regionBefore ?? null;
+    const regionAfter = input.regionAfter ?? null;
+    this.selectionChanged = !sameIds(input.selectionBefore, input.selectionAfter)
+      || !regionSelectionsEqual(regionBefore, regionAfter);
     this.linksChanged = input.linksBefore !== input.linksAfter;
+
+    this.regionTags = new Uint8Array(REGION_SLOTS);
+    const regionCount = Number(regionBefore !== null) + Number(regionAfter !== null);
+    this.regionValues = new Int32Array(regionCount * REGION_VALUE_STRIDE);
+    let regionIndex = 0;
+    ([regionBefore, regionAfter] as const).forEach((selection, slot) => {
+      if (selection === null) {
+        this.regionTags[slot] = REGION_NULL;
+        return;
+      }
+      this.regionTags[slot] = REGION_SELECTION;
+      packRegionSelection(selection, regionIndex, this.regionValues);
+      regionIndex += 1;
+    });
 
     this.ids = new Int32Array(input.changes.length);
     this.entryTags = new Uint8Array(input.changes.length * ENTRY_SLOTS);
@@ -343,6 +377,9 @@ export class PackedEditCommand implements ByteSized {
 
   get changeCount(): number { return this.ids.length; }
 
+  get regionBefore(): RegionSelection | null { return this.regionSelection(0); }
+  get regionAfter(): RegionSelection | null { return this.regionSelection(1); }
+
   changeId(index: number): number {
     return this.ids[index];
   }
@@ -363,6 +400,38 @@ export class PackedEditCommand implements ByteSized {
       this.params,
     );
   }
+
+  private regionSelection(slot: 0 | 1): RegionSelection | null {
+    if (this.regionTags[slot] === REGION_NULL) return null;
+    const valueIndex = slot === 0 || this.regionTags[0] === REGION_NULL ? 0 : 1;
+    return unpackRegionSelection(valueIndex, this.regionValues);
+  }
+}
+
+function packRegionSelection(
+  selection: RegionSelection,
+  index: number,
+  values: Int32Array,
+): void {
+  const offset = index * REGION_VALUE_STRIDE;
+  values.set(selection.box.min, offset);
+  values.set(selection.box.max, offset + 3);
+  values[offset + 6] = selection.face?.axis ?? REGION_FACE_NULL;
+  values[offset + 7] = selection.face?.side ?? REGION_FACE_NULL;
+}
+
+function unpackRegionSelection(index: number, values: Int32Array): RegionSelection {
+  const offset = index * REGION_VALUE_STRIDE;
+  const axis = values[offset + 6];
+  return {
+    box: {
+      min: [values[offset], values[offset + 1], values[offset + 2]],
+      max: [values[offset + 3], values[offset + 4], values[offset + 5]],
+    },
+    face: axis === REGION_FACE_NULL
+      ? null
+      : { axis: axis as 0 | 1 | 2, side: values[offset + 7] as 0 | 1 },
+  };
 }
 
 function packActor(

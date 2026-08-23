@@ -2144,12 +2144,6 @@ export function App() {
     // cancellation must still clear the mirrored store state.
     if (editor.editJobActive && drag !== null) return;
     if (drag?.kind === "region" && drag.awaitingSecondPoint) setEditMenu(null);
-    // A region and selected actors are two gestures for the same selection.
-    // Clear the old actor outline as soon as a middle drag begins, rather than
-    // leaving both visible until the new box is committed on release.
-    if (drag?.kind === "region" && drag.moved && !drag.awaitingSecondPoint && editor.model?.selectionSize) {
-      editor.mutate((model) => model.clearSelection());
-    }
     if (drag?.kind === "stroke" && !strokeGroupRef.current) {
       strokeGroupRef.current = true;
       const label = editor.tool === "erase" ? "删除" : editor.tool === "paint" ? "涂装" : "放置";

@@ -90,6 +90,11 @@ import {
   type TransformAxis,
 } from "./actors";
 import type { Quaternion, Vector3 } from "./transform";
+import {
+  cloneRegionSelection,
+  regionSelectionsEqual,
+  type RegionSelection,
+} from "./regionSelection";
 
 const MAX_MAP_FOOTPRINT = Math.max(...Object.values(MAP_SIZE_CELLS));
 const CELL_INDEX_GRID: MapGrid = {
@@ -253,6 +258,7 @@ interface OpenGroup {
   changeBytes: number;
   undoable: boolean;
   selectionBefore: number[];
+  regionBefore: RegionSelection | null;
   linksBefore: EditorLink[];
   actorContentBefore: number;
 }
@@ -333,6 +339,8 @@ export class EditorModel {
   /** Defensive fallback for malformed actors outside every supported map. */
   private readonly unindexedFreeIds = new Set<number>();
   private selected = new Set<number>();
+  /** Mutually exclusive with `selected`, and restored by the same history commands. */
+  private regionSelectionState: RegionSelection | null = null;
   private readonly history: ByteBudgetHistory<PackedEditCommand>;
   /** Set while a gesture is collecting its edits into one undoable step. */
   private group: OpenGroup | null = null;
@@ -417,6 +425,9 @@ export class EditorModel {
   }
   get selection(): number[] { return [...this.selected]; }
   get selectionSize(): number { return this.selected.size; }
+  get regionSelection(): RegionSelection | null {
+    return cloneRegionSelection(this.regionSelectionState);
+  }
   /** The buildable volume this model clamps into. */
   get bounds(): MapGrid { return this.grid; }
   get canUndo(): boolean { return this.history.canUndo; }
@@ -660,9 +671,13 @@ export class EditorModel {
       link: (next) => { this.linkList = next; },
       links: () => this.linkList,
       allocateActorId: () => this.allocateActorId(),
-      select: (ids) => { this.selected = new Set(ids); },
+      select: (ids) => {
+        this.selected = new Set(ids);
+        if (ids.length > 0) this.regionSelectionState = null;
+      },
     };
     const selectionBefore = [...this.selected];
+    const regionBefore = cloneRegionSelection(this.regionSelectionState);
     const linksBefore = this.linkList;
     try {
       body(draft);
@@ -675,6 +690,7 @@ export class EditorModel {
       }
       this.linkList = linksBefore;
       this.selected = new Set(selectionBefore);
+      this.regionSelectionState = regionBefore;
       this.nextId = nextIdBefore;
       this.nextActorId = nextActorIdBefore;
       throw error;
@@ -684,7 +700,9 @@ export class EditorModel {
       .filter((snapshot) => !this.sameEntry(snapshot.before, snapshot.after));
     const linksChanged = this.linkList !== linksBefore;
     const selectionAfter = [...this.selected];
-    const selectionChanged = !this.sameSelection(selectionBefore, selectionAfter);
+    const regionAfter = cloneRegionSelection(this.regionSelectionState);
+    const selectionChanged = !this.sameSelection(selectionBefore, selectionAfter)
+      || !regionSelectionsEqual(regionBefore, regionAfter);
     if (changes.length === 0 && !linksChanged && !selectionChanged) return false;
     const transactionOwnsSelectionChange = selectionChanged
       && this.revisionState.selection === selectionRevisionBefore;
@@ -730,6 +748,8 @@ export class EditorModel {
         selectionAfter,
         this.group.linksBefore,
         this.linkList,
+        this.group.regionBefore,
+        regionAfter,
       );
       if (commandBytes > this.history.limits.commandBytes) {
         this.group.changes.clear();
@@ -744,6 +764,8 @@ export class EditorModel {
       changes,
       selectionBefore,
       selectionAfter,
+      regionBefore,
+      regionAfter,
       actorContentBefore,
       actorContentAfter: this.currentActorContentRevision,
       linksBefore,
@@ -785,6 +807,7 @@ export class EditorModel {
       changeBytes: 0,
       undoable: true,
       selectionBefore: [...this.selected],
+      regionBefore: cloneRegionSelection(this.regionSelectionState),
       linksBefore: this.linkList,
       actorContentBefore: this.currentActorContentRevision,
     };
@@ -797,11 +820,13 @@ export class EditorModel {
     if (!group.undoable) return;
     const changes = [...group.changes.values()].filter((change) => !this.sameEntry(change.before, change.after));
     const selectionAfter = [...this.selected];
+    const regionAfter = cloneRegionSelection(this.regionSelectionState);
     const contentChanged = changes.length > 0 || group.linksBefore !== this.linkList;
     if (!contentChanged) this.currentActorContentRevision = group.actorContentBefore;
     if (
       !contentChanged
       && this.sameSelection(group.selectionBefore, selectionAfter)
+      && regionSelectionsEqual(group.regionBefore, regionAfter)
     ) {
       return;
     }
@@ -810,6 +835,8 @@ export class EditorModel {
       changes,
       selectionBefore: group.selectionBefore,
       selectionAfter,
+      regionBefore: group.regionBefore,
+      regionAfter,
       actorContentBefore: group.actorContentBefore,
       actorContentAfter: this.currentActorContentRevision,
       linksBefore: group.linksBefore,
@@ -825,11 +852,13 @@ export class EditorModel {
     }
     const linksBefore = this.linkList;
     const selectionBefore = [...this.selected];
+    const regionBefore = cloneRegionSelection(this.regionSelectionState);
     for (let index = 0; index < command.changeCount; index += 1) {
       this.write(command.changeId(index), command.entry(index, direction));
     }
     this.linkList = direction === "before" ? command.linksBefore : command.linksAfter;
     this.selected = new Set(direction === "before" ? command.selectionBefore : command.selectionAfter);
+    this.regionSelectionState = direction === "before" ? command.regionBefore : command.regionAfter;
     this.currentActorContentRevision = direction === "before" ? command.actorContentBefore : command.actorContentAfter;
     this.version += 1;
     const actorChanges = [];
@@ -840,7 +869,8 @@ export class EditorModel {
     }
     const selectionAfter = [...this.selected];
     const linksChanged = linksBefore !== this.linkList;
-    const selectionChanged = !this.sameSelection(selectionBefore, selectionAfter);
+    const selectionChanged = !this.sameSelection(selectionBefore, selectionAfter)
+      || !regionSelectionsEqual(regionBefore, this.regionSelectionState);
     this.enqueueDelta({
       actors: actorChanges,
       selection: selectionChanged ? { before: selectionBefore, after: selectionAfter } : null,
@@ -882,15 +912,19 @@ export class EditorModel {
 
   select(ids: readonly number[], mode: "replace" | "add" | "toggle" = "replace"): void {
     const before = [...this.selected];
+    const regionBefore = cloneRegionSelection(this.regionSelectionState);
     const next = mode === "replace" ? new Set<number>() : new Set(this.selected);
     for (const id of ids) {
       if (mode === "toggle" && next.has(id)) next.delete(id);
       else next.add(id);
     }
-    // Only bump the revision when the set really moved: selection is read on
-    // every frame's worth of hover, and an outline rebuild is not free.
-    if (next.size === this.selected.size && [...next].every((id) => this.selected.has(id))) return;
+    const regionAfter = next.size > 0 ? null : regionBefore;
+    // Only bump the revision when either mutually-exclusive selection shape
+    // really moved: selection is read on every frame and a rebuild is not free.
+    if (this.sameSelection(before, [...next])
+      && regionSelectionsEqual(regionBefore, regionAfter)) return;
     this.selected = next;
+    this.regionSelectionState = regionAfter;
     this.history.clearRedo();
     this.version += 1;
     this.enqueueDelta({ selection: { before, after: [...next] } }, { selection: true });
@@ -908,6 +942,8 @@ export class EditorModel {
         changes: [],
         selectionBefore: before,
         selectionAfter: after,
+        regionBefore,
+        regionAfter,
         actorContentBefore: this.currentActorContentRevision,
         actorContentAfter: this.currentActorContentRevision,
         linksBefore: this.linkList,
@@ -916,7 +952,64 @@ export class EditorModel {
     }
   }
 
-  clearSelection(): void { this.select([]); }
+  /** Clear either selection shape as one undoable operation. */
+  clearSelection(): void {
+    const before = [...this.selected];
+    const regionBefore = cloneRegionSelection(this.regionSelectionState);
+    if (before.length === 0 && regionBefore === null) return;
+    this.selected.clear();
+    this.regionSelectionState = null;
+    this.history.clearRedo();
+    this.version += 1;
+    this.enqueueDelta({ selection: { before, after: [] } }, { selection: true });
+    if (!this.group) {
+      this.remember({
+        label: regionBefore === null ? "清除选择" : "清除区域选择",
+        changes: [],
+        selectionBefore: before,
+        selectionAfter: [],
+        regionBefore,
+        regionAfter: null,
+        actorContentBefore: this.currentActorContentRevision,
+        actorContentAfter: this.currentActorContentRevision,
+        linksBefore: this.linkList,
+        linksAfter: this.linkList,
+      });
+    }
+  }
+
+  /** Replace the persistent region selection, atomically clearing actor IDs. */
+  setRegionSelection(next: RegionSelection | null, label?: string): boolean {
+    const regionBefore = cloneRegionSelection(this.regionSelectionState);
+    const regionAfter = cloneRegionSelection(next);
+    const selectionBefore = [...this.selected];
+    const selectionAfter = regionAfter === null ? selectionBefore : [];
+    if (this.sameSelection(selectionBefore, selectionAfter)
+      && regionSelectionsEqual(regionBefore, regionAfter)) return false;
+
+    this.selected = new Set(selectionAfter);
+    this.regionSelectionState = regionAfter;
+    this.history.clearRedo();
+    this.version += 1;
+    this.enqueueDelta({ selection: { before: selectionBefore, after: selectionAfter } }, { selection: true });
+    if (!this.group) {
+      this.remember({
+        label: label ?? (regionAfter === null
+          ? "清除区域选择"
+          : regionBefore === null ? "创建区域选择" : "调整区域选择"),
+        changes: [],
+        selectionBefore,
+        selectionAfter,
+        regionBefore,
+        regionAfter,
+        actorContentBefore: this.currentActorContentRevision,
+        actorContentAfter: this.currentActorContentRevision,
+        linksBefore: this.linkList,
+        linksAfter: this.linkList,
+      });
+    }
+    return true;
+  }
 
   /** Drop ids that no longer resolve, after a delete or an undo. */
   private pruneSelection(): void {
