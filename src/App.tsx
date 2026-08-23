@@ -37,7 +37,7 @@ import type { Cell } from "./editor/cells";
 import { boxSize, boxVolume, clipBox, withinGrid } from "./editor/cells";
 import { quaternionFromAxisAngle, sceneToUeLocation, swapScaleAxes, ueLocationToScene } from "./editor/transform";
 import { committedRegion, type EditCommit, type EditDrag, type EditDragMode } from "./editor/drag";
-import { historyAvailable, historyJumpAvailable, STROKE_BLOCKED_COMMANDS } from "./editor/history";
+import { EDIT_GESTURE_BLOCKED_COMMANDS, historyAvailable, historyJumpAvailable } from "./editor/history";
 import { linkMembers } from "./editor/links";
 import type { EditorModel } from "./editor/model";
 import { encodeOverlay } from "./editor/overlay";
@@ -482,10 +482,10 @@ export function App() {
   // every render would re-hang the outside-click listener every frame the
   // pointer moves over the viewport.
   const closeEditMenu = useCallback(() => setEditMenu(null), []);
-  /** UI commands must not alter parameters while a stroke transaction is open. */
-  const withoutActiveStroke = useCallback((run: () => void): void => {
+  /** UI commands must not alter state while any pointer gesture still owns its final commit. */
+  const withoutActiveGesture = useCallback((run: () => void): void => {
     const editor = useEditorStore.getState();
-    if (editor.drag?.kind !== "stroke" && !editor.editJobActive) run();
+    if (!editor.drag && !editor.editJobActive) run();
   }, []);
 
   /**
@@ -2397,7 +2397,7 @@ export function App() {
    */
   const applyRegion = useCallback((action: RegionAction, modifiers?: { ctrl?: boolean; shift?: boolean }) => {
     const editor = useEditorStore.getState();
-    if (editor.drag?.kind === "stroke") return;
+    if (editor.drag) return;
     if (saveInFlightRef.current) return;
     const model = editor.model;
     const region = editor.regionBox;
@@ -2500,8 +2500,9 @@ export function App() {
    * store outlives the model rather than being part of it.
    */
   const copyIds = useCallback((ids: readonly number[]): boolean => {
-    if (useEditorStore.getState().drag?.kind === "stroke") return false;
-    const model = useEditorStore.getState().model;
+    const editor = useEditorStore.getState();
+    if (editor.drag || editor.editJobActive) return false;
+    const model = editor.model;
     if (!model) return false;
     // A connect partner comes along whether it was selected or not: 传送门's
     // exit has no entry in the build menu, so pasting the entrance alone would
@@ -2538,7 +2539,7 @@ export function App() {
 
   const runEdit = useCallback((run: (model: EditorModel) => unknown) => {
     const editor = useEditorStore.getState();
-    if (editor.drag?.kind !== "stroke") editor.mutate(run);
+    if (!editor.drag && !editor.editJobActive) editor.mutate(run);
   }, []);
 
   const openSelectionParameters = useCallback((): boolean => {
@@ -2627,7 +2628,7 @@ export function App() {
   ): Promise<boolean> => {
     if (saveInFlightRef.current) return false;
     const editor = useEditorStore.getState();
-    if (editor.drag?.kind === "stroke" || editor.editJobActive) return false;
+    if (editor.drag || editor.editJobActive) return false;
     const model = editor.model;
     const source = sourceBytesRef.current;
     const map = useViewerStore.getState().currentMap;
@@ -2832,14 +2833,20 @@ export function App() {
       const editor = useEditorStore.getState();
       const bindings = useShortcutStore.getState().bindings;
       const matches = (command: ShortcutCommandId): boolean => shortcutMatches(event, command, bindings);
-      const strokeActive = editor.drag?.kind === "stroke";
-      // A held stroke snapshots its plane, brush settings and history label on
-      // pointer-down. Do not let a keyboard command swap the tool or editing
-      // session underneath that transaction; the pointer release still owns
-      // the normal end-of-stroke path.
-      if (STROKE_BLOCKED_COMMANDS.some((command) => (
+      const dragActive = editor.drag !== null;
+      const pointRegionPending = editor.drag?.kind === "region" && editor.drag.awaitingSecondPoint;
+      // Every held gesture has an uncommitted final state. Do not let a
+      // keyboard command swap the tool, clear its original region or start a
+      // region job underneath it; pointer release still owns the commit. The
+      // two-click region is the one exception: Esc explicitly cancels it.
+      if (pointRegionPending && matches("editor-cancel")) {
+        event.preventDefault();
+        controllerRef.current?.cancelPointRegion();
+        return;
+      }
+      if (EDIT_GESTURE_BLOCKED_COMMANDS.some((command) => (
         matches(command)
-        && (strokeActive || editor.editJobActive && command !== "region-apply")
+        && (dragActive || editor.editJobActive && command !== "region-apply")
       ))) {
         event.preventDefault();
         return;
@@ -2850,14 +2857,7 @@ export function App() {
         return;
       }
       if (!editor.enabled || !editor.model) return;
-      const pointRegionPending = editor.drag?.kind === "region" && editor.drag.awaitingSecondPoint;
       if (pointRegionPending) {
-        if (matches("editor-cancel")) {
-          event.preventDefault();
-          controllerRef.current?.cancelPointRegion();
-        } else if (STROKE_BLOCKED_COMMANDS.some(matches)) {
-          event.preventDefault();
-        }
         // Camera and global help bindings still reach their own listeners; no
         // model command may act on the preserved old selection or region box.
         return;
@@ -3157,8 +3157,8 @@ export function App() {
       onToggleNavmesh={toggleNavmesh}
       onToggleGrid={toggleGrid}
       onToggleActors={toggleActors}
-      onToggleEditing={() => withoutActiveStroke(() => setEditing(!editing))}
-      onTool={(tool) => withoutActiveStroke(() => setEditTool(tool))}
+      onToggleEditing={() => withoutActiveGesture(() => setEditing(!editing))}
+      onTool={(tool) => withoutActiveGesture(() => setEditTool(tool))}
       onUndo={() => runHistory("undo")}
       onRedo={() => runHistory("redo")}
       onSave={() => void saveEdits(canOverwrite ? "overwrite" : "copy")}
@@ -3212,8 +3212,8 @@ export function App() {
         historyCursor={editModel?.historyCursor ?? 0}
         historyDisabled={!historyJumpAvailable(editDrag, editJobActive) || editModel?.historyJumpAvailable !== true}
         onWidthChange={setWorkspaceWidth}
-        onToggleEnabled={() => withoutActiveStroke(() => setEditing(!editing))}
-        onItem={(itemId) => withoutActiveStroke(() => setEditItemId(itemId))}
+        onToggleEnabled={() => withoutActiveGesture(() => setEditing(!editing))}
+        onItem={(itemId) => withoutActiveGesture(() => setEditItemId(itemId))}
         onHistoryJump={jumpHistory}
       /> : null}
       {workspaceOpen && panelView === "tools" ? <ToolsPanel
@@ -3258,8 +3258,8 @@ export function App() {
             snap={transformSnap}
             selectionCount={selectedActors.length}
             capabilities={selectedTransformCapabilities}
-            onMode={(mode) => withoutActiveStroke(() => setTransformMode(mode))}
-            onSnapping={(snapping) => withoutActiveStroke(() => setTransformSnapping(snapping))}
+            onMode={(mode) => withoutActiveGesture(() => setTransformMode(mode))}
+            onSnapping={(snapping) => withoutActiveGesture(() => setTransformSnapping(snapping))}
           /> : null}
           <ContextShortcutHints items={shortcutHints} onOpen={openShortcutHelp} />
         </div>
@@ -3436,25 +3436,25 @@ export function App() {
       selectionCount={selectedActors.length}
       stamp={clipboardStamp}
       pasting={pasting}
-      onColor={(color) => withoutActiveStroke(() => setEditColor(color))}
-      onRotation={(rotation) => withoutActiveStroke(() => setEditRotation(rotation))}
-      onBuildPlaneValue={(axis, value) => withoutActiveStroke(() => {
+      onColor={(color) => withoutActiveGesture(() => setEditColor(color))}
+      onRotation={(rotation) => withoutActiveGesture(() => setEditRotation(rotation))}
+      onBuildPlaneValue={(axis, value) => withoutActiveGesture(() => {
         if (axis === 0) setBuildX(clampBuildPlaneValue(value, mapGrid, 0));
         else setBuildHeight(clampBuildPlaneValue(value, mapGrid, 2));
       })}
-      onFillMode={(mode) => withoutActiveStroke(() => setEditFillMode(mode))}
+      onFillMode={(mode) => withoutActiveGesture(() => setEditFillMode(mode))}
       onBrushSettings={(patch) => {
-        if (activeBrushTool) withoutActiveStroke(() => setEditBrush(activeBrushTool, patch));
+        if (activeBrushTool) withoutActiveGesture(() => setEditBrush(activeBrushTool, patch));
       }}
-      onPlaceBrushPolicy={(policy) => withoutActiveStroke(() => setPlaceBrushPolicy(policy))}
-      onRegionBox={setRegionBox}
+      onPlaceBrushPolicy={(policy) => withoutActiveGesture(() => setPlaceBrushPolicy(policy))}
+      onRegionBox={(box, face) => withoutActiveGesture(() => setRegionBox(box, face))}
       onRegionApply={applyRegion}
       onCopy={() => copySelection()}
       onCut={cutSelection}
-      onPaste={() => useClipboardStore.getState().beginPaste()}
-      onCancelPaste={() => useClipboardStore.getState().endPaste()}
-      onRotatePaste={() => useClipboardStore.getState().rotatePaste(1)}
-      onClearClipboard={() => useClipboardStore.getState().clear()}
+      onPaste={() => withoutActiveGesture(() => useClipboardStore.getState().beginPaste())}
+      onCancelPaste={() => withoutActiveGesture(() => useClipboardStore.getState().endPaste())}
+      onRotatePaste={() => withoutActiveGesture(() => useClipboardStore.getState().rotatePaste(1))}
+      onClearClipboard={() => withoutActiveGesture(() => useClipboardStore.getState().clear())}
       onClose={closeEditMenu}
     /> : null}
     {/* One stack in the corner, so a notice and an error cannot draw over each

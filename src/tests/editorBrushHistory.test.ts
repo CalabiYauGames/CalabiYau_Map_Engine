@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { EditDrag } from "../editor/drag";
-import { historyAvailable, historyJumpAvailable, STROKE_BLOCKED_COMMANDS } from "../editor/history";
+import { EDIT_GESTURE_BLOCKED_COMMANDS, historyAvailable, historyJumpAvailable } from "../editor/history";
 
 describe("brush history guard", () => {
   it("blocks history while any gesture still has an uncommitted final state", () => {
@@ -29,8 +29,8 @@ describe("brush history guard", () => {
     expect(historyJumpAvailable({ kind: "move", delta: [1, 0, 0] } as EditDrag, true)).toBe(false);
   });
 
-  it("blocks every editor command that could observe or change a partial stroke", () => {
-    expect(new Set(STROKE_BLOCKED_COMMANDS)).toEqual(new Set([
+  it("blocks every editor command that could observe or change a partial gesture", () => {
+    expect(new Set(EDIT_GESTURE_BLOCKED_COMMANDS)).toEqual(new Set([
       "edit-mode",
       "tool-select", "tool-place", "tool-paint", "tool-erase", "tool-transform", "tool-connect",
       "transform-translate", "transform-rotate", "transform-scale",
@@ -42,8 +42,8 @@ describe("brush history guard", () => {
       "selection-parameters", "tower-module-settings",
       "region-apply",
     ]));
-    expect(STROKE_BLOCKED_COMMANDS).not.toContain("help");
-    expect(STROKE_BLOCKED_COMMANDS).not.toContain("home");
-    expect(STROKE_BLOCKED_COMMANDS).not.toContain("camera-forward");
+    expect(EDIT_GESTURE_BLOCKED_COMMANDS).not.toContain("help");
+    expect(EDIT_GESTURE_BLOCKED_COMMANDS).not.toContain("home");
+    expect(EDIT_GESTURE_BLOCKED_COMMANDS).not.toContain("camera-forward");
   });
 });

@@ -2,13 +2,13 @@ import type { ShortcutCommandId } from "../state/shortcutStore";
 import type { EditDrag } from "./drag";
 
 /**
- * Editor commands that must wait until a held stroke closes its history group.
+ * Editor commands that must wait until a live pointer gesture commits.
  *
  * This includes read-only copy because it is still an editor route whose
  * selection or region could otherwise describe a half-finished transaction.
  * Camera and help commands are deliberately absent.
  */
-export const STROKE_BLOCKED_COMMANDS: readonly ShortcutCommandId[] = [
+export const EDIT_GESTURE_BLOCKED_COMMANDS: readonly ShortcutCommandId[] = [
   "edit-mode",
   "tool-select", "tool-place", "tool-paint", "tool-erase", "tool-transform", "tool-connect",
   "transform-translate", "transform-rotate", "transform-scale",

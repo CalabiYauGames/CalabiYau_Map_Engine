@@ -15,13 +15,13 @@ function sourceBetween(startText: string, endText: string): string {
 describe("App special settings integration", () => {
   it("gates G and V behind an idle edit model and ignores repeated open commands", () => {
     const keyboard = sourceBetween("The editor's keyboard.", "const openEditMenu");
-    const strokeGuard = keyboard.indexOf("STROKE_BLOCKED_COMMANDS.some");
+    const gestureGuard = keyboard.indexOf("EDIT_GESTURE_BLOCKED_COMMANDS.some");
     const editGate = keyboard.indexOf("if (!editor.enabled || !editor.model) return;");
     const towerCommand = keyboard.indexOf('if (matches("tower-module-settings"))');
     const selectionCommand = keyboard.indexOf('if (matches("selection-parameters"))');
 
-    expect(strokeGuard).toBeGreaterThanOrEqual(0);
-    expect(editGate).toBeGreaterThan(strokeGuard);
+    expect(gestureGuard).toBeGreaterThanOrEqual(0);
+    expect(editGate).toBeGreaterThan(gestureGuard);
     expect(towerCommand).toBeGreaterThan(editGate);
     expect(selectionCommand).toBeGreaterThan(towerCommand);
     expect(keyboard).toMatch(
@@ -30,6 +30,20 @@ describe("App special settings integration", () => {
     expect(keyboard).toMatch(
       /if \(matches\("selection-parameters"\)\) \{[\s\S]*?event\.preventDefault\(\);[\s\S]*?if \(!event\.repeat\) openSelectionParameters\(\);[\s\S]*?return;/,
     );
+  });
+
+  it("blocks model commands for every uncommitted drag while preserving two-point Esc cancellation", () => {
+    const keyboard = sourceBetween("The editor's keyboard.", "const openEditMenu");
+    const dragGate = keyboard.indexOf("const dragActive = editor.drag !== null;");
+    const pointCancel = keyboard.indexOf('if (pointRegionPending && matches("editor-cancel"))');
+    const gestureGuard = keyboard.indexOf("EDIT_GESTURE_BLOCKED_COMMANDS.some");
+
+    expect(dragGate).toBeGreaterThanOrEqual(0);
+    expect(pointCancel).toBeGreaterThan(dragGate);
+    expect(gestureGuard).toBeGreaterThan(pointCancel);
+    expect(keyboard).toContain("controllerRef.current?.cancelPointRegion();");
+    expect(keyboard).toContain("dragActive || editor.editJobActive");
+    expect(keyboard).not.toContain('editor.drag?.kind === "stroke"');
   });
 
   it("opens only supported G selections and valid push-tower mode settings", () => {
