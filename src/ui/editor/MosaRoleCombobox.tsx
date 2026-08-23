@@ -15,6 +15,7 @@ import {
   type MosaRoleMetadata,
 } from "../../tools/mosaMetadata";
 import { MOSA_INT32_MAX } from "../../tools/mosaSettings";
+import { useInputInterfaceMode } from "../inputInterface";
 
 export const MOSA_ROLE_SUGGESTION_LIMIT = 50;
 
@@ -108,6 +109,7 @@ function popupPosition(input: HTMLInputElement): PopupPosition {
 /** Accessible name/ID combobox used only for MOSA role multiplier rows. */
 export function MosaRoleCombobox(props: MosaRoleComboboxProps) {
   const idPrefix = useId();
+  const inputMode = useInputInterfaceMode();
   const inputRef = useRef<HTMLInputElement>(null);
   const popupRef = useRef<HTMLDivElement>(null);
   const dirtyRef = useRef(false);
@@ -250,6 +252,7 @@ export function MosaRoleCombobox(props: MosaRoleComboboxProps) {
       className="mosa-role-options-popup"
       style={position}
       data-mosa-role-options="true"
+      data-input-mode={inputMode}
       onMouseDown={(event) => event.stopPropagation()}
     >
       <ul id={listboxId} role="listbox" aria-label={`${props.label}候选`}>

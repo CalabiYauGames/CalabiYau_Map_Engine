@@ -463,6 +463,7 @@ describe("push-tower module settings dialog", () => {
       option.dispatchEvent(pointerDown);
       input.blur();
     });
+    expect(document.querySelector('[data-mosa-role-options="true"]')?.getAttribute("data-input-mode")).toBe("touch");
     expect(document.body.contains(option)).toBe(true);
     click(option);
     expect(input.value).toBe("奥黛丽（ID 105）");

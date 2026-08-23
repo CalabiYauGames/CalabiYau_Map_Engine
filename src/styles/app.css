@@ -1112,6 +1112,4 @@ kbd { display: inline-block; min-width: 18px; padding: 1px 5px; border: 1px soli
 .app-shell[data-input-mode="touch"] .mosa-card-filters input,
 .app-shell[data-input-mode="touch"] .mosa-card-filters select { min-height: 40px; font-size: 16px; }
 
-@media (pointer: coarse) {
-  .mosa-role-option { min-height: 48px; padding: 9px 11px; }
-}
+.mosa-role-options-popup[data-input-mode="touch"] .mosa-role-option { min-height: 48px; padding: 9px 11px; }
