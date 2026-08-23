@@ -18,7 +18,9 @@ interface MapTabsProps {
 }
 
 function tabTitle(entry: WorkspaceMapEntry): string {
-  if (entry.unavailable) return `${entry.map.name}（产物已失效，点击重新导入）`;
+  if (entry.unavailable) return entry.origin.kind === "mobile"
+    ? `${entry.map.name}（系统文件授权已失效，请重新选择）`
+    : `${entry.map.name}（产物已失效，点击重新导入）`;
   const origin = entry.origin.kind === "source" ? entry.origin.relativePath : entry.origin.fileName;
   return `${entry.map.name}\n${origin}`;
 }

@@ -37,6 +37,7 @@ import { shortcutLabel, shortcutMatches, useShortcutStore } from "../state/short
 import { mapNameError, settingsSummary } from "../tools/mapSettings";
 import { PanelResizer } from "./PanelResizer";
 import { useInputInterfaceMode } from "./inputInterface";
+import { useMapFileAccessMode } from "./mapFileAccessMode";
 import { requiresRootRefresh } from "./sourceBrowser";
 import { NameDialog } from "./workspace/NameDialog";
 import { createBlankProject } from "./workspace/newProject";
@@ -125,8 +126,12 @@ function indent(depth: number): React.CSSProperties {
 }
 
 function originLabel(entry: WorkspaceMapEntry): string {
-  if (entry.unavailable) return "产物已失效，点击重新导入";
-  return entry.origin.kind === "source" ? entry.origin.relativePath : entry.origin.fileName;
+  if (entry.unavailable) return entry.origin.kind === "mobile"
+    ? "系统文件授权已失效，请重新选择"
+    : "产物已失效，点击重新导入";
+  if (entry.origin.kind === "source") return entry.origin.relativePath;
+  if (entry.origin.kind === "mobile") return `系统文件 · ${entry.origin.fileName}`;
+  return entry.origin.fileName;
 }
 
 /**
@@ -276,6 +281,7 @@ export function WorkspacePanel(props: WorkspacePanelProps) {
   const mapSettings = useMapSettingsStore((state) => state.settings);
   const shortcutBindings = useShortcutStore((state) => state.bindings);
   const inputMode = useInputInterfaceMode();
+  const fileAccessMode = useMapFileAccessMode();
   const [roots, setRoots] = useState<SourceRoot[] | null>(null);
   const [nodes, setNodes] = useState<ReadonlyMap<string, TreeNode>>(() => new Map());
   const [selection, setSelection] = useState<TreeSelection>(EMPTY_SELECTION);
@@ -345,9 +351,15 @@ export function WorkspacePanel(props: WorkspacePanelProps) {
   }, [loadDirectory, onError, onToggleExpanded]);
 
   useEffect(() => {
+    if (fileAccessMode === "picker") {
+      abortRef.current?.abort();
+      setRoots([]);
+      setNodes(new Map());
+      return;
+    }
     void loadRoots();
     return () => abortRef.current?.abort();
-  }, [loadRoots, props.rootsRevision]);
+  }, [fileAccessMode, loadRoots, props.rootsRevision]);
 
   const toggleDirectory = useCallback((pathKey: string, directoryId: string) => {
     const expanded = expandedRef.current.includes(pathKey);
@@ -739,16 +751,18 @@ export function WorkspacePanel(props: WorkspacePanelProps) {
   return <aside className="workspace-panel" style={{ width: props.width }} ref={panelRef} aria-label="工作区">
     <header>
       <h2>工作区</h2>
-      <button className="icon-button" type="button" title="刷新地图目录" aria-label="刷新地图目录" onClick={() => void loadRoots()}><RefreshCw size={16} /></button>
+      {fileAccessMode === "directory" ? <button className="icon-button" type="button" title="刷新地图目录" aria-label="刷新地图目录" onClick={() => void loadRoots()}><RefreshCw size={16} /></button> : null}
     </header>
 
     <section className="workspace-section">
       <h3>已打开 ({props.entries.length})</h3>
       {props.entries.length === 0
         ? <div className="workspace-empty">
-          <p>工作区还没有地图。请从下方的地图目录中选择一个 .data 文件。</p>
+          <p>{fileAccessMode === "picker"
+            ? "工作区还没有地图。请从系统文件选择器读取一个 .data 文件。"
+            : "工作区还没有地图。请从下方的地图目录中选择一个 .data 文件。"}</p>
           <div>
-            <button className="secondary-command" type="button" disabled={busy} onClick={props.onOpenDialog}><FolderPlus size={15} />打开地图</button>
+            <button className="secondary-command" type="button" disabled={busy} onClick={props.onOpenDialog}>{fileAccessMode === "picker" ? <FileInput size={15} /> : <FolderPlus size={15} />}打开地图</button>
           </div>
         </div>
         : <ul className="workspace-list">
@@ -768,7 +782,15 @@ export function WorkspacePanel(props: WorkspacePanelProps) {
         </ul>}
     </section>
 
-    <section className="workspace-section workspace-section--tree">
+    {fileAccessMode === "picker" ? <section className="workspace-section workspace-section--mobile-files">
+      <h3>系统文件</h3>
+      <div className="workspace-mobile-files">
+        <FileInput size={24} aria-hidden="true" />
+        <p>通过系统文件选择器读取 .data；支持一次选择多个文件。</p>
+        <button className="primary-command" type="button" disabled={busy} onClick={props.onOpenDialog}><FileInput size={15} />选择地图文件</button>
+        <small>所选文件只在本次页面会话中可读。保存会另存或下载副本，不会覆盖原文件或自动保存。</small>
+      </div>
+    </section> : <section className="workspace-section workspace-section--tree">
       <div className="workspace-section-head">
         <h3>地图目录</h3>
         <div className="tree-actions">
@@ -817,7 +839,7 @@ export function WorkspacePanel(props: WorkspacePanelProps) {
             </li>)}
         </ul> : null}
       </div>
-    </section>
+    </section>}
 
     {menu ? <TreeContextMenu
       x={menu.x}

@@ -16,6 +16,7 @@ vi.mock("../api/listMaps", () => ({
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const mounted: Root[] = [];
+const directoryPickerDescriptor = Object.getOwnPropertyDescriptor(window, "showDirectoryPicker");
 const ROOT: SourceRoot = {
   rootId: "R",
   directoryId: "R::",
@@ -60,6 +61,7 @@ const LISTING: SourceDirectoryListing = {
 };
 
 beforeEach(() => {
+  Object.defineProperty(window, "showDirectoryPicker", { configurable: true, value: vi.fn() });
   vi.mocked(listMaps).mockResolvedValue(ROOTS);
   vi.mocked(listMapDirectory).mockResolvedValue(LISTING);
 });
@@ -70,6 +72,8 @@ afterEach(() => {
   useShortcutStore.getState().resetAll();
   localStorage.clear();
   vi.clearAllMocks();
+  if (directoryPickerDescriptor) Object.defineProperty(window, "showDirectoryPicker", directoryPickerDescriptor);
+  else Reflect.deleteProperty(window, "showDirectoryPicker");
 });
 
 async function mountPanel(): Promise<HTMLElement> {

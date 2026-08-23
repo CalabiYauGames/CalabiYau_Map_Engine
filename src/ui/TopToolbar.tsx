@@ -21,6 +21,7 @@ import type { ViewerPhase } from "../api/contracts";
 import { EDIT_TOOLS, type EditTool } from "../state/editorStore";
 import { shortcutLabel, useShortcutStore, type ShortcutCommandId } from "../state/shortcutStore";
 import { useInputInterfaceMode } from "./inputInterface";
+import { useMapFileAccessMode } from "./mapFileAccessMode";
 
 /** The six tools, drawn at the bar's icon size rather than the panel's. */
 const TOOL_ICONS: Record<EditTool, React.ReactNode> = {
@@ -43,6 +44,8 @@ interface TopToolbarProps {
   actorsVisible: boolean;
   editing: boolean;
   editDirty: boolean;
+  /** A real directory handle exists; false means 保存 creates a copy/download. */
+  canOverwrite?: boolean;
   /** Which tool a click in the viewport is armed with. */
   tool: EditTool;
   canUndo: boolean;
@@ -93,6 +96,7 @@ export function TopToolbar(props: TopToolbarProps) {
   const busy = props.phase === "importing" || props.phase === "exporting-data";
   const bindings = useShortcutStore((state) => state.bindings);
   const inputMode = useInputInterfaceMode();
+  const fileAccessMode = useMapFileAccessMode();
   const key = (command: ShortcutCommandId): string => shortcutLabel(command, bindings);
   const commandTitle = (label: string, command: ShortcutCommandId): string => (
     inputMode === "desktop" ? `${label} (${key(command)})` : label
@@ -104,8 +108,8 @@ export function TopToolbar(props: TopToolbarProps) {
         <img className="brand-mark-icon" src="/map-engine-mark.png" alt="" draggable={false} />
       </div>
       <div className="toolbar-group">
-        <ToolButton title="地图目录" disabled={busy} onClick={props.onOpen}><FolderOpen size={17} /><span>打开</span></ToolButton>
-        <ToolButton title="刷新目录" disabled={busy} onClick={props.onRefresh}><RefreshCw size={17} /></ToolButton>
+        <ToolButton title={fileAccessMode === "picker" ? "选择地图文件" : "地图目录"} disabled={busy} onClick={props.onOpen}><FolderOpen size={17} /><span>打开</span></ToolButton>
+        {fileAccessMode === "directory" ? <ToolButton title="刷新目录" disabled={busy} onClick={props.onRefresh}><RefreshCw size={17} /></ToolButton> : null}
       </div>
       <div className="toolbar-group toolbar-group--divided">
         <ToolButton title={commandTitle("返回默认视角", "home")} disabled={!props.hasScene} onClick={props.onHome}><Home size={17} /></ToolButton>
@@ -159,7 +163,12 @@ export function TopToolbar(props: TopToolbarProps) {
           disabled={!props.editing || !props.canRedo}
           onClick={props.onRedo}
         ><Redo2 size={17} /></ToolButton>
-        <ToolButton title={commandTitle("保存修改", "editor-save")} active={props.editDirty} disabled={!props.editDirty || busy} onClick={props.onSave}><Save size={17} /></ToolButton>
+        <ToolButton
+          title={commandTitle(props.canOverwrite ? "保存修改" : fileAccessMode === "picker" ? "另存或下载修改" : "另存修改", "editor-save")}
+          active={props.editDirty}
+          disabled={!props.editDirty || busy}
+          onClick={props.onSave}
+        ><Save size={17} /></ToolButton>
       </div>
       {/* The far end of the bar is where the map itself is described, rather
           than any one view of it: what the file is called, how big it is, which

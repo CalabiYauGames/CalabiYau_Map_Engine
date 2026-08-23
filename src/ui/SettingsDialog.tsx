@@ -35,6 +35,7 @@ import { keyboardLockSupported } from "./keyboardGuards";
 import { isPrimaryButton } from "./pointerGuards";
 import { shortcutLabels, useShortcutStore, type ShortcutCommandId } from "../state/shortcutStore";
 import { useInputInterfaceMode } from "./inputInterface";
+import { useMapFileAccessMode } from "./mapFileAccessMode";
 
 type SettingsSection = "camera" | "display" | "quality" | "editing" | "roots" | "about";
 
@@ -430,12 +431,17 @@ function QualityPane({ settings, onPatch }: { settings: ViewerSettings; onPatch(
  * edit session or its interaction history.
  */
 function EditingPane({ settings, onPatch }: { settings: ViewerSettings; onPatch(values: Partial<ViewerSettings>): void }) {
+  const fileAccessMode = useMapFileAccessMode();
   return <section className="settings-section">
     <h3>编辑与保存</h3>
-    <p className="settings-note">自动保存只会把当前内容写回地图自己的文件。写入在后台完成，不会重新加载场景，也不会清除选择、框选或撤销历史；结果只在右下角提示一行。</p>
+    <p className="settings-note">{fileAccessMode === "picker"
+      ? "从系统选择的文件没有写入句柄，因此只能另存或下载副本，不会覆盖原文件，也不会自动保存。下列自动保存设置仅在之后使用桌面端目录来源时生效。"
+      : "自动保存只会把当前内容写回地图自己的文件。写入在后台完成，不会重新加载场景，也不会清除选择、框选或撤销历史；结果只在右下角提示一行。"}</p>
     <ToggleRow
       label="自动保存"
-      hint="默认开启。每隔一段时间把未保存的改动写回地图自己的文件。仅对从「地图目录」打开的地图生效——生成后还没落盘的地图没有文件可写，浏览器也只允许由点击来选择新文件。写入权限在添加目录、以及每次重新打开地图的那一次点击里一并取得；若当时拒绝过，会提示而不会静默失败。"
+      hint={fileAccessMode === "picker"
+        ? "手机系统文件选择器只授予读取权限，本设置不会写回这类文件。"
+        : "默认开启。每隔一段时间把未保存的改动写回地图自己的文件。仅对从「地图目录」打开的地图生效——生成后还没落盘的地图没有文件可写，浏览器也只允许由点击来选择新文件。写入权限在添加目录、以及每次重新打开地图的那一次点击里一并取得；若当时拒绝过，会提示而不会静默失败。"}
       checked={settings.autoSave}
       onChange={(autoSave) => onPatch({ autoSave })}
     />
@@ -557,6 +563,7 @@ function AboutPane({ fileSystemSupported, librariesMissing }: {
 }) {
   const bindings = useShortcutStore((state) => state.bindings);
   const inputMode = useInputInterfaceMode();
+  const fileAccessMode = useMapFileAccessMode();
   const keys = (...commands: ShortcutCommandId[]) => commands.flatMap((command) => (
     shortcutLabels(command, bindings).map((label) => <kbd key={`${command}:${label}`}>{label}</kbd>)
   ));
@@ -569,8 +576,10 @@ function AboutPane({ fileSystemSupported, librariesMissing }: {
       <h3>运行环境</h3>
       <dl className="settings-facts">
         <div>
-          <dt>本地目录访问</dt>
-          <dd>{fileSystemSupported === null ? "尚未检测" : fileSystemSupported ? "可用（File System Access API）" : "不可用，请改用 Chrome 或 Edge"}</dd>
+          <dt>{fileAccessMode === "picker" ? "系统文件读取" : "本地目录访问"}</dt>
+          <dd>{fileAccessMode === "picker"
+            ? "可用（.data 单选或多选，仅当前页面会话）"
+            : fileSystemSupported === null ? "尚未检测" : fileSystemSupported ? "可用（File System Access API）" : "不可用，请改用 Chrome 或 Edge"}</dd>
         </div>
         <div>
           <dt>图形适配器</dt>
@@ -627,6 +636,7 @@ function AboutPane({ fileSystemSupported, librariesMissing }: {
 export function SettingsDialog(props: SettingsDialogProps) {
   const [section, setSection] = useState<SettingsSection>("camera");
   const [confirmingReset, setConfirmingReset] = useState(false);
+  const fileAccessMode = useMapFileAccessMode();
   const { open, onClose } = props;
 
   useEffect(() => {
@@ -639,6 +649,10 @@ export function SettingsDialog(props: SettingsDialogProps) {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [open, onClose]);
 
+  useEffect(() => {
+    if (fileAccessMode === "picker" && section === "roots") setSection("editing");
+  }, [fileAccessMode, section]);
+
   if (!open) return null;
 
   return (
@@ -650,7 +664,7 @@ export function SettingsDialog(props: SettingsDialogProps) {
         </header>
         <div className="settings-body">
           <nav className="settings-nav" aria-label="设置分类">
-            {SECTIONS.map((item) => <button
+            {SECTIONS.filter((item) => fileAccessMode === "directory" || item.id !== "roots").map((item) => <button
               key={item.id}
               type="button"
               aria-current={item.id === section ? "page" : undefined}
@@ -662,7 +676,7 @@ export function SettingsDialog(props: SettingsDialogProps) {
             {section === "display" ? <DisplayPane settings={props.settings} onPatch={props.onPatch} /> : null}
             {section === "quality" ? <QualityPane settings={props.settings} onPatch={props.onPatch} /> : null}
             {section === "editing" ? <EditingPane settings={props.settings} onPatch={props.onPatch} /> : null}
-            {section === "roots" ? <RootsPane busy={props.busy} fileSystemSupported={props.fileSystemSupported} onRootsChanged={props.onRootsChanged} /> : null}
+            {section === "roots" && fileAccessMode === "directory" ? <RootsPane busy={props.busy} fileSystemSupported={props.fileSystemSupported} onRootsChanged={props.onRootsChanged} /> : null}
             {section === "about" ? <AboutPane fileSystemSupported={props.fileSystemSupported} librariesMissing={props.librariesMissing} /> : null}
           </div>
         </div>

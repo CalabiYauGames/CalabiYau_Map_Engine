@@ -50,7 +50,19 @@ import {
   type SceneReplacementState,
 } from "./editor/sceneReplacement";
 import { rotateStamp, stampAnchor, stampBox, stampFrom, stampPlacements } from "./editor/stamp";
-import { createMapFile, parentDirectoryId, readAllowed, readMapFile, saveMapFile, splitEntryId, writeAllowed, writeMapFile, type PathChange } from "./fs/mapRoots";
+import {
+  createMapFile,
+  parentDirectoryId,
+  readAllowed,
+  readMapFile,
+  registerMobileMapFiles,
+  releaseMobileMapFile,
+  saveMapFile,
+  splitEntryId,
+  writeAllowed,
+  writeMapFile,
+  type PathChange,
+} from "./fs/mapRoots";
 import { SceneController, type EditHit, type EditModifiers, type SceneControllerCallbacks, type TransformChange } from "./scene/SceneController";
 import { buildVoxelEligibleItemIds } from "./scene/voxels/voxelEligibility";
 import type { HoverTone } from "./scene/edit/EditGizmos";
@@ -87,6 +99,7 @@ import { useInputInterfaceMode } from "./ui/inputInterface";
 import { installKeyboardLock, viewportKeyboardBlocked } from "./ui/keyboardGuards";
 import { LoadingState } from "./ui/LoadingState";
 import { MapTabs } from "./ui/MapTabs";
+import { importMobileMapSourcesSequentially } from "./ui/mobileMapImport";
 import { MapSettingsDialog } from "./ui/MapSettingsDialog";
 import { MobileFullscreenGuide } from "./ui/MobileFullscreenGuide";
 import { OpenMapDialog } from "./ui/OpenMapDialog";
@@ -103,7 +116,13 @@ import { ModelToBlocksDialog, type ModelToMapSubmission } from "./ui/tools/Model
 import { WorkspacePanel } from "./ui/WorkspacePanel";
 import { ActivityBar } from "./ui/ActivityBar";
 import { RestorePrompt } from "./ui/RestorePrompt";
-import { nextActiveAfterClose, type WorkspaceMapEntry } from "./ui/workspace/workspaceMaps";
+import {
+  nextActiveAfterClose,
+  readableSourceId,
+  writableSource,
+  type WorkspaceMapEntry,
+  type WorkspaceMapOrigin,
+} from "./ui/workspace/workspaceMaps";
 import { isUnderId, remapIdThrough } from "./ui/workspace/treeSelection";
 import { requiresRootRefresh } from "./ui/sourceBrowser";
 import { decodeScene, DecodeSceneError } from "./workers/decodeScene";
@@ -820,9 +839,6 @@ export function App() {
         const serverConfig = await getConfig(controller.signal);
         if (serverConfig.apiVersion !== 1) throw new Error("查看器配置版本不受支持");
         setConfig(serverConfig);
-        if (!serverConfig.available) {
-          setError("当前浏览器不支持本地目录访问（File System Access API）。请使用 Chrome 或 Edge 打开。");
-        }
         // The baked libraries are optional game data: a missing library costs
         // labels, geometry or textures, never the scene itself, so it never
         // aborts boot.  It does have to be said out loud -- an unserved
@@ -1245,7 +1261,10 @@ export function App() {
     return compileMapFile(bytes, displayName, signal);
   }, []);
 
-  const importSource = useCallback(async (source: MapSource): Promise<boolean> => {
+  const importSource = useCallback(async (
+    source: MapSource,
+    sourceKind: "directory" | "mobile" = "directory",
+  ): Promise<boolean> => {
     // Capture before the confirmation awaits: edits made while a save settles
     // or the question is open were not part of what the user approved.
     const replacement = captureSceneReplacement(replacementState());
@@ -1268,13 +1287,26 @@ export function App() {
         settleCancelledReplacement();
         return false;
       }
-      if (await presentCompiled(compiled, { sourceId: source.sourceId, canReplace }) !== "loaded") return false;
-      adoptOrigin({ sourceId: source.sourceId, relativePath: source.relativePath ?? source.name });
+      if (await presentCompiled(compiled, {
+        sourceId: sourceKind === "directory" ? source.sourceId : null,
+        canReplace,
+      }) !== "loaded") return false;
+      const workspaceOrigin: WorkspaceMapOrigin = sourceKind === "directory"
+        ? { kind: "source", sourceId: source.sourceId, relativePath: source.relativePath ?? source.name }
+        : { kind: "mobile", sourceId: source.sourceId, fileName: source.name };
+      // A mobile `File` is readable for this page session but is not a writable
+      // handle. Keeping it out of `originRef` is what makes 保存 use download /
+      // 另存 and keeps 自动保存 from ever pretending it can overwrite it.
+      adoptOrigin(writableSource(workspaceOrigin));
+      const replaced = useWorkspaceStore.getState().maps.find((entry) => entry.map.sceneKey === compiled.importedMap.sceneKey);
       openWorkspaceMap({
         map: compiled.importedMap,
-        origin: { kind: "source", sourceId: source.sourceId, relativePath: source.relativePath ?? source.name },
+        origin: workspaceOrigin,
         openedAt: Date.now(),
       });
+      if (replaced?.origin.kind === "mobile" && replaced.origin.sourceId !== source.sourceId) {
+        releaseMobileMapFile(replaced.origin.sourceId);
+      }
       setDialogOpen(false);
       return true;
     } catch (caught) {
@@ -1289,6 +1321,27 @@ export function App() {
     adoptOrigin, compileSource, confirmDiscardEdits, openWorkspaceMap, presentCompiled,
     replacementCurrent, replacementState, setError, setPhase, settleCancelledReplacement,
   ]);
+
+  /** Import one or more mobile picker files without inventing directory access. */
+  const importMobileFiles = useCallback(async (files: readonly File[]): Promise<void> => {
+    if (files.length === 0) return;
+    let sources: MapSource[];
+    try {
+      sources = registerMobileMapFiles(files);
+    } catch (caught) {
+      setError(messageFor(caught));
+      return;
+    }
+    const completed = await importMobileMapSourcesSequentially(
+      sources,
+      (source) => importSource(source, "mobile"),
+    );
+    if (completed < sources.length) {
+      // Anything not opened has no workspace entry capable of reaching it. Do
+      // not retain large File blobs on a phone after a rejected or failed load.
+      for (const source of sources.slice(completed)) releaseMobileMapFile(source.sourceId);
+    }
+  }, [importSource, setError]);
 
   /**
    * Open a map the tree has just written.
@@ -1305,9 +1358,9 @@ export function App() {
    * Show a workspace map.
    *
    * There is no server cache in the pure-frontend build, so a map is always
-   * recompiled from its source file.  A `source` origin re-resolves the file
-   * through its persisted root handle; any other origin can no longer be
-   * rebuilt and is marked unavailable.
+   * recompiled from its source file. A `source` origin re-resolves the file
+   * through its persisted root handle; a `mobile` origin can be re-read only
+   * while the selected File remains in this page session.
    */
   const activateWorkspaceMap = useCallback(async (
     entry: WorkspaceMapEntry,
@@ -1319,7 +1372,8 @@ export function App() {
     if (!approvedReplacement && !await confirmDiscardEdits()) return;
     const canReplace = (): boolean => replacementCurrent(replacement);
     if (!canReplace()) return;
-    if (entry.origin.kind !== "source") {
+    const sourceId = readableSourceId(entry.origin);
+    if (!sourceId) {
       markWorkspaceUnavailable(entry.map.sceneKey);
       setError("该地图来自旧版上传来源，已无法重新加载，请从地图目录重新导入。");
       setPhase("error");
@@ -1332,14 +1386,17 @@ export function App() {
     setError(null);
     setPhase("importing");
     try {
-      const compiled = await compileSource(entry.origin.sourceId, entry.map.name, abort.signal);
+      const compiled = await compileSource(sourceId, entry.map.name, abort.signal);
       if (abort.signal.aborted) return;
       if (!canReplace()) {
         settleCancelledReplacement();
         return;
       }
-      if (await presentCompiled(compiled, { sourceId: entry.origin.sourceId, canReplace }) !== "loaded") return;
-      adoptOrigin({ sourceId: entry.origin.sourceId, relativePath: entry.origin.relativePath });
+      if (await presentCompiled(compiled, {
+        sourceId: entry.origin.kind === "source" ? sourceId : null,
+        canReplace,
+      }) !== "loaded") return;
+      adoptOrigin(writableSource(entry.origin));
       // An entry is keyed by the content hash of the file it was read from, so a
       // file that has changed since -- by the game, by another tool, or by a
       // generated preview this session has not written back yet -- compiles to a
@@ -1379,6 +1436,12 @@ export function App() {
     if (!booted || restoreTriedRef.current) return;
     restoreTriedRef.current = true;
     const { maps, lastActiveSceneKey } = useWorkspaceStore.getState();
+    // Browser `File` objects selected through a mobile input are deliberately
+    // not persisted. Their tab metadata may survive, but reload cannot recreate
+    // the read grant, so say that immediately instead of offering a fake restore.
+    for (const mobile of maps.filter((current) => current.origin.kind === "mobile")) {
+      markWorkspaceUnavailable(mobile.map.sceneKey);
+    }
     const entry = maps.find((current) => current.map.sceneKey === lastActiveSceneKey);
     if (!entry || entry.unavailable || entry.origin.kind !== "source") return;
     const sourceId = entry.origin.sourceId;
@@ -1386,7 +1449,7 @@ export function App() {
       if (await readAllowed(sourceId)) void activateWorkspaceMap(entry);
       else setRestorable(entry);
     })();
-  }, [activateWorkspaceMap, booted]);
+  }, [activateWorkspaceMap, booted, markWorkspaceUnavailable]);
 
   const clearScene = useCallback(() => {
     generationRef.current += 1;
@@ -1424,6 +1487,7 @@ export function App() {
     const successorKey = wasActive ? nextActiveAfterClose(entries, entry.map.sceneKey) : null;
     if (!wasActive) {
       removeWorkspaceMap(entry.map.sceneKey);
+      if (entry.origin.kind === "mobile") releaseMobileMapFile(entry.origin.sourceId);
       return;
     }
     if (!replacement) return;
@@ -1434,10 +1498,12 @@ export function App() {
       await activateWorkspaceMap(successor, replacement);
       if (useViewerStore.getState().currentMap?.sceneKey !== entry.map.sceneKey) {
         removeWorkspaceMap(entry.map.sceneKey);
+        if (entry.origin.kind === "mobile") releaseMobileMapFile(entry.origin.sourceId);
       }
     } else {
       removeWorkspaceMap(entry.map.sceneKey);
       clearScene();
+      if (entry.origin.kind === "mobile") releaseMobileMapFile(entry.origin.sourceId);
     }
   }, [
     activateWorkspaceMap, clearScene, confirmDiscardEdits, removeWorkspaceMap,
@@ -2673,12 +2739,15 @@ export function App() {
         return false;
       }
       if (mode !== "overwrite") {
-        // A copy went somewhere this app cannot address, so the session stays
-        // as it was: still editing the file it started from, still unsaved.
-        // The one thing that is settled is a generated scene with no file of its
-        // own: the copy holds all of it, and there is nothing left it could be
-        // written back to, so it stops claiming to be unsaved.
-        if (!origin && useEditorStore.getState().model === model) markGenerated(false);
+        // A directory-backed map stays dirty after exporting a copy: 保存 still
+        // means its mounted original. A picker-only/mobile map has no original
+        // we could write, so a successful download *is* its checkpoint. Keep
+        // origin null (future saves still download), while remembering exactly
+        // the revision that reached the copy so edits made during export remain.
+        if (!origin && sessionCurrent()) {
+          useEditorStore.getState().markSaved(model, contentRevision);
+          if (generated && generatedUnsavedRevisionRef.current === generatedRevision) markGenerated(false);
+        }
         if (written.repairedCount) {
           setAutoSaveNotice({ text: `已修复 ${written.repairedCount} 个游戏无法加载的方块记录` });
         }
@@ -3146,6 +3215,7 @@ export function App() {
       actorsVisible={actorsVisible}
       editing={editing}
       editDirty={unsavedWork}
+      canOverwrite={canOverwrite}
       tool={editTool}
       canUndo={!editJobActive && historyAvailable(editDrag) && editModel?.canUndo === true}
       canRedo={!editJobActive && historyAvailable(editDrag) && editModel?.canRedo === true}
@@ -3249,7 +3319,9 @@ export function App() {
               including a different map, answers the question it asks. */}
           {restorable && !currentMap ? <RestorePrompt
             name={restorable.map.name}
-            detail={restorable.origin.kind === "source" ? restorable.origin.relativePath : restorable.map.name}
+            detail={restorable.origin.kind === "source"
+              ? restorable.origin.relativePath
+              : restorable.origin.kind === "mobile" ? restorable.origin.fileName : restorable.map.name}
             busy={busy}
             onRestore={() => { setRestorable(null); void activateWorkspaceMap(restorable); }}
             onDismiss={() => setRestorable(null)}
@@ -3279,6 +3351,7 @@ export function App() {
       onBrowseDirectory={(directoryId) => void browseSourceDirectory(directoryId)}
       onBrowseRoots={() => void browseSourceDirectory(null)}
       onSelect={(source) => void importSource(source)}
+      onSelectFiles={(files) => void importMobileFiles(files)}
       onAddRoot={browseMapRoot}
     />
     <MapSettingsDialog

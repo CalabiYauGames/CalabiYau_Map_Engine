@@ -27,6 +27,10 @@ import { copyEntryName, type EntryKind } from "./entryNames";
 import { deleteRoot, getRoot, listStoredRoots, putRoot, type StoredRoot } from "./idb";
 
 const ID_SEPARATOR = "::";
+const MOBILE_SOURCE_PREFIX = "mobile-file:";
+export const MOBILE_MAP_FILE_MAX_BYTES = 512 * 1024 * 1024;
+const mobileMapFiles = new Map<string, File>();
+let mobileSourceSequence = 0;
 
 export class FileSystemSourceError extends Error {
   constructor(message: string, readonly code: string) {
@@ -37,6 +41,59 @@ export class FileSystemSourceError extends Error {
 
 export function fileSystemAccessSupported(): boolean {
   return typeof window !== "undefined" && typeof window.showDirectoryPicker === "function";
+}
+
+/** Whether an id names a file chosen from a mobile browser's system picker. */
+export function isMobileMapSource(sourceId: string): boolean {
+  return sourceId.startsWith(MOBILE_SOURCE_PREFIX);
+}
+
+function mobileSourceId(): string {
+  mobileSourceSequence += 1;
+  const random = typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+    ? crypto.randomUUID()
+    : `${Date.now().toString(36)}-${mobileSourceSequence.toString(36)}`;
+  return `${MOBILE_SOURCE_PREFIX}${random}-${mobileSourceSequence.toString(36)}`;
+}
+
+/**
+ * Register files returned by a mobile browser's ordinary `<input type=file>`.
+ *
+ * These are intentionally session-only. A `File` grants read access to this
+ * one selection, not a writable or persistent handle, so treating it like a
+ * mounted directory would make 保存 and 自动保存 promise access the browser never
+ * gave us. Validation happens before any file is registered, avoiding a partial
+ * import when a picker returns a mixed selection despite its `accept` filter.
+ */
+export function registerMobileMapFiles(files: readonly File[]): MapSource[] {
+  const invalid = files.filter((file) => !/\.data$/i.test(file.name));
+  if (invalid.length) {
+    const names = invalid.map((file) => `「${file.name || "未命名文件"}」`).join("、");
+    throw new FileSystemSourceError(`仅支持 .data 地图文件，无法读取 ${names}。`, "UNSUPPORTED_FILE");
+  }
+  const empty = files.find((file) => file.size <= 0);
+  if (empty) throw new FileSystemSourceError(`地图文件「${empty.name}」为空，无法读取。`, "FILE_READ_FAILED");
+  const oversized = files.find((file) => file.size > MOBILE_MAP_FILE_MAX_BYTES);
+  if (oversized) throw new FileSystemSourceError(`地图文件「${oversized.name}」超过 512 MB，无法在当前设备读取。`, "FILE_TOO_LARGE");
+  return files.map((file) => {
+    const sourceId = mobileSourceId();
+    mobileMapFiles.set(sourceId, file);
+    const modifiedAt = Number.isFinite(file.lastModified) && file.lastModified > 0
+      ? new Date(file.lastModified)
+      : new Date();
+    return {
+      sourceId,
+      name: file.name,
+      relativePath: file.name,
+      size: file.size,
+      modifiedAt: modifiedAt.toISOString(),
+    };
+  });
+}
+
+/** Drop a session file once its workspace entry no longer needs to reopen it. */
+export function releaseMobileMapFile(sourceId: string): void {
+  if (isMobileMapSource(sourceId)) mobileMapFiles.delete(sourceId);
 }
 
 function makeId(rootId: string, relativePath: string): string {
@@ -265,6 +322,26 @@ export async function listDirectory(directoryId: string, signal?: AbortSignal): 
 
 /** Read a map file's bytes for compilation. */
 export async function readMapFile(sourceId: string): Promise<{ bytes: ArrayBuffer; name: string; relativePath: string }> {
+  if (isMobileMapSource(sourceId)) {
+    const file = mobileMapFiles.get(sourceId);
+    if (!file) {
+      throw new FileSystemSourceError("系统选择的地图文件仅在当前页面会话有效，请重新选择该 .data 文件。", "FILE_SELECTION_EXPIRED");
+    }
+    if (file.size <= 0) throw new FileSystemSourceError(`地图文件「${file.name}」为空，无法读取。`, "FILE_READ_FAILED");
+    if (file.size > MOBILE_MAP_FILE_MAX_BYTES) {
+      throw new FileSystemSourceError(`地图文件「${file.name}」超过 512 MB，无法在当前设备读取。`, "FILE_TOO_LARGE");
+    }
+    try {
+      return {
+        bytes: await file.arrayBuffer(),
+        name: file.name.replace(/\.data$/i, ""),
+        relativePath: file.name,
+      };
+    } catch (error) {
+      const reason = error instanceof Error && error.message ? `：${error.message}` : "";
+      throw new FileSystemSourceError(`无法读取地图文件「${file.name}」${reason}`, "FILE_READ_FAILED");
+    }
+  }
   const { rootId, relativePath } = parseId(sourceId);
   const stored = await requireRootHandle(rootId);
   await ensureRead(stored.handle);

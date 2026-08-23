@@ -5,11 +5,28 @@ import { isUnderId, remapIdThrough } from "./treeSelection";
 export type WorkspaceMapOrigin =
   | { kind: "source"; sourceId: string; relativePath: string }
   /**
+   * A system-picker `File` held for this page session only. It can be reopened
+   * while the page stays alive, but never written back or restored after reload.
+   */
+  | { kind: "mobile"; sourceId: string; fileName: string }
+  /**
    * A map added by the browser uploader that no longer exists. Kept so a
    * workspace persisted before its removal still restores; such an entry can be
    * shown and closed, but never re-imported.
    */
   | { kind: "upload"; fileName: string };
+
+/** The readable source id an origin has in this session, if it has one. */
+export function readableSourceId(origin: WorkspaceMapOrigin): string | null {
+  return origin.kind === "source" || origin.kind === "mobile" ? origin.sourceId : null;
+}
+
+/** Only mounted-directory sources own a handle that can ever be written back. */
+export function writableSource(origin: WorkspaceMapOrigin): { sourceId: string; relativePath: string } | null {
+  return origin.kind === "source"
+    ? { sourceId: origin.sourceId, relativePath: origin.relativePath }
+    : null;
+}
 
 /**
  * One map held by the workspace.

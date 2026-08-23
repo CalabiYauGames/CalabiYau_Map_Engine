@@ -1,6 +1,7 @@
 import { useState } from "react";
-import { AlertTriangle, ChevronRight, File, FileInput, Folder, FolderOpen, FolderPlus, FolderUp, HardDrive, RefreshCw, X } from "lucide-react";
+import { AlertTriangle, ChevronRight, Download, File, FileInput, FileUp, Folder, FolderOpen, FolderPlus, FolderUp, HardDrive, RefreshCw, X } from "lucide-react";
 import type { MapSource, SourceBrowserListing, SourceDirectory, SourceRoot } from "../api/contracts";
+import { useMapFileAccessMode } from "./mapFileAccessMode";
 import { listingSummary, parentDirectoryId } from "./sourceBrowser";
 import { isPrimaryButton } from "./pointerGuards";
 
@@ -14,8 +15,36 @@ interface OpenMapDialogProps {
   onBrowseDirectory(directoryId: string): void;
   onBrowseRoots(): void;
   onSelect(source: MapSource): void;
+  /** Files selected by the mobile system picker; an empty cancellation is omitted. */
+  onSelectFiles(files: File[]): void;
   /** Opens the host folder picker; resolves once the roots have been refreshed. */
   onAddRoot(): Promise<void>;
+}
+
+export function MobileMapFilePicker({ busy, onSelectFiles }: {
+  busy: boolean;
+  onSelectFiles(files: File[]): void;
+}) {
+  return <label className={`mobile-map-file-picker${busy ? " is-disabled" : ""}`}>
+    <input
+      type="file"
+      accept=".data,application/octet-stream"
+      multiple
+      disabled={busy}
+      aria-label="选择一个或多个 .data 地图文件"
+      // Clear before opening as well as after change. Mobile Safari and Android
+      // Chrome otherwise suppress change when the same named file is picked a
+      // second time, which makes retrying a failed import appear to do nothing.
+      onClick={(event) => { event.currentTarget.value = ""; }}
+      onChange={(event) => {
+        const files = Array.from(event.currentTarget.files ?? []);
+        event.currentTarget.value = "";
+        if (files.length) onSelectFiles(files);
+      }}
+    />
+    <FileUp size={20} aria-hidden="true" />
+    <span>{busy ? "正在读取地图..." : "选择 .data 地图文件"}</span>
+  </label>;
 }
 
 function formatBytes(bytes: number): string {
@@ -105,7 +134,34 @@ function AddRootButton({ busy, onAddRoot }: { busy: boolean; onAddRoot(): Promis
 }
 
 export function OpenMapDialog(props: OpenMapDialogProps) {
+  const fileAccessMode = useMapFileAccessMode();
   if (!props.open) return null;
+
+  if (fileAccessMode === "picker") {
+    return (
+      <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (isPrimaryButton(event)) props.onClose(); }}>
+        <section className="map-dialog mobile-map-dialog" role="dialog" aria-modal="true" aria-label="从设备读取地图" onMouseDown={(event) => event.stopPropagation()}>
+          <header className="dialog-header">
+            <div><h2>从设备读取地图</h2></div>
+            <button className="icon-button" type="button" title="关闭" aria-label="关闭" onClick={props.onClose}><X size={18} /></button>
+          </header>
+          <div className="mobile-map-file-body">
+            <FileInput size={32} aria-hidden="true" />
+            <div className="mobile-map-file-copy">
+              <h3>使用系统文件选择器</h3>
+              <p>支持 iOS 与 Android，可一次选择一个或多个 .data 地图文件。文件只在当前页面中读取，不会上传。</p>
+            </div>
+            <MobileMapFilePicker busy={props.busy} onSelectFiles={props.onSelectFiles} />
+            <div className="mobile-map-file-notice">
+              <Download size={17} aria-hidden="true" />
+              <p>系统文件选择器不会授予原文件的写入句柄。编辑后只能另存或下载副本，不能覆盖原文件，也不会对该文件自动保存。</p>
+            </div>
+          </div>
+          <footer className="dialog-footer"><button className="secondary-command" type="button" disabled={props.busy} onClick={props.onClose}>取消</button></footer>
+        </section>
+      </div>
+    );
+  }
 
   const listing = props.listing;
   const rootListing = listing && "roots" in listing ? listing : null;
