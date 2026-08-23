@@ -72,6 +72,15 @@ describe("reading the open map", () => {
     expect(model.occupantAt([1, 0, 0])).toBe(1);
     expect(model.occupantAt([9, 9, 9])).toBeNull();
   });
+
+  it("enumerates every live record even when compact blocks overlap", () => {
+    const model = modelOf([grid([3, 3, 3]), grid([3, 3, 3], 121)]);
+
+    expect(model.actors().map((actor) => [actor.id, actor.itemId])).toEqual([
+      [0, 1],
+      [1, 121],
+    ]);
+  });
 });
 
 describe("editing", () => {
@@ -300,6 +309,15 @@ describe("editing", () => {
     model.select([0, 1]);
     model.erase([0]);
     expect(model.selection).toEqual([1]);
+  });
+
+  it("uses a caller label for one undoable bulk deletion", () => {
+    const model = modelOf([grid([0, 0, 0]), grid([1, 0, 0])]);
+
+    expect(model.erase([0, 1], "模型壳化：删除 2 个")).toBe(true);
+    expect(model.undoLabel).toBe("模型壳化：删除 2 个");
+    expect(model.undo()).toBe(true);
+    expect(model.actors()).toHaveLength(2);
   });
 
   it("turns a selection about its own centre", () => {

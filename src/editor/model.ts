@@ -434,6 +434,17 @@ export class EditorModel {
     return id >= 0 && id < this.source.count ? this.source.at(id) : null;
   }
 
+  /** Every live actor, including source records hidden by the single-owner cell index. */
+  actors(): EditorActor[] {
+    const actors: EditorActor[] = [];
+    for (let id = 0; id < this.source.count; id += 1) {
+      const actor = this.actor(id);
+      if (actor) actors.push(actor);
+    }
+    for (const actor of this.added.values()) actors.push(actor);
+    return actors;
+  }
+
   isSelected(id: number): boolean { return this.selected.has(id); }
 
   /** The mode the actor's native class will choose on the next game save. */
@@ -1351,11 +1362,11 @@ export class EditorModel {
    * how many actually went. Links the deletion breaks are pruned in the same
    * transaction, which is what keeps them out of the saved file.
    */
-  erase(ids: number[]): boolean {
+  erase(ids: number[], requestedLabel?: string): boolean {
     const doomed = [...ids, ...this.pairPartners(ids)];
-    const label = doomed.length > ids.length
+    const label = requestedLabel ?? (doomed.length > ids.length
       ? `删除 ${doomed.length} 个（含套件配对件）`
-      : doomed.length > 1 ? `删除 ${doomed.length} 个` : "删除";
+      : doomed.length > 1 ? `删除 ${doomed.length} 个` : "删除");
     return this.transaction(label, (draft) => {
       const removed = new Set<number>();
       for (const id of doomed) {

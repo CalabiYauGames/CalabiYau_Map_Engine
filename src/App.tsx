@@ -96,6 +96,7 @@ import { Toast, type ToastNotice } from "./ui/Toast";
 import { TopToolbar } from "./ui/TopToolbar";
 import { ToolsPanel } from "./ui/ToolsPanel";
 import { ImageToMapDialog, type ImageToMapSubmission } from "./ui/tools/ImageToMapDialog";
+import { MapOptimizationDialog, type MapOptimizationKind } from "./ui/tools/MapOptimizationDialog";
 import { ModelToBlocksDialog, type ModelToMapSubmission } from "./ui/tools/ModelToBlocksDialog";
 import { WorkspacePanel } from "./ui/WorkspacePanel";
 import { ActivityBar } from "./ui/ActivityBar";
@@ -324,6 +325,7 @@ export function App() {
   const [mapSettingsOpen, setMapSettingsOpen] = useState(false);
   const [imageToolOpen, setImageToolOpen] = useState(false);
   const [modelToolOpen, setModelToolOpen] = useState(false);
+  const [mapOptimizationKind, setMapOptimizationKind] = useState<MapOptimizationKind | null>(null);
   const [selectionParametersSession, setSelectionParametersSession] = useState<SelectionParametersSession | null>(null);
   const [towerModuleSettingsSession, setTowerModuleSettingsSession] = useState<TowerModuleSettingsSession | null>(null);
   const [saving, setSaving] = useState(false);
@@ -587,6 +589,20 @@ export function App() {
       .map((id) => editModel.actor(id))
       .filter((actor): actor is EditorActor => actor !== null);
   }, [editModel, editRevision]);
+  const mapOptimizationActors = useMemo<EditorActor[]>(() => {
+    if (!mapOptimizationKind || !editModel) return [];
+    void editRevision;
+    return editModel.actors();
+  }, [editModel, editRevision, mapOptimizationKind]);
+  const mapOptimizationProtectedIds = useMemo(() => {
+    if (!mapOptimizationKind || !editModel) return [];
+    void editRevision;
+    return [...new Set(editModel.links.flatMap((link) => linkMembers(link)))];
+  }, [editModel, editRevision, mapOptimizationKind]);
+  const mapOptimizationItemNames = useMemo(() => {
+    if (!itemCatalog) return null;
+    return new Map([...itemCatalog.byId].map(([id, item]) => [id, item.name]));
+  }, [itemCatalog]);
   const canOpenSelectionParameters = useMemo(() => {
     if (!editing || editDrag !== null || editJobActive || selectedActors.length === 0) return false;
     const itemId = selectedActors[0].itemId;
@@ -1856,6 +1872,7 @@ export function App() {
   useEffect(() => {
     setSelectionParametersSession(null);
     setTowerModuleSettingsSession(null);
+    setMapOptimizationKind(null);
   }, [editModel]);
   useEffect(() => {
     if (!editing) {
@@ -3188,10 +3205,13 @@ export function App() {
       {workspaceOpen && panelView === "tools" ? <ToolsPanel
         width={workspaceWidth}
         busy={busy}
+        hasScene={editModel !== null}
         librariesMissing={librariesMissing}
         onWidthChange={setWorkspaceWidth}
         onOpenImageToMap={() => setImageToolOpen(true)}
         onOpenModelToBlocks={() => setModelToolOpen(true)}
+        onOpenDeduplicate={() => setMapOptimizationKind("deduplicate")}
+        onOpenModelOptimization={() => setMapOptimizationKind("model")}
       /> : null}
       {/* The tab strip is a row of the wrap's own grid rather than an overlay:
           `.scene-viewport` is absolutely positioned, so an in-flow sibling
@@ -3295,6 +3315,24 @@ export function App() {
       onBlankMapSizeChange={(mapSize) => patchMapSettings({ mapSize })}
       onClose={() => setModelToolOpen(false)}
       onSubmit={runModelTool}
+    />
+    <MapOptimizationDialog
+      open={mapOptimizationKind !== null}
+      kind={mapOptimizationKind ?? "deduplicate"}
+      actors={mapOptimizationActors}
+      selectedIds={editModel?.selection ?? []}
+      regionBox={regionBox}
+      protectedIds={mapOptimizationProtectedIds}
+      itemNames={mapOptimizationItemNames}
+      busy={busy || editJobActive}
+      onClose={() => setMapOptimizationKind(null)}
+      onApply={(ids, label) => {
+        const editor = useEditorStore.getState();
+        if (!editor.model || editor.editJobActive) return false;
+        let changed = false;
+        editor.mutate((model) => { changed = model.erase([...ids], label); });
+        return changed;
+      }}
     />
     <SelectionParametersDialog
       open={selectionParametersSession !== null}

@@ -81,7 +81,7 @@ describe("App special settings integration", () => {
     const lifecycle = sourceBetween("G captures one model and one selection", "const buildXValue");
 
     expect(lifecycle).toMatch(
-      /useEffect\(\(\) => \{\s*setSelectionParametersSession\(null\);\s*setTowerModuleSettingsSession\(null\);\s*\}, \[editModel\]\);/,
+      /useEffect\(\(\) => \{\s*setSelectionParametersSession\(null\);\s*setTowerModuleSettingsSession\(null\);\s*setMapOptimizationKind\(null\);\s*\}, \[editModel\]\);/,
     );
     expect(lifecycle).toMatch(
       /if \(!editing\) \{\s*setSelectionParametersSession\(null\);\s*setTowerModuleSettingsSession\(null\);\s*\}/,

@@ -1,5 +1,5 @@
 import { useRef } from "react";
-import { Boxes, Image, Wrench } from "lucide-react";
+import { Boxes, Cuboid, Image, ScanSearch, Wrench } from "lucide-react";
 import { PanelResizer } from "./PanelResizer";
 
 /** One entry in the tool list. Grows as tools are added. */
@@ -17,10 +17,13 @@ interface ToolsPanelProps {
   width: number;
   /** A scene import or export is in flight, so a generator would fight it. */
   busy: boolean;
+  hasScene: boolean;
   librariesMissing: string[] | null;
   onWidthChange(width: number): void;
   onOpenImageToMap(): void;
   onOpenModelToBlocks(): void;
+  onOpenDeduplicate(): void;
+  onOpenModelOptimization(): void;
 }
 
 /**
@@ -33,7 +36,7 @@ interface ToolsPanelProps {
  */
 export function ToolsPanel(props: ToolsPanelProps) {
   const panelRef = useRef<HTMLElement>(null);
-  const tools: ToolEntry[] = [
+  const generators: ToolEntry[] = [
     {
       id: "image-to-map",
       name: "图片转地图画",
@@ -51,29 +54,54 @@ export function ToolsPanel(props: ToolsPanelProps) {
       onOpen: props.onOpenModelToBlocks,
     },
   ];
+  const optimizationBlocked = props.busy
+    ? "正在读写地图，请稍候。"
+    : props.hasScene ? null : "请先打开一张地图。";
+  const optimizers: ToolEntry[] = [
+    {
+      id: "deduplicate-blocks",
+      name: "方块重叠去重",
+      summary: "扫描选中内容或全图的完全重叠方块，按名单筛选并选择每组保留项。",
+      icon: <ScanSearch size={16} />,
+      blocked: optimizationBlocked,
+      onOpen: props.onOpenDeduplicate,
+    },
+    {
+      id: "optimize-model",
+      name: "模型调优",
+      summary: "抽空模型内部方块，或只保留与外部空气相邻的一层外壳。",
+      icon: <Cuboid size={16} />,
+      blocked: optimizationBlocked,
+      onOpen: props.onOpenModelOptimization,
+    },
+  ];
+
+  const renderTools = (tools: readonly ToolEntry[]) => <ul className="tool-list">
+    {tools.map((tool) => <li key={tool.id} className="tool-card">
+      <button className="tool-card-button" type="button" disabled={tool.blocked !== null} onClick={tool.onOpen}>
+        <span className="tool-card-icon" aria-hidden="true">{tool.icon}</span>
+        <span className="tool-card-copy">
+          <strong>{tool.name}</strong>
+          <small>{tool.summary}</small>
+        </span>
+      </button>
+      {tool.blocked ? <p className="tool-card-note">{tool.blocked}</p> : null}
+    </li>)}
+  </ul>;
 
   return <aside className="workspace-panel" style={{ width: props.width }} ref={panelRef} aria-label="工具">
     <header>
       <h2>工具</h2>
     </header>
 
-    <section className="workspace-section workspace-section--tree">
+    <section className="workspace-section workspace-section--tree tool-panel-section">
       <h3>生成器</h3>
-      <ul className="tool-list">
-        {tools.map((tool) => <li key={tool.id} className="tool-card">
-          <button className="tool-card-button" type="button" disabled={tool.blocked !== null} onClick={tool.onOpen}>
-            <span className="tool-card-icon" aria-hidden="true">{tool.icon}</span>
-            <span className="tool-card-copy">
-              <strong>{tool.name}</strong>
-              <small>{tool.summary}</small>
-            </span>
-          </button>
-          {tool.blocked ? <p className="tool-card-note">{tool.blocked}</p> : null}
-        </li>)}
-      </ul>
+      {renderTools(generators)}
       {props.librariesMissing?.length
         ? <p className="tool-panel-note"><Wrench size={12} aria-hidden="true" /> 缺少{props.librariesMissing.join("、")}，生成的地图仍然有效，但预览里的方块会画成占位块。</p>
         : null}
+      <h3>实用优化工具</h3>
+      {renderTools(optimizers)}
     </section>
 
     <PanelResizer panelRef={panelRef} width={props.width} onWidthChange={props.onWidthChange} />
