@@ -6,6 +6,8 @@ import type { EditDrag } from "./drag";
  *
  * This includes read-only copy because it is still an editor route whose
  * selection or region could otherwise describe a half-finished transaction.
+ * Movement commands stay in this list too: SceneController may consume them
+ * into the live preview, but App must never also send that press to the model.
  * Camera and help commands are deliberately absent.
  */
 export const EDIT_GESTURE_BLOCKED_COMMANDS: readonly ShortcutCommandId[] = [

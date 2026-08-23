@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { LIVE_NUDGE_COMMANDS, matchedMoveDelta } from "../editor/moveCommands";
 import { EDIT_TOOLS, TRANSFORM_MODES, type EditTool } from "../state/editorStore";
-import { DEFAULT_SHORTCUT_BINDINGS } from "../state/shortcutStore";
+import { DEFAULT_SHORTCUT_BINDINGS, shortcutMatches, type ShortcutBindings } from "../state/shortcutStore";
 import {
   SHORTCUT_SECTIONS,
   contextualShortcuts,
@@ -99,13 +100,14 @@ describe("contextual shortcut hints", () => {
     expect(ids({ hasRegion: true })).toEqual([
       "region-apply", "region-resize", "editor-copy", "editor-cancel",
     ]);
-    expect(ids({ hasRegion: true, dragKind: "region" })).toEqual(["region-drag-height"]);
-    expect(ids({ hasRegion: true, dragKind: "face" })).toEqual(["region-drag-height"]);
+    expect(ids({ hasRegion: true, dragKind: "region" })).toEqual(["live-arrow-nudge", "region-drag-height"]);
+    expect(ids({ hasRegion: true, dragKind: "face" })).toEqual(["live-arrow-nudge", "region-drag-height"]);
+    expect(ids({ selectionCount: 1, dragKind: "move" })).toEqual(["selection-drag", "live-arrow-nudge"]);
     expect(ids({
       hasRegion: true,
       dragKind: "region",
       awaitingRegionPoint: true,
-    })).toEqual(["region-second-point", "editor-cancel"]);
+    })).toEqual(["region-second-point", "live-arrow-nudge", "editor-cancel"]);
     const pending = contextualShortcuts(context({
       hasRegion: true,
       dragKind: "region",
@@ -116,6 +118,29 @@ describe("contextual shortcut hints", () => {
       keys: ["中键单击"],
       action: "确定区域选框第二点",
     });
+  });
+
+  it("uses rebound movement keys only in desktop live-gesture hints", () => {
+    const plain = (code: string) => ({ code, primary: false, alt: false, shift: false });
+    const bindings: ShortcutBindings = {
+      ...DEFAULT_SHORTCUT_BINDINGS,
+      "editor-move-left": [plain("KeyJ")],
+      "editor-move-right": [plain("KeyL")],
+      "editor-move-forward": [plain("KeyI")],
+      "editor-move-backward": [plain("KeyK")],
+    };
+    const desktop = contextualShortcuts(context({ dragKind: "move" }), bindings, "desktop");
+    expect(desktop.find((entry) => entry.id === "live-arrow-nudge")?.keys).toEqual(["J", "L", "I", "K"]);
+    const key = new KeyboardEvent("keydown", { code: "KeyJ", key: "j" });
+    expect(matchedMoveDelta(
+      (command) => shortcutMatches(key, command, bindings),
+      LIVE_NUDGE_COMMANDS,
+    )).toEqual([1, 0, 0]);
+
+    const touch = contextualShortcuts(context({ dragKind: "move" }), bindings, "touch");
+    expect(touch.map((entry) => entry.id)).toEqual(["selection-drag"]);
+    expect(touch.every((entry) => entry.command === undefined)).toBe(true);
+    expect(touch.flatMap((entry) => entry.keys).join(" ")).not.toMatch(/J|L|I|K|方向键/);
   });
 
   it("uses transformer modes only in transformer context", () => {

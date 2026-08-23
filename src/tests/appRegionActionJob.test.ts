@@ -55,7 +55,7 @@ describe("App streamed region action integration", () => {
   it("rejects save and ordinary editor commands while a region job owns the model", () => {
     const save = sourceBetween("const saveEdits = useCallback", "/** The latest `saveEdits`");
 
-    expect(save).toContain('editor.drag?.kind === "stroke" || editor.editJobActive');
+    expect(save).toContain("editor.drag || editor.editJobActive");
     expect(save.indexOf("editor.editJobActive")).toBeLessThan(save.indexOf("const plan = model.plan"));
     expect(APP_SOURCE).toContain('editor.editJobActive && command !== "region-apply"');
     expect(APP_SOURCE).toContain("if (editor.editJobActive) return;");

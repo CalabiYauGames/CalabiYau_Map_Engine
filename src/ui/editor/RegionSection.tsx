@@ -40,7 +40,7 @@ export function RegionSection(props: RegionSectionProps) {
     return <p className="editor-note">
       {inputMode === "touch"
         ? "尚未创建区域选框。可单指轻触场景中的物件进行选择，或使用当前编辑工具直接操作。"
-        : "中键拖动，或依次中键单击两个角点创建选区。选区会留在场景里，可以拖动面手柄、滚动滚轮或按 PageUp/PageDown 继续调整，最后按 Enter 生效。"}
+        : "中键拖动，或依次中键单击两个角点创建选区。框选或拖动期间可用移动快捷键逐格微调；选区会留在场景里，可拖动面手柄、滚动滚轮或用升降快捷键调整第三轴，最后按应用快捷键生效。"}
     </p>;
   }
 

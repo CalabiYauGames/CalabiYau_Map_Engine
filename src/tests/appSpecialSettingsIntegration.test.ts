@@ -34,7 +34,7 @@ describe("App special settings integration", () => {
 
   it("blocks model commands for every uncommitted drag while preserving two-point Esc cancellation", () => {
     const keyboard = sourceBetween("The editor's keyboard.", "const openEditMenu");
-    const dragGate = keyboard.indexOf("const dragActive = editor.drag !== null;");
+    const dragGate = keyboard.indexOf("const dragActive = editor.drag !== null");
     const pointCancel = keyboard.indexOf('if (pointRegionPending && matches("editor-cancel"))');
     const gestureGuard = keyboard.indexOf("EDIT_GESTURE_BLOCKED_COMMANDS.some");
 
@@ -42,6 +42,7 @@ describe("App special settings integration", () => {
     expect(pointCancel).toBeGreaterThan(dragGate);
     expect(gestureGuard).toBeGreaterThan(pointCancel);
     expect(keyboard).toContain("controllerRef.current?.cancelPointRegion();");
+    expect(keyboard).toContain("controllerRef.current?.hasActiveEditGesture() === true");
     expect(keyboard).toContain("dragActive || editor.editJobActive");
     expect(keyboard).not.toContain('editor.drag?.kind === "stroke"');
   });

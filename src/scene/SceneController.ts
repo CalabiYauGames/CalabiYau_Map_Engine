@@ -49,6 +49,7 @@ import {
   type EditDrag,
   type EditDragMode,
 } from "../editor/drag";
+import { LIVE_NUDGE_COMMANDS, matchedMoveDelta } from "../editor/moveCommands";
 import {
   AXIS_ON_SCREEN,
   FaceDrag,
@@ -56,6 +57,7 @@ import {
   defaultFace,
   faceAnchor,
   facesEqual,
+  moveBox,
   resizeFace,
   type RegionFace,
 } from "../editor/region";
@@ -286,12 +288,16 @@ type Gesture =
     replanted: boolean;
     modifiers: EditModifiers;
     moved: boolean;
+    /** Keyboard movement kept apart from the raw pointer so later frames retain it. */
+    keyboardOffset: Cell;
   }
   | {
     kind: "face";
     /** The box and the grabbed face as they stood at the press. */
     drag: FaceDrag;
     /** Where the pointer has pushed them to. */
+    pointerBox: CellBox;
+    /** Where pointer geometry plus the retained keyboard offset is displayed. */
     box: CellBox;
     face: RegionFace;
     /**
@@ -300,6 +306,8 @@ type Gesture =
      */
     gear: LiftGear | null;
     modifiers: EditModifiers;
+    /** Whole-box arrow-key translation layered over the pointer-driven face. */
+    keyboardOffset: Cell;
   }
   | {
     kind: "move";
@@ -308,6 +316,8 @@ type Gesture =
     /** The delta last published, so a frame that changes nothing costs nothing. */
     delta: Cell;
     modifiers: EditModifiers;
+    /** Added after every raw pointer delta and retained across later pointer moves. */
+    keyboardOffset: Cell;
   }
   | {
     /**
@@ -333,6 +343,8 @@ interface PointRegion {
   axis: 0 | 1 | 2 | null;
   /** Place uses the adjacent cell; other tools use the occupied one. */
   target: "cell" | "hitCell";
+  /** Whole-box arrow-key translation retained while the pointer names point two. */
+  keyboardOffset: Cell;
 }
 
 function primaryPointerInput(event: PointerEvent): PrimaryPointerInput {
@@ -497,6 +509,8 @@ export class SceneController {
   private readonly touchPrimary = new PrimaryTouchArbiter(TOUCH_ACTION_SLOP_PIXELS);
   /** The selection, as a set, so a press can tell whether it landed on one. */
   private selectedIds = new Set<number>();
+  /** Actor anchor cells, used to stop a live move at the same map edge as commit. */
+  private selectionCells: Cell[] = [];
   /** Original boxes plus each actor's persistence constraint for scale preview. */
   private selectionPreviewEntries: SelectionPreviewEntry[] = [];
   /** The box currently outlined, since the hover outline stands down for one. */
@@ -667,6 +681,11 @@ export class SceneController {
       this.pointerId = input.pointerId;
       this.gesture = this.beginFace(this.regionBox, this.hoveredFace, input.clientX, input.clientY, modifiers);
       this.refreshRegionBox();
+      this.callbacks.onEditDrag?.({
+        kind: "face",
+        box: this.gesture.box,
+        face: this.gesture.face,
+      });
       return;
     }
     // Only a middle drag can begin a region. A left-button tool needs a real
@@ -689,13 +708,16 @@ export class SceneController {
       // somewhere else would throw the group away on the way there. If the
       // press turns out not to be a drag, the release picks after all.
       if (hit && hit.id !== null && this.selectedIds.has(hit.id) && !modifiers.shift && !modifiers.ctrl) {
-        this.gesture = {
+        const gesture: Extract<Gesture, { kind: "move" }> = {
           kind: "move",
           hit,
           drag: this.beginDrag(hit),
           delta: [0, 0, 0],
           modifiers,
+          keyboardOffset: [0, 0, 0],
         };
+        this.gesture = gesture;
+        this.callbacks.onEditDrag?.({ kind: "move", delta: [...gesture.delta] });
         return;
       }
       if (hit) this.callbacks.onEditPick?.(hit, modifiers);
@@ -785,36 +807,7 @@ export class SceneController {
         this.regionFace = gesture.face;
       }
       this.clearDragVisuals();
-      if (gesture.kind === "stroke") return;
-      if (gesture.kind === "transform") {
-        const change = this.transformChangeOf(gesture.drag);
-        // A press on a handle that never moved is not an operation: it should
-        // cost no undo step, and it must not be reported as a no-op edit either.
-        if (change) this.callbacks.onTransformCommit?.(change);
-        return;
-      }
-      if (gesture.kind === "face") {
-        // Committed even when nothing moved: a click on a handle is how a face is
-        // armed for the wheel and for Page Up.
-        this.callbacks.onEditCommit?.({ kind: "face", box: gesture.box, face: gesture.face }, gesture.modifiers);
-        return;
-      }
-      if (gesture.kind === "move") {
-        // A press that never left its own cell was a plain click after all, and
-        // on a block that is already selected that means "just this one".
-        if (gesture.delta.every((axis) => axis === 0)) this.callbacks.onEditPick?.(gesture.hit, gesture.modifiers);
-        else this.callbacks.onEditCommit?.({ kind: "move", delta: [...gesture.delta] }, gesture.modifiers);
-        return;
-      }
-      const box = this.regionOf(gesture.drag);
-      const release = regionReleaseAction(gesture.moved, box !== null);
-      if (release === "discard" || !box) return;
-      if (release === "await-second-point") {
-        this.beginPointRegion(gesture, box);
-        return;
-      }
-      const face = this.adoptRegion(box, gesture.drag.axis);
-      this.callbacks.onEditCommit?.({ kind: "region", box, face }, gesture.modifiers);
+      this.commitGesture(gesture);
       return;
     }
     // A right click that never turned the camera is the menu's. Judged here
@@ -835,7 +828,44 @@ export class SceneController {
     if (this.pointerId !== null && event.pointerId !== this.pointerId) return;
     this.releasePointer();
   };
-  private readonly onPointerCancel = (event: PointerEvent) => {
+
+  /** Finish the one transaction a press owns, after its live visuals are down. */
+  private commitGesture(gesture: Gesture): void {
+    if (gesture.kind === "stroke") return;
+    if (gesture.kind === "transform") {
+      const change = this.transformChangeOf(gesture.drag);
+      // A press on a handle that never moved is not an operation: it should
+      // cost no undo step, and it must not be reported as a no-op edit either.
+      if (change) this.callbacks.onTransformCommit?.(change);
+      return;
+    }
+    if (gesture.kind === "face") {
+      // Committed even when nothing moved: a click on a handle is how a face is
+      // armed for the wheel and for Page Up.
+      this.callbacks.onEditCommit?.({ kind: "face", box: gesture.box, face: gesture.face }, gesture.modifiers);
+      return;
+    }
+    if (gesture.kind === "move") {
+      // A press that never left its own cell was a plain click after all, and
+      // on a block that is already selected that means "just this one".
+      if (gesture.delta.every((axis) => axis === 0)) this.callbacks.onEditPick?.(gesture.hit, gesture.modifiers);
+      else this.callbacks.onEditCommit?.({ kind: "move", delta: [...gesture.delta] }, gesture.modifiers);
+      return;
+    }
+    const box = this.regionOf(gesture);
+    const release = regionReleaseAction(gesture.moved, box !== null);
+    if (release === "discard" || !box) return;
+    if (release === "await-second-point") {
+      this.beginPointRegion(gesture, box);
+      return;
+    }
+    const face = this.adoptRegion(box, gesture.drag.axis);
+    this.callbacks.onEditCommit?.({ kind: "region", box, face }, gesture.modifiers);
+  }
+  private readonly onPointerCancel = (event: PointerEvent) => this.handlePointerCancel(event);
+
+  /** Cancellation is deliberately a preview teardown, never a release commit. */
+  private handlePointerCancel(event: PointerEvent): void {
     this.menuPress = null;
     if (this.touchPrimary.cancel(event.pointerId)) {
       this.pendingPointer = null;
@@ -845,7 +875,7 @@ export class SceneController {
     if (!this.gesture) return;
     this.gesture = null;
     this.clearDragVisuals();
-  };
+  }
   private readonly onPointerLeave = () => {
     // A captured drag still raises this as the pointer crosses the canvas edge,
     // and a gesture that is under way is not over until the button says so.
@@ -859,9 +889,28 @@ export class SceneController {
     this.ghost.showRecordPrefix(ghostVisible(this.ghostTargetValid ?? false, this.ghostPersistentCount));
     this.callbacks.onEditHover?.(null);
   };
-  private readonly onKeyDown = (event: KeyboardEvent) => {
+  private readonly onKeyDown = (event: KeyboardEvent) => this.handleKeyDown(event);
+
+  /** Kept as a method so key routing can be tested without constructing WebGL. */
+  private handleKeyDown(event: KeyboardEvent): void {
     if (viewportKeyboardBlocked(event.target)) return;
     const bindings = useShortcutStore.getState().bindings;
+    // Arrow keys offset the still-uncommitted preview. They never touch the
+    // model here: release remains the single commit, and native key repeat is
+    // therefore many preview steps inside one undo entry.
+    const nudge = matchedMoveDelta(
+      (command) => shortcutMatches(event, command, bindings),
+      LIVE_NUDGE_COMMANDS,
+    );
+    const nudgeable = this.pointRegion !== null
+      || this.gesture?.kind === "region"
+      || this.gesture?.kind === "face"
+      || this.gesture?.kind === "move";
+    if (nudge && nudgeable) {
+      event.preventDefault();
+      this.nudgeLivePreview(nudge);
+      return;
+    }
     // While a box or a move is being dragged, these raise and lower its far
     // corner; the app leaves them alone for as long as a drag is in progress,
     // so there is no question of both happening at once.
@@ -880,7 +929,7 @@ export class SceneController {
       event.preventDefault();
       this.focusSelection();
     }
-  };
+  }
   private readonly onContextLost = (event: Event) => {
     event.preventDefault();
     this.contextLost = true;
@@ -1417,6 +1466,11 @@ export class SceneController {
     if (mode === "single") this.cancelPointRegion();
   }
 
+  /** Pointer-down truth used by App's model-command guard before preview mirroring catches up. */
+  hasActiveEditGesture(): boolean {
+    return this.gesture !== null || this.pointRegion !== null;
+  }
+
   /** Cancel only the first point, restoring any standing box it replaced visually. */
   cancelPointRegion(): boolean {
     if (!this.pointRegion) return false;
@@ -1721,7 +1775,7 @@ export class SceneController {
     if (gesture?.kind === "region") {
       // Still being dragged out. No handles: there is nothing to grab them with
       // while the button is down, and six targets chasing the pointer is noise.
-      this.gizmos.setRegionBox(this.regionOf(gesture.drag), null, null, false);
+      this.gizmos.setRegionBox(this.regionOf(gesture), null, null, false);
       return;
     }
     if (this.pointRegion) {
@@ -1770,6 +1824,7 @@ export class SceneController {
       box: { min: [...box.min], max: [...box.max] },
       axis: gesture.drag.axis,
       target: gesture.target,
+      keyboardOffset: [0, 0, 0],
     };
     this.refreshRegionBox();
     this.publishPointRegion();
@@ -1782,8 +1837,9 @@ export class SceneController {
     const grid = this.mapGrid;
     if (!pending || !grid) return;
     const point = hit[pending.target];
-    const box = twoPointRegionBox(pending.anchor, point, grid);
-    if (!box) return;
+    const rawBox = twoPointRegionBox(pending.anchor, point, grid);
+    if (!rawBox) return;
+    const box = this.boxWithKeyboardOffset(rawBox, pending.keyboardOffset);
     this.pointRegion = null;
     this.callbacks.onEditDrag?.(null);
     const face = this.adoptRegion(box, pending.axis ?? hit.planeAxis);
@@ -1797,8 +1853,9 @@ export class SceneController {
     const grid = this.mapGrid;
     if (!pending || !grid || !hit) return;
     const point = hit[pending.target];
-    const box = twoPointRegionBox(pending.anchor, point, grid);
-    if (!box) return;
+    const rawBox = twoPointRegionBox(pending.anchor, point, grid);
+    if (!rawBox) return;
+    const box = this.boxWithKeyboardOffset(rawBox, pending.keyboardOffset);
     if (cellsEqual(point, pending.point) && boxesEqual(box, pending.box)) return;
     pending.point = [...point];
     pending.box = box;
@@ -1825,7 +1882,7 @@ export class SceneController {
     pointerX: number,
     pointerY: number,
     modifiers: EditModifiers,
-  ): Gesture {
+  ): Extract<Gesture, { kind: "face" }> {
     const anchor = faceAnchor(box, face);
     const parameter = axisParameterOf(this.raycaster.ray, anchor, face.axis);
     // No honest reading means the axis is pointing at the eye, which is not a
@@ -1836,10 +1893,12 @@ export class SceneController {
     return {
       kind: "face",
       drag: new FaceDrag(box, face, parameter ?? 0),
+      pointerBox: { min: [...box.min], max: [...box.max] },
       box,
       face,
       gear: geared === null ? null : { fromX: pointerX, fromY: pointerY, base: 0, x: geared.x, y: geared.y },
       modifiers,
+      keyboardOffset: [0, 0, 0],
     };
   }
 
@@ -2190,8 +2249,10 @@ export class SceneController {
   setEditSelection(
     ids: readonly number[],
     integerScaleBases: readonly (readonly [number, number, number] | null)[] = [],
+    cells: readonly Cell[] = [],
   ): void {
     this.selectedIds = new Set(ids);
+    this.selectionCells = cells.map((cell) => [...cell]);
     // Whatever a drag had shifted the outline by is spent: the actors it
     // described have either moved or they have not, and either way this is
     // where they are now.
@@ -2408,11 +2469,13 @@ export class SceneController {
       : axisParameterOf(this.raycaster.ray, gesture.drag.anchor, gesture.drag.face.axis);
     if (parameter === null) return;
     const next = gesture.drag.at(parameter, this.mapGrid);
-    if (boxesEqual(next.box, gesture.box) && facesEqual(next.face, gesture.face)) return;
-    gesture.box = next.box;
+    gesture.pointerBox = next.box;
+    const box = this.boxWithKeyboardOffset(next.box, gesture.keyboardOffset);
+    if (boxesEqual(box, gesture.box) && facesEqual(next.face, gesture.face)) return;
+    gesture.box = box;
     gesture.face = next.face;
     this.refreshRegionBox();
-    this.callbacks.onEditDrag?.({ kind: "face", box: next.box, face: next.face });
+    this.callbacks.onEditDrag?.({ kind: "face", box: gesture.box, face: next.face });
   }
 
   /** Redraw and republish whatever the drag now describes. */
@@ -2424,7 +2487,13 @@ export class SceneController {
     const live = gesture.drag.corner;
     if (gesture.kind === "move") {
       if (!anchor || !live) return;
-      const delta: Cell = [live[0] - anchor[0], live[1] - anchor[1], live[2] - anchor[2]];
+      const raw: Cell = [live[0] - anchor[0], live[1] - anchor[1], live[2] - anchor[2]];
+      const wanted: Cell = [
+        raw[0] + gesture.keyboardOffset[0],
+        raw[1] + gesture.keyboardOffset[1],
+        raw[2] + gesture.keyboardOffset[2],
+      ];
+      const delta = this.clampSelectionMove(wanted);
       if (cellsEqual(delta, gesture.delta)) return;
       gesture.delta = delta;
       // Cell indices grow as the scene coordinate shrinks on two of the three
@@ -2435,6 +2504,122 @@ export class SceneController {
     }
     gesture.moved = gesture.moved || (anchor !== null && live !== null && !cellsEqual(live, anchor));
     this.showRegion();
+  }
+
+  /**
+   * Offset whichever cell-based preview currently owns the pointer.
+   *
+   * The offset is stored beside the pointer geometry instead of written into
+   * it. A later pointer frame can therefore replace its raw endpoint without
+   * erasing any arrow presses made since the preceding frame. A key proposes
+   * exactly one more offset cell; if clipping makes that proposal look the same
+   * as the current preview, it is discarded instead of becoming hidden debt.
+   */
+  private nudgeLivePreview(delta: Cell): void {
+    const pending = this.pointRegion;
+    if (pending) {
+      const raw = this.rawPointRegionBox(pending);
+      if (!raw) return;
+      const candidate: Cell = [
+        pending.keyboardOffset[0] + delta[0],
+        pending.keyboardOffset[1] + delta[1],
+        pending.keyboardOffset[2] + delta[2],
+      ];
+      const current = this.boxWithKeyboardOffset(raw, pending.keyboardOffset);
+      const next = this.boxWithKeyboardOffset(raw, candidate);
+      if (boxesEqual(next, current)) return;
+      pending.keyboardOffset = candidate;
+      pending.box = next;
+      this.refreshRegionBox();
+      this.publishPointRegion();
+      return;
+    }
+
+    const gesture = this.gesture;
+    if (!gesture || gesture.kind === "stroke" || gesture.kind === "transform") return;
+    if (gesture.kind === "move") {
+      const raw = this.rawMoveDelta(gesture);
+      if (!raw) return;
+      const candidate: Cell = [
+        gesture.keyboardOffset[0] + delta[0],
+        gesture.keyboardOffset[1] + delta[1],
+        gesture.keyboardOffset[2] + delta[2],
+      ];
+      const current = this.clampSelectionMove([
+        raw[0] + gesture.keyboardOffset[0],
+        raw[1] + gesture.keyboardOffset[1],
+        raw[2] + gesture.keyboardOffset[2],
+      ]);
+      const next = this.clampSelectionMove([
+        raw[0] + candidate[0],
+        raw[1] + candidate[1],
+        raw[2] + candidate[2],
+      ]);
+      if (cellsEqual(next, current)) return;
+      gesture.keyboardOffset = candidate;
+      this.refreshGesture(gesture);
+      return;
+    }
+
+    const raw = gesture.kind === "face" ? gesture.pointerBox : this.rawRegionOf(gesture.drag);
+    if (!raw) return;
+    const candidate: Cell = [
+      gesture.keyboardOffset[0] + delta[0],
+      gesture.keyboardOffset[1] + delta[1],
+      gesture.keyboardOffset[2] + delta[2],
+    ];
+    const current = this.boxWithKeyboardOffset(raw, gesture.keyboardOffset);
+    const next = this.boxWithKeyboardOffset(raw, candidate);
+    if (boxesEqual(next, current)) return;
+    gesture.keyboardOffset = candidate;
+    if (gesture.kind === "face") {
+      gesture.box = next;
+      this.refreshRegionBox();
+      this.callbacks.onEditDrag?.({ kind: "face", box: next, face: gesture.face });
+      return;
+    }
+    gesture.moved = true;
+    this.showRegion();
+  }
+
+  /** Translate a raw pointer box without consuming the retained keyboard intent. */
+  private boxWithKeyboardOffset(box: CellBox, offset: Cell): CellBox {
+    return moveBox(box, offset, this.mapGrid);
+  }
+
+  private rawMoveDelta(gesture: Extract<Gesture, { kind: "move" }>): Cell | null {
+    const anchor = gesture.drag.anchor;
+    const live = gesture.drag.corner;
+    return anchor && live
+      ? [live[0] - anchor[0], live[1] - anchor[1], live[2] - anchor[2]]
+      : null;
+  }
+
+  private rawPointRegionBox(pending: PointRegion): CellBox | null {
+    return this.mapGrid ? twoPointRegionBox(pending.anchor, pending.point, this.mapGrid) : null;
+  }
+
+  /** The same shared map-edge clamp that `EditorModel.move` applies on commit. */
+  private clampSelectionMove(delta: Cell): Cell {
+    const grid = this.mapGrid;
+    if (!grid || this.selectionCells.length === 0) return [...delta];
+    const min: Cell = [Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY];
+    const max: Cell = [Number.NEGATIVE_INFINITY, Number.NEGATIVE_INFINITY, Number.NEGATIVE_INFINITY];
+    for (const cell of this.selectionCells) {
+      for (const axis of [0, 1, 2] as const) {
+        min[axis] = Math.min(min[axis], cell[axis]);
+        max[axis] = Math.max(max[axis], cell[axis]);
+      }
+    }
+    const limits: Cell = [grid.x, grid.y, grid.z];
+    const effective: Cell = [...delta];
+    for (const axis of [0, 1, 2] as const) {
+      const lower = 0 - min[axis];
+      const upper = limits[axis] - 1 - max[axis];
+      if (lower > upper) return [0, 0, 0];
+      effective[axis] = Math.min(upper, Math.max(lower, effective[axis]));
+    }
+    return effective;
   }
 
   /**
@@ -2500,6 +2685,7 @@ export class SceneController {
       replanted: false,
       modifiers,
       moved: false,
+      keyboardOffset: [0, 0, 0],
     };
   }
 
@@ -2575,7 +2761,7 @@ export class SceneController {
     // is still a drag, and Page Up and Page Down belong to it either way.
     this.callbacks.onEditDrag?.({
       kind: "region",
-      box: gesture.moved ? this.regionOf(gesture.drag) : null,
+      box: gesture.moved ? this.regionOf(gesture) : null,
       moved: gesture.moved,
       awaitingSecondPoint: false,
       replanted: gesture.replanted,
@@ -2590,10 +2776,14 @@ export class SceneController {
    * same box. A drag that runs off the edge of the map should stop drawing
    * where the map stops, not promise cells that will be quietly dropped.
    */
-  private regionOf(drag: PlaneDrag): CellBox | null {
+  private regionOf(gesture: Extract<Gesture, { kind: "region" }>): CellBox | null {
+    const box = this.rawRegionOf(gesture.drag);
+    return box ? this.boxWithKeyboardOffset(box, gesture.keyboardOffset) : null;
+  }
+
+  private rawRegionOf(drag: PlaneDrag): CellBox | null {
     const box = drag.box;
-    if (!box) return null;
-    return this.mapGrid ? clipBox(box, this.mapGrid) : box;
+    return box && this.mapGrid ? clipBox(box, this.mapGrid) : box;
   }
 
   private showHover(hit: EditHit | null): void {

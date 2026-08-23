@@ -11,7 +11,7 @@ import { loadTextureLibrary, type TextureLibrary } from "./api/loadTextureLibrar
 import type { ImportedMap, ItemCatalogEntry, MapSource, SourceListResponse } from "./api/contracts";
 import { buildMapFile, compileMapFile, editMapFile, type ActorBatch, type CompiledMap } from "./data/compileInWorker";
 import { gridForMapSize } from "./data/mapGrid";
-import { transformCapabilities, type EditorActor, type PersistentTransformMode } from "./editor/actors";
+import { actorCell, transformCapabilities, type EditorActor, type PersistentTransformMode } from "./editor/actors";
 import {
   BrushStrokeSampler,
   BrushCellTracker,
@@ -39,6 +39,7 @@ import { quaternionFromAxisAngle, sceneToUeLocation, swapScaleAxes, ueLocationTo
 import { committedRegion, type EditCommit, type EditDrag, type EditDragMode } from "./editor/drag";
 import { EDIT_GESTURE_BLOCKED_COMMANDS, historyAvailable, historyJumpAvailable } from "./editor/history";
 import { linkMembers } from "./editor/links";
+import { matchedMoveDelta } from "./editor/moveCommands";
 import type { EditorModel } from "./editor/model";
 import { encodeOverlay } from "./editor/overlay";
 import { runRegionActionJob, type RegionActionRequest } from "./editor/regionAction";
@@ -195,23 +196,6 @@ const REGION_ACTION_OF_TOOL: Record<EditTool, RegionAction> = {
   // selection, so the useful thing a box can do for it is make one.
   transform: "select",
 };
-
-/**
- * Which way each arrow nudges a selection, in grid cells.
- *
- * The horizontal pair follow the scene's own axes so a press moves the
- * selection the way it appears to move on screen from the default heading;
- * Page Up and Page Down are the vertical pair because a builder's third axis is
- * "up a layer", not "further along Y".
- */
-const MOVE_COMMANDS: readonly [ShortcutCommandId, readonly [number, number, number]][] = [
-  ["editor-move-left", [1, 0, 0]],
-  ["editor-move-right", [-1, 0, 0]],
-  ["editor-move-forward", [0, 1, 0]],
-  ["editor-move-backward", [0, -1, 0]],
-  ["editor-move-up", [0, 0, 1]],
-  ["editor-move-down", [0, 0, -1]],
-];
 
 function exportStem(name: string): string {
   return name.replace(/[\\/:*?"<>|\x00-\x1f]/g, "_").replace(/\.data$/i, "") || "map";
@@ -1905,6 +1889,9 @@ export function App() {
           const actor = model.actor(id);
           const transform = actor ? model.persistentTransformOf(actor) : null;
           return transform?.mode === 3 ? swapScaleAxes(transform.scale) : null;
+        }), selection.flatMap((id) => {
+          const actor = model.actor(id);
+          return actor ? [actorCell(model.persistentTransformOf(actor))] : [];
         }));
       }
 
@@ -2903,7 +2890,10 @@ export function App() {
       const editor = useEditorStore.getState();
       const bindings = useShortcutStore.getState().bindings;
       const matches = (command: ShortcutCommandId): boolean => shortcutMatches(event, command, bindings);
-      const dragActive = editor.drag !== null;
+      // The controller is authoritative from pointer-down. Store mirroring is
+      // intentionally frame-sized for some previews, so it cannot by itself
+      // guard the first key pressed while a face, move or transform is held.
+      const dragActive = editor.drag !== null || controllerRef.current?.hasActiveEditGesture() === true;
       const pointRegionPending = editor.drag?.kind === "region" && editor.drag.awaitingSecondPoint;
       // Every held gesture has an uncommitted final state. Do not let a
       // keyboard command swap the tool, clear its original region or start a
@@ -3068,7 +3058,7 @@ export function App() {
         stepRegionFace(verticalStep);
         return;
       }
-      const delta = editor.drag ? undefined : MOVE_COMMANDS.find(([command]) => matches(command))?.[1];
+      const delta = editor.drag ? null : matchedMoveDelta(matches);
       if (delta && selection.length) {
         event.preventDefault();
         editor.mutate((model) => model.move(selection, [...delta] as Cell));
