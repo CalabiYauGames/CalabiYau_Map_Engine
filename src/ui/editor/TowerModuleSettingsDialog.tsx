@@ -12,9 +12,9 @@ import {
 } from "lucide-react";
 import {
   formatMosaCardDescription,
-  formatMosaRoleLabel,
   MOSA_ATTRIBUTES,
   MOSA_CARDS,
+  MOSA_ROLES,
   type MosaAttributeMetadata,
   type MosaCardMetadata,
 } from "../../tools/mosaMetadata";
@@ -33,6 +33,7 @@ import { containModalTab } from "../modalFocus";
 import { isPrimaryButton } from "../pointerGuards";
 import { shouldOpenShortcutHelp } from "../shortcuts";
 import { CommittedNumberInput } from "./CommittedNumberInput";
+import { MosaRoleCombobox } from "./MosaRoleCombobox";
 
 export interface TowerModuleSettingsDialogProps {
   open: boolean;
@@ -400,7 +401,7 @@ function ExperiencePane(props: { draft: MosaSettings; onChange(settings: MosaSet
   };
   const addRole = (): void => {
     const used = new Set(props.draft.roleMultipliers.map((role) => role.roleId));
-    let roleId = 1;
+    let roleId = MOSA_ROLES.find((role) => !used.has(role.roleId))?.roleId ?? 1;
     while (used.has(roleId) && roleId < MOSA_INT32_MAX) roleId += 1;
     if (used.has(roleId)) return;
     const next = cloneMosaSettings(props.draft);
@@ -461,10 +462,15 @@ function ExperiencePane(props: { draft: MosaSettings; onChange(settings: MosaSet
         {props.draft.roleMultipliers.length === 0 ? <p className="mosa-empty-row">暂无角色成长权重</p> : null}
         {props.draft.roleMultipliers.map((role, index) => <div className="mosa-table-row" key={index} data-mosa-role-index={index}>
           <div className="mosa-role-identity">
-            <NumericInput label={`第 ${index + 1} 行角色 ID`} value={role.roleId} min={0} max={MOSA_INT32_MAX} step={1}
-              recommendedMin={0} recommendedMax={MOSA_INT32_MAX}
-              invalid={duplicates.has(role.roleId)} onChange={(roleId) => editRole(index, { roleId })} />
-            <span className="mosa-role-name">{formatMosaRoleLabel(role.roleId)}</span>
+            <MosaRoleCombobox
+              label={`第 ${index + 1} 行角色 ID`}
+              value={role.roleId}
+              invalid={duplicates.has(role.roleId)}
+              excludedRoleIds={new Set(props.draft.roleMultipliers
+                .filter((_, otherIndex) => otherIndex !== index)
+                .map((entry) => entry.roleId))}
+              onChange={(roleId) => editRole(index, { roleId })}
+            />
           </div>
           <NumericInput label={`角色 ${role.roleId} 血量成长权重`} value={shownPercent(role.health)} min={0} max={PERCENT_FLOAT32_MAX} step={1}
             recommendedMin={0} recommendedMax={200} suffix="%"
@@ -511,7 +517,13 @@ export function TowerModuleSettingsDialog(props: TowerModuleSettingsDialogProps)
     if (!props.open) return;
     const onKeyDown = (event: KeyboardEvent): void => {
       if (document.querySelector('[data-shortcut-help="true"]')) return;
+      if (event.isComposing || event.keyCode === 229) return;
       if (event.key === "Escape") {
+        const target = event.target;
+        if (target instanceof HTMLElement && target.dataset.mosaRoleComposing === "true") return;
+        if (target instanceof HTMLElement
+          && target.getAttribute("role") === "combobox"
+          && target.getAttribute("aria-expanded") === "true") return;
         event.preventDefault();
         event.stopImmediatePropagation();
         props.onClose();

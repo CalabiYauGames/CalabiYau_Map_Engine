@@ -31,7 +31,7 @@ function mount(overrides: Partial<TowerModuleSettingsDialogProps> = {}) {
     ...overrides,
   };
   act(() => root.render(createElement(TowerModuleSettingsDialog, props)));
-  return { holder, props };
+  return { holder, props, root };
 }
 
 function click(element: Element | null): void {
@@ -417,6 +417,255 @@ describe("push-tower module settings dialog", () => {
     expect(applied.levels[1]).toEqual({ expRequired: 10, bonusMaxHealth: 0, bonusAttack: 0 });
     expect(applied.roleMultipliers[0].health).toBe(1.5);
     expect(applied.roleMultipliers[1].roleId).toBe(30);
+  });
+
+  it("selects localized role suggestions by click without writing search text", () => {
+    const initial = createDefaultMosaSettings();
+    initial.roleMultipliers = [{ roleId: 1, health: 1, attack: 1 }];
+    const onApply = vi.fn();
+    const { holder } = mount({ initial, onApply });
+    click(holder.querySelector('[data-mosa-tab="experience"]'));
+    const input = holder.querySelector<HTMLInputElement>('input[role="combobox"][aria-label="第 1 行角色 ID"]');
+    if (!input) throw new Error("missing role combobox");
+
+    act(() => input.focus());
+    setText(input, "米雪");
+    expect(input.getAttribute("aria-expanded")).toBe("true");
+    const listbox = document.getElementById(input.getAttribute("aria-controls") ?? "");
+    expect(listbox?.getAttribute("role")).toBe("listbox");
+    const option = [...document.querySelectorAll<HTMLElement>('[role="option"]')]
+      .find((candidate) => candidate.textContent?.includes("米雪儿·李") && candidate.textContent?.includes("ID 101"));
+    expect(option).toBeDefined();
+    click(option ?? null);
+
+    expect(input.value).toBe("米雪儿·李（ID 101）");
+    expect(holder.querySelector(".mosa-role-name")?.textContent).toBe("米雪儿·李（ID 101）");
+    click(button(holder, "应用"));
+    expect(appliedSettings(onApply).roleMultipliers[0].roleId).toBe(101);
+  });
+
+  it("keeps touch selection alive across pointerdown and input blur", () => {
+    const initial = createDefaultMosaSettings();
+    initial.roleMultipliers = [{ roleId: 1, health: 1, attack: 1 }];
+    const { holder } = mount({ initial });
+    click(holder.querySelector('[data-mosa-tab="experience"]'));
+    const input = holder.querySelector<HTMLInputElement>('input[role="combobox"]');
+    if (!input) throw new Error("missing role combobox");
+    act(() => input.focus());
+    setText(input, "奥黛");
+    const option = [...document.querySelectorAll<HTMLElement>('[role="option"]')]
+      .find((candidate) => candidate.textContent?.includes("奥黛丽"));
+    if (!option) throw new Error("missing role option");
+
+    act(() => {
+      const pointerDown = new Event("pointerdown", { bubbles: true, cancelable: true });
+      Object.defineProperty(pointerDown, "pointerType", { value: "touch" });
+      option.dispatchEvent(pointerDown);
+      input.blur();
+    });
+    expect(document.body.contains(option)).toBe(true);
+    click(option);
+    expect(input.value).toBe("奥黛丽（ID 105）");
+  });
+
+  it("supports keyboard selection, direct unknown IDs, Tab, and Escape", () => {
+    const initial = createDefaultMosaSettings();
+    initial.roleMultipliers = [{ roleId: 1, health: 1, attack: 1 }];
+    const onApply = vi.fn();
+    const onClose = vi.fn();
+    const { holder } = mount({ initial, onApply, onClose });
+    click(holder.querySelector('[data-mosa-tab="experience"]'));
+    const input = holder.querySelector<HTMLInputElement>('input[role="combobox"]');
+    if (!input) throw new Error("missing role combobox");
+
+    act(() => input.focus());
+    setText(input, "玛");
+    act(() => input.dispatchEvent(new KeyboardEvent("keydown", {
+      key: "ArrowDown", code: "ArrowDown", bubbles: true, cancelable: true,
+    })));
+    act(() => input.dispatchEvent(new KeyboardEvent("keydown", {
+      key: "Enter", code: "Enter", bubbles: true, cancelable: true,
+    })));
+    expect(input.value).toBe("玛拉（ID 122）");
+
+    setText(input, "10");
+    expect(input.getAttribute("aria-activedescendant")).toBeNull();
+    expect(holder.querySelector(".mosa-role-search-status")?.textContent).toContain("未知角色（ID 10）");
+    act(() => input.dispatchEvent(new KeyboardEvent("keydown", {
+      key: "ArrowDown", code: "ArrowDown", bubbles: true, cancelable: true,
+    })));
+    expect(input.getAttribute("aria-activedescendant")).not.toBeNull();
+    expect(holder.querySelector(".mosa-role-search-status")?.textContent).toContain("ID 101");
+    act(() => input.dispatchEvent(new KeyboardEvent("keydown", {
+      key: "Enter", code: "Enter", bubbles: true, cancelable: true,
+    })));
+    expect(input.value).toBe("米雪儿·李（ID 101）");
+
+    setText(input, "777777");
+    const tab = new KeyboardEvent("keydown", {
+      key: "Tab", code: "Tab", bubbles: true, cancelable: true,
+    });
+    act(() => input.dispatchEvent(tab));
+    expect(tab.defaultPrevented).toBe(false);
+    expect(input.value).toBe("未知角色（ID 777777）");
+
+    setText(input, "不会写回的搜索");
+    expect(input.getAttribute("aria-invalid")).toBe("true");
+    act(() => input.dispatchEvent(new KeyboardEvent("keydown", {
+      key: "Escape", code: "Escape", bubbles: true, cancelable: true,
+    })));
+    expect(onClose).not.toHaveBeenCalled();
+    expect(input.value).toBe("未知角色（ID 777777）");
+    expect(input.getAttribute("aria-expanded")).toBe("false");
+
+    click(button(holder, "应用"));
+    expect(appliedSettings(onApply).roleMultipliers[0].roleId).toBe(777777);
+  });
+
+  it("does not commit or close the role combobox while an IME composition is active", () => {
+    const initial = createDefaultMosaSettings();
+    initial.roleMultipliers = [{ roleId: 1, health: 1, attack: 1 }];
+    const onClose = vi.fn();
+    const { holder } = mount({ initial, onClose });
+    click(holder.querySelector('[data-mosa-tab="experience"]'));
+    const input = holder.querySelector<HTMLInputElement>('input[role="combobox"]');
+    if (!input) throw new Error("missing role combobox");
+    act(() => input.focus());
+    setText(input, "米雪");
+
+    act(() => input.dispatchEvent(new Event("compositionstart", { bubbles: true })));
+    act(() => input.dispatchEvent(new KeyboardEvent("keydown", {
+      key: "Enter", code: "Enter", bubbles: true, cancelable: true,
+    })));
+    expect(input.value).toBe("米雪");
+    expect(input.getAttribute("aria-expanded")).toBe("true");
+    expect(onClose).not.toHaveBeenCalled();
+
+    act(() => input.dispatchEvent(new KeyboardEvent("keydown", {
+      key: "Escape", code: "Escape", bubbles: true, cancelable: true,
+    })));
+    expect(input.value).toBe("米雪");
+    expect(input.getAttribute("aria-expanded")).toBe("true");
+    expect(onClose).not.toHaveBeenCalled();
+    act(() => input.dispatchEvent(new Event("compositionend", { bubbles: true })));
+    act(() => input.dispatchEvent(new KeyboardEvent("keydown", {
+      key: "Enter", code: "Enter", bubbles: true, cancelable: true,
+    })));
+    expect(input.value).toBe("米雪儿·李（ID 101）");
+  });
+
+  it("restores the committed role after clearing, an unmatched name, or blur", () => {
+    const initial = createDefaultMosaSettings();
+    initial.roleMultipliers = [{ roleId: 205, health: 1, attack: 1 }];
+    const onApply = vi.fn();
+    const { holder } = mount({ initial, onApply });
+    click(holder.querySelector('[data-mosa-tab="experience"]'));
+    const input = holder.querySelector<HTMLInputElement>('input[role="combobox"]');
+    if (!input) throw new Error("missing role combobox");
+
+    act(() => input.focus());
+    setText(input, "");
+    act(() => input.dispatchEvent(new KeyboardEvent("keydown", {
+      key: "Enter", code: "Enter", bubbles: true, cancelable: true,
+    })));
+    expect(holder.querySelector(".mosa-role-name")?.textContent).toBe("加拉蒂亚（ID 205）");
+    act(() => input.blur());
+    expect(input.value).toBe("加拉蒂亚（ID 205）");
+    act(() => input.focus());
+    setText(input, "没有这个角色");
+    act(() => input.blur());
+    expect(input.value).toBe("加拉蒂亚（ID 205）");
+
+    click(button(holder, "应用"));
+    expect(appliedSettings(onApply).roleMultipliers[0].roleId).toBe(205);
+  });
+
+  it("adds unused known roles first and resets a reused row after deletion", () => {
+    const initial = createDefaultMosaSettings();
+    const { holder } = mount({ initial });
+    click(holder.querySelector('[data-mosa-tab="experience"]'));
+    click(button(holder, "新增角色"));
+    click(button(holder, "新增角色"));
+    const inputs = [...holder.querySelectorAll<HTMLInputElement>('input[role="combobox"]')];
+    expect(inputs.map((input) => input.value)).toEqual([
+      "米雪儿·李（ID 101）",
+      "奥黛丽（ID 105）",
+    ]);
+
+    act(() => inputs[0].focus());
+    setText(inputs[0], "玛");
+    expect(document.querySelector('[data-mosa-role-options="true"]')).not.toBeNull();
+    click(holder.querySelector('button[aria-label="删除角色 101"]'));
+    const remaining = holder.querySelector<HTMLInputElement>('input[role="combobox"]');
+    expect(remaining?.value).toBe("奥黛丽（ID 105）");
+    expect(remaining?.getAttribute("aria-expanded")).toBe("false");
+    expect(document.querySelector('[data-mosa-role-options="true"]')).toBeNull();
+  });
+
+  it("positions the role list inside the visual viewport used by mobile keyboards", () => {
+    const originalViewport = Object.getOwnPropertyDescriptor(window, "visualViewport");
+    const visualViewport = {
+      offsetLeft: 40,
+      offsetTop: 30,
+      width: 320,
+      height: 240,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    };
+    Object.defineProperty(window, "visualViewport", {
+      configurable: true,
+      value: visualViewport,
+    });
+    try {
+      const initial = createDefaultMosaSettings();
+      initial.roleMultipliers = [{ roleId: 101, health: 1, attack: 1 }];
+      const { holder } = mount({ initial });
+      click(holder.querySelector('[data-mosa-tab="experience"]'));
+      const input = holder.querySelector<HTMLInputElement>('input[role="combobox"]');
+      if (!input) throw new Error("missing role combobox");
+      input.getBoundingClientRect = () => ({
+        x: 330,
+        y: 220,
+        left: 330,
+        right: 430,
+        top: 220,
+        bottom: 250,
+        width: 100,
+        height: 30,
+        toJSON: () => ({}),
+      });
+      act(() => input.focus());
+
+      const popup = document.querySelector<HTMLElement>('[data-mosa-role-options="true"]');
+      expect(popup?.style.left).toBe("92px");
+      expect(popup?.style.top).toBe("38px");
+      expect(popup?.style.maxHeight).toBe("178px");
+      expect(visualViewport.addEventListener).toHaveBeenCalledWith("resize", expect.any(Function));
+      expect(visualViewport.addEventListener).toHaveBeenCalledWith("scroll", expect.any(Function));
+    } finally {
+      while (roots.length) act(() => roots.pop()?.unmount());
+      document.body.replaceChildren();
+      if (originalViewport) Object.defineProperty(window, "visualViewport", originalViewport);
+      else Reflect.deleteProperty(window, "visualViewport");
+    }
+  });
+
+  it("drops an unfinished query when the settings dialog closes and reopens", () => {
+    const initial = createDefaultMosaSettings();
+    initial.roleMultipliers = [{ roleId: 101, health: 1, attack: 1 }];
+    const { holder, root, props } = mount({ initial });
+    click(holder.querySelector('[data-mosa-tab="experience"]'));
+    const input = holder.querySelector<HTMLInputElement>('input[role="combobox"]');
+    if (!input) throw new Error("missing role combobox");
+    act(() => input.focus());
+    setText(input, "未完成查询");
+
+    act(() => root.render(createElement(TowerModuleSettingsDialog, { ...props, open: false })));
+    expect(document.querySelector('[data-mosa-role-options="true"]')).toBeNull();
+    act(() => root.render(createElement(TowerModuleSettingsDialog, { ...props, open: true })));
+    click(holder.querySelector('[data-mosa-tab="experience"]'));
+    expect(holder.querySelector<HTMLInputElement>('input[role="combobox"]')?.value)
+      .toBe("米雪儿·李（ID 101）");
   });
 
   it("caps the level table at 30 while keeping rows removable", () => {

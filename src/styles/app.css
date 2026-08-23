@@ -386,8 +386,17 @@ input, textarea, .mono, .inspector-section dd, .settings-facts dd { user-select:
 .mosa-table-row strong { color: #99acaF; font: 11px/1 "Cascadia Mono", Consolas, monospace; font-weight: 500; white-space: nowrap; }
 .mosa-table-row .mosa-number-control { width: 100%; }
 .mosa-table-row .mosa-number-control .setting-number { width: 100%; }
-.mosa-role-identity { display: grid; gap: 3px; min-width: 0; }
+.mosa-role-identity, .mosa-role-combobox { display: grid; gap: 3px; min-width: 0; }
 .mosa-role-name { min-width: 0; overflow: hidden; color: #89a7a7; font-size: 9px; line-height: 1.25; text-overflow: ellipsis; white-space: nowrap; }
+.mosa-role-search-status { min-width: 0; overflow: hidden; color: #70878d; font-size: 9px; line-height: 1.25; text-overflow: ellipsis; white-space: nowrap; }
+.mosa-role-search-status.is-idle { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; border: 0; clip: rect(0 0 0 0); }
+.mosa-role-options-popup { z-index: 65; overflow: hidden; border: 1px solid #46565e; border-radius: 5px; background: #182126; box-shadow: 0 12px 28px rgb(0 0 0 / 48%); }
+.mosa-role-options-popup ul { max-height: inherit; margin: 0; padding: 4px; overflow-y: auto; overscroll-behavior: contain; touch-action: pan-y; list-style: none; }
+.mosa-role-option { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 38px; padding: 7px 9px; border-radius: 4px; color: #d5e1e2; cursor: pointer; }
+.mosa-role-option:hover, .mosa-role-option[aria-selected="true"] { background: #29413f; color: #eafffb; }
+.mosa-role-option span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mosa-role-option small { flex: 0 0 auto; color: #87aaa7; font: 10px/1 "Cascadia Mono", Consolas, monospace; }
+.mosa-role-option-empty { padding: 12px 9px; color: #84979c; font-size: 11px; line-height: 1.45; text-align: center; }
 .mosa-remove-button { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; border: 1px solid transparent; border-radius: 4px; background: transparent; color: #a27672; cursor: pointer; }
 .mosa-remove-button:hover { border-color: #704542; background: #312322; color: #f1bbb5; }
 .mosa-remove-button:focus-visible { outline: 2px solid #6fcfc2; outline-offset: 1px; }
@@ -1102,3 +1111,7 @@ kbd { display: inline-block; min-width: 18px; padding: 1px 5px; border: 1px soli
 .app-shell[data-input-mode="touch"] .setting-text,
 .app-shell[data-input-mode="touch"] .mosa-card-filters input,
 .app-shell[data-input-mode="touch"] .mosa-card-filters select { min-height: 40px; font-size: 16px; }
+
+@media (pointer: coarse) {
+  .mosa-role-option { min-height: 48px; padding: 9px 11px; }
+}
