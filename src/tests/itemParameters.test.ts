@@ -1,7 +1,14 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
 import type { ItemAttribute } from "../api/contracts";
-import { shownOf, snapShown, storedOf } from "../ui/editor/ParameterSection";
+import {
+  FLOAT32_MAX,
+  isFiniteFloat32,
+  parameterBounds,
+  shownOf,
+  snapShown,
+  storedOf,
+} from "../ui/editor/ParameterSection";
 
 /** The real rows, because the traps are in their actual numbers. */
 const attribute = (over: Partial<ItemAttribute>): ItemAttribute => ({
@@ -57,5 +64,42 @@ describe("what is stored and what is shown", () => {
 
   it("treats a rate of zero as one rather than dividing by it", () => {
     expect(shownOf(attribute({ conversionRate: 0, min: 0, max: 10 }), 4)).toBe(4);
+  });
+
+  it.each([140, 142])("treats minion spawner %i scalar limits as recommendations", (itemId) => {
+    expect(snapShown(HEALTH, 250000, itemId)).toBe(250000);
+    expect(shownOf(HEALTH, 250000, itemId)).toBe(250000);
+    expect(storedOf(HEALTH, 250000, itemId)).toBe(250000);
+    expect(snapShown(HEALTH, -250000, itemId)).toBe(-250000);
+    expect(parameterBounds(HEALTH, itemId).recommended).toBe(true);
+  });
+
+  it("scales the float32 hard limit into each attribute's shown units", () => {
+    for (const rate of [0.01, 0.1, 1, 100]) {
+      const scaled = attribute({ conversionRate: rate, min: 0, max: 10, step: 1 });
+      const bounds = parameterBounds(scaled, 140);
+      expect(bounds.max).toBe(FLOAT32_MAX / rate);
+      expect(bounds.min).toBe(-FLOAT32_MAX / rate);
+
+      const atLimit = storedOf(scaled, bounds.max, 140);
+      const aboveLimit = storedOf(scaled, bounds.max * 2, 140);
+      expect(atLimit).toBeLessThanOrEqual(FLOAT32_MAX);
+      expect(aboveLimit).toBeLessThanOrEqual(FLOAT32_MAX);
+      expect(isFiniteFloat32(atLimit)).toBe(true);
+      expect(isFiniteFloat32(aboveLimit)).toBe(true);
+    }
+  });
+
+  it("does not relax choices or neighboring item IDs", () => {
+    const camp = attribute({ id: 10, kind: 2, default: 3, min: 1, max: 3, options: [
+      { value: 1, label: "红方" }, { value: 2, label: "蓝方" }, { value: 3, label: "中立" },
+    ] });
+    expect(shownOf(camp, 9, 140)).toBe(3);
+    expect(parameterBounds(camp, 140).recommended).toBe(false);
+
+    for (const itemId of [77, 141, 143]) {
+      expect(snapShown(HEALTH, 250000, itemId)).toBe(100000);
+      expect(parameterBounds(HEALTH, itemId)).toEqual({ min: 750, max: 100000, recommended: false });
+    }
   });
 });

@@ -20,6 +20,8 @@ import type { ItemAttribute } from "../../api/contracts";
 import { CommittedNumberInput } from "./CommittedNumberInput";
 
 interface ParameterSectionProps {
+  /** ItemID is needed because only the two minion spawners relax their ranges. */
+  itemId: number;
   /** The attribute IDs this item exposes, in record order. */
   customProperty: readonly number[];
   attributeFor(id: number): ItemAttribute | null;
@@ -30,6 +32,40 @@ interface ParameterSectionProps {
   onChange(values: number[]): void;
 }
 
+/** Actor custom parameters are serialized as IEEE-754 single-precision floats. */
+export const FLOAT32_MAX = 3.4028234663852886e38;
+
+interface ParameterBounds {
+  min: number;
+  max: number;
+  recommended: boolean;
+}
+
+function hasRelaxedMinionRange(itemId: number | undefined, attribute: ItemAttribute): boolean {
+  return (itemId === 140 || itemId === 142)
+    && attribute.kind === 1
+    && attribute.options.length === 0;
+}
+
+/**
+ * Min/max in the item table remain recommendations for minion spawner numbers.
+ * The real hard bound is the finite float32 range after applying ConversionRate.
+ */
+export function parameterBounds(attribute: ItemAttribute, itemId?: number): ParameterBounds {
+  if (!hasRelaxedMinionRange(itemId, attribute)) {
+    return { min: attribute.min, max: attribute.max, recommended: false };
+  }
+  const rate = Number.isFinite(attribute.conversionRate) && attribute.conversionRate !== 0
+    ? Math.abs(attribute.conversionRate)
+    : 1;
+  const hardMax = Math.min(Number.MAX_VALUE, FLOAT32_MAX / rate);
+  return { min: -hardMax, max: hardMax, recommended: true };
+}
+
+export function isFiniteFloat32(value: number): boolean {
+  return Number.isFinite(value) && Number.isFinite(Math.fround(value));
+}
+
 /**
  * Round a shown value onto the attribute's own grid, then clamp it.
  *
@@ -37,24 +73,31 @@ interface ParameterSectionProps {
  * first and clamps second, so a value nudged past the maximum lands *on* the
  * maximum rather than on the last multiple of the step below it.
  */
-export function snapShown(attribute: ItemAttribute, shown: number): number {
+export function snapShown(attribute: ItemAttribute, shown: number, itemId?: number): number {
   const step = attribute.step > 0 ? attribute.step : 1;
   const rounded = Math.round(shown / step) * step;
-  const clamped = Math.min(Math.max(rounded, attribute.min), attribute.max);
+  const bounds = parameterBounds(attribute, itemId);
+  const clamped = Math.min(Math.max(rounded, bounds.min), bounds.max);
   // A step of 0.1 makes floats like 0.30000000000000004; the panel shows the
   // value and the file stores it, so both want the number a person typed.
   return Number(clamped.toFixed(6));
 }
 
 /** Stored is shown times the rate, which is what the game writes back. */
-export function storedOf(attribute: ItemAttribute, shown: number): number {
-  return Number((snapShown(attribute, shown) * attribute.conversionRate).toPrecision(12));
+export function storedOf(attribute: ItemAttribute, shown: number, itemId?: number): number {
+  const stored = snapShown(attribute, shown, itemId) * attribute.conversionRate;
+  const concise = Number(stored.toPrecision(12));
+  if (!hasRelaxedMinionRange(itemId, attribute)) return concise;
+
+  // Decimal cleanup can round FLOAT32_MAX slightly upward. Clamp after cleanup
+  // so the Rust writer's f64 -> f32 conversion can never produce infinity.
+  return Math.min(Math.max(concise, -FLOAT32_MAX), FLOAT32_MAX);
 }
 
 /** And shown is stored divided by it -- the panel never sees the stored form. */
-export function shownOf(attribute: ItemAttribute, stored: number): number {
+export function shownOf(attribute: ItemAttribute, stored: number, itemId?: number): number {
   const rate = attribute.conversionRate || 1;
-  return snapShown(attribute, stored / rate);
+  return snapShown(attribute, stored / rate, itemId);
 }
 
 export function ParameterSection(props: ParameterSectionProps) {
@@ -66,7 +109,7 @@ export function ParameterSection(props: ParameterSectionProps) {
     // is a property of the item, so a partial write has nothing to be partial
     // against. Missing slots fall back to the attribute's own default.
     const next = customProperty.map((id, index) => {
-      if (index === slot) return storedOf(attribute, shown);
+      if (index === slot) return storedOf(attribute, shown, props.itemId);
       const known = values[index];
       return known === undefined ? attributeFor(id)?.default ?? 0 : known;
     });
@@ -82,7 +125,8 @@ export function ParameterSection(props: ParameterSectionProps) {
         // still written, it just cannot be labelled or bounded.
         return <p key={`${id}-${slot}`} className="editor-note">属性 {id} 不在物品表里，请重新运行 map_baker items。</p>;
       }
-      const shown = shownOf(attribute, values[slot] ?? attribute.default);
+      const shown = shownOf(attribute, values[slot] ?? attribute.default, props.itemId);
+      const bounds = parameterBounds(attribute, props.itemId);
       return <div key={`${id}-${slot}`} className="editor-field">
         <label htmlFor={`param-${slot}`}>{attribute.description || attribute.name || `属性 ${id}`}</label>
         {attribute.options.length > 0
@@ -99,14 +143,14 @@ export function ParameterSection(props: ParameterSectionProps) {
               type="button"
               className="secondary-command"
               title={`减 ${attribute.step}`}
-              disabled={shown <= attribute.min}
+              disabled={shown <= bounds.min}
               onClick={() => set(slot, shown - attribute.step, attribute)}
             ><Minus size={13} /></button>
             <CommittedNumberInput
               id={`param-${slot}`}
               className="setting-number"
-              min={attribute.min}
-              max={attribute.max}
+              min={bounds.min}
+              max={bounds.max}
               step={attribute.step}
               value={shown}
               onCommit={(typed) => set(slot, typed, attribute)}
@@ -115,10 +159,10 @@ export function ParameterSection(props: ParameterSectionProps) {
               type="button"
               className="secondary-command"
               title={`加 ${attribute.step}`}
-              disabled={shown >= attribute.max}
+              disabled={shown >= bounds.max}
               onClick={() => set(slot, shown + attribute.step, attribute)}
             ><Plus size={13} /></button>
-            <span className="param-range">{attribute.min} ~ {attribute.max}</span>
+            <span className="param-range">{bounds.recommended ? "推荐范围：" : ""}{attribute.min} ~ {attribute.max}</span>
           </div>}
       </div>;
     })}

@@ -122,6 +122,7 @@ function MinionCalculatedValues(
   }, [props.gameMode, props.item?.id, curveSignature]);
 
   if (!props.item) return null;
+  const itemId = props.item.id;
   const parameters = new Map<string, ResolvedMinionParameter>();
   props.item.customProperty.forEach((id, slot) => {
     const attribute = props.attributeFor(id);
@@ -131,7 +132,7 @@ function MinionCalculatedValues(
       attribute,
       slot,
       stored,
-      shown: shownOf(attribute, stored),
+      shown: shownOf(attribute, stored, itemId),
     });
   });
   const parameter = (name: MinionParameterName): ResolvedMinionParameter | null => (
@@ -475,6 +476,7 @@ export function SelectionParametersDialog(props: SelectionParametersDialogProps)
           draft={props.draft}
         />
         <ParameterSection
+          itemId={props.item.id}
           customProperty={props.item.customProperty}
           attributeFor={props.attributeFor}
           values={props.draft}

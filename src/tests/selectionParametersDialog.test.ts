@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ItemAttribute } from "../api/contracts";
 import type { EditorActor } from "../editor/actors";
 import { SelectionParametersDialog, type SelectionParametersDialogProps } from "../ui/editor/SelectionParametersDialog";
+import { FLOAT32_MAX, isFiniteFloat32 } from "../ui/editor/ParameterSection";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -298,6 +299,71 @@ describe("selection parameter dialog", () => {
     act(() => input.blur());
     expect(onDraftChange).toHaveBeenCalledOnce();
     expect(onDraftChange).toHaveBeenCalledWith([35]);
+  });
+
+  it.each([
+    [140, "近战小兵出生点"],
+    [142, "远程小兵出生点"],
+  ] as const)("lets minion spawner %i exceed the recommended scalar maximum", (itemId, name) => {
+    const onDraftChange = vi.fn();
+    const { holder } = mount({
+      item: { id: itemId, name, customProperty: [attribute.id], customDefaults: [attribute.default] },
+      actors: [{ ...actor(7), itemId, params: [150] }],
+      draft: [150],
+      onDraftChange,
+    });
+    const input = holder.querySelector<HTMLInputElement>("#param-0");
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+    if (!input || !setter) throw new Error("missing minion parameter input");
+
+    expect(input.value).toBe("150");
+    expect(Number(input.max)).toBe(FLOAT32_MAX);
+    expect(holder.querySelector(".param-range")?.textContent).toBe("推荐范围：0 ~ 100");
+
+    input.focus();
+    act(() => {
+      setter.call(input, "250");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    act(() => input.blur());
+    expect(onDraftChange).toHaveBeenCalledWith([250]);
+  });
+
+  it("keeps a converted minion value finite at its serialized type limit", () => {
+    const converted = { ...attribute, conversionRate: 0.1, min: 0, max: 10, step: 1 };
+    const onDraftChange = vi.fn();
+    const { holder } = mount({
+      item: { id: 140, name: "近战小兵出生点", customProperty: [converted.id], customDefaults: [0] },
+      actors: [{ ...actor(7), itemId: 140, params: [15] }],
+      attributeFor: (id) => id === converted.id ? converted : null,
+      draft: [15],
+      onDraftChange,
+    });
+    const input = holder.querySelector<HTMLInputElement>("#param-0");
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+    if (!input || !setter) throw new Error("missing converted minion parameter input");
+
+    expect(input.value).toBe("150");
+    expect(Number(input.max)).toBe(FLOAT32_MAX / 0.1);
+    input.focus();
+    act(() => {
+      setter.call(input, input.max);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    act(() => input.blur());
+
+    const stored = onDraftChange.mock.calls[0]?.[0]?.[0] as number | undefined;
+    expect(stored).toBeDefined();
+    expect(stored).toBeLessThanOrEqual(FLOAT32_MAX);
+    expect(isFiniteFloat32(stored ?? Infinity)).toBe(true);
+  });
+
+  it("keeps ordinary item limits hard and does not label them as recommendations", () => {
+    const { holder } = mount({ draft: [150] });
+    const input = holder.querySelector<HTMLInputElement>("#param-0");
+    expect(input?.value).toBe("100");
+    expect(input?.max).toBe("100");
+    expect(holder.querySelector(".param-range")?.textContent).toBe("0 ~ 100");
   });
 
   it("discards through Escape or the backdrop without applying", () => {
