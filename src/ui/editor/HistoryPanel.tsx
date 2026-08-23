@@ -1,6 +1,7 @@
 import {
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
   type CSSProperties,
@@ -131,6 +132,24 @@ function entrySummary(entry: EditorHistoryTimelineEntry): string {
   return `${changes.join(" · ") || "状态变更"} · ${formatBytes(entry.byteSize)}`;
 }
 
+/**
+ * History rows are rebuilt as lightweight objects whenever their model is
+ * read. Compare their visible meaning instead of the array reference so an
+ * unrelated render cannot pull somebody away from an older row they chose to
+ * inspect.
+ */
+function timelineSemanticKey(timeline: readonly EditorHistoryTimelineEntry[]): string {
+  return JSON.stringify(timeline.map((entry) => [
+    entry.cursor,
+    entry.kind,
+    entry.label,
+    entry.byteSize,
+    entry.actorChangeCount,
+    entry.selectionChanged,
+    entry.linksChanged,
+  ]));
+}
+
 function dockTarget(panel: DOMRect, height: number): HistoryPanelPosition {
   return { left: panel.left, top: panel.bottom - height, width: panel.width };
 }
@@ -180,7 +199,9 @@ function releaseDragCapture(drag: DragState): void {
 export function HistoryPanel(props: HistoryPanelProps) {
   const descriptionId = useId();
   const rootRef = useRef<HTMLElement>(null);
+  const currentEntryRef = useRef<HTMLLIElement>(null);
   const dragRef = useRef<DragState | null>(null);
+  const locatedHistoryStateRef = useRef<string | null>(null);
   const [floating, setFloating] = useState<HistoryPanelPosition | null>(null);
   const inputMode = useInputInterfaceMode();
 
@@ -246,6 +267,14 @@ export function HistoryPanel(props: HistoryPanelProps) {
       viewport?.removeEventListener("scroll", onResize);
     };
   }, []);
+
+  const historyStateKey = `${props.cursor}:${timelineSemanticKey(props.timeline)}`;
+  useLayoutEffect(() => {
+    const currentEntry = currentEntryRef.current;
+    if (!currentEntry || locatedHistoryStateRef.current === historyStateKey) return;
+    locatedHistoryStateRef.current = historyStateKey;
+    currentEntry.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }, [historyStateKey]);
 
   const style: CSSProperties | undefined = floating
     ? { left: floating.left, top: floating.top, width: floating.width }
@@ -369,6 +398,7 @@ export function HistoryPanel(props: HistoryPanelProps) {
           return <li
             className={`${current ? "is-current" : entry.cursor > props.cursor ? "is-future" : "is-past"}`}
             key={entry.cursor}
+            ref={current ? currentEntryRef : undefined}
           >
             <button
               type="button"

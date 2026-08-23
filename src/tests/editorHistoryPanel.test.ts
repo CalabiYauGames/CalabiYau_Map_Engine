@@ -1,4 +1,4 @@
-import { act, createElement } from "react";
+import { act, createElement, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { EditorHistoryTimelineEntry } from "../editor/model";
@@ -12,6 +12,7 @@ import {
 
 const roots: Root[] = [];
 const INITIAL_VIEWPORT = { width: window.innerWidth, height: window.innerHeight };
+const ORIGINAL_SCROLL_INTO_VIEW = Object.getOwnPropertyDescriptor(Element.prototype, "scrollIntoView");
 
 const TIMELINE: readonly EditorHistoryTimelineEntry[] = [
   {
@@ -43,11 +44,11 @@ const TIMELINE: readonly EditorHistoryTimelineEntry[] = [
   },
 ];
 
-function mount(overrides: Partial<EditorPanelProps> = {}) {
+function mount(overrides: Partial<EditorPanelProps> = {}, strict = false) {
   const holder = document.body.appendChild(document.createElement("div"));
   const root = createRoot(holder);
   roots.push(root);
-  const props: EditorPanelProps = {
+  let props: EditorPanelProps = {
     width: 260,
     busy: false,
     hasScene: true,
@@ -67,8 +68,29 @@ function mount(overrides: Partial<EditorPanelProps> = {}) {
     onHistoryJump: vi.fn(),
     ...overrides,
   };
-  act(() => root.render(createElement(EditorPanel, props)));
-  return { holder, props };
+  const render = (): void => {
+    const panel = createElement(EditorPanel, props);
+    root.render(strict ? createElement(StrictMode, null, panel) : panel);
+  };
+  const rerender = (next: Partial<EditorPanelProps>): void => {
+    props = { ...props, ...next };
+    act(render);
+  };
+  act(render);
+  return { holder, get props() { return props; }, rerender };
+}
+
+function mockScrollIntoView(): { calls: Element[]; options: ScrollIntoViewOptions[] } {
+  const calls: Element[] = [];
+  const options: ScrollIntoViewOptions[] = [];
+  Object.defineProperty(Element.prototype, "scrollIntoView", {
+    configurable: true,
+    value(this: Element, next?: ScrollIntoViewOptions) {
+      calls.push(this);
+      options.push(next ?? {});
+    },
+  });
+  return { calls, options };
 }
 
 function fire(element: EventTarget, type: string, event: Event): void {
@@ -90,9 +112,81 @@ afterEach(() => {
   while (roots.length > 0) act(() => roots.pop()?.unmount());
   document.body.replaceChildren();
   setViewportSize(INITIAL_VIEWPORT.width, INITIAL_VIEWPORT.height);
+  if (ORIGINAL_SCROLL_INTO_VIEW) {
+    Object.defineProperty(Element.prototype, "scrollIntoView", ORIGINAL_SCROLL_INTO_VIEW);
+  } else {
+    delete (Element.prototype as Partial<Element>).scrollIntoView;
+  }
 });
 
 describe("editor history panel", () => {
+  it("keeps the current row visible after new commands and history traversal", () => {
+    const scroll = mockScrollIntoView();
+    const { holder, rerender } = mount();
+
+    expect(scroll.calls).toHaveLength(1);
+    expect(scroll.calls[0]).toBe(holder.querySelector(".editor-history-list .is-current"));
+    expect(scroll.options[0]).toEqual({ block: "nearest", inline: "nearest" });
+
+    const extendedTimeline: readonly EditorHistoryTimelineEntry[] = [
+      ...TIMELINE,
+      {
+        cursor: 3,
+        kind: "command",
+        label: "旋转 3 个",
+        byteSize: 1_700,
+        actorChangeCount: 3,
+        selectionChanged: false,
+        linksChanged: false,
+      },
+    ];
+    rerender({ historyTimeline: extendedTimeline, historyCursor: 3 });
+    expect(scroll.calls).toHaveLength(2);
+    expect(scroll.calls.at(-1)?.textContent).toContain("旋转 3 个");
+
+    rerender({ historyCursor: 1 });
+    expect(scroll.calls).toHaveLength(3);
+    expect(scroll.calls.at(-1)?.textContent).toContain("放置 3 个");
+
+    rerender({ historyCursor: 3 });
+    expect(scroll.calls).toHaveLength(4);
+    expect(scroll.calls.at(-1)?.textContent).toContain("旋转 3 个");
+
+    const replacedTimeline = extendedTimeline.map((entry) => entry.cursor === 3
+      ? { ...entry, label: "缩放 3 个" }
+      : entry);
+    rerender({ historyTimeline: replacedTimeline });
+    expect(scroll.calls).toHaveLength(5);
+    expect(scroll.calls.at(-1)?.textContent).toContain("缩放 3 个");
+  });
+
+  it("does not disturb manual history browsing on unrelated renders", () => {
+    const scroll = mockScrollIntoView();
+    const { holder, rerender } = mount();
+    const list = holder.querySelector<HTMLOListElement>(".editor-history-list");
+    if (!list) throw new Error("missing history list");
+    list.scrollTop = 24;
+
+    rerender({
+      busy: true,
+      counts: { total: 7, added: 4, removed: 0, modified: 3 },
+      historyTimeline: TIMELINE.map((entry) => ({ ...entry })),
+    });
+
+    expect(scroll.calls).toHaveLength(1);
+    expect(list.scrollTop).toBe(24);
+  });
+
+  it("locates the current row once in StrictMode and again when the panel reopens", () => {
+    const scroll = mockScrollIntoView();
+    const { rerender } = mount({}, true);
+    expect(scroll.calls).toHaveLength(1);
+
+    rerender({ hasScene: false });
+    rerender({ hasScene: true });
+    expect(scroll.calls).toHaveLength(2);
+  });
+
   it("replaces the footer save actions with a complete, current timeline", () => {
     const onHistoryJump = vi.fn();
     const { holder } = mount({ onHistoryJump });
