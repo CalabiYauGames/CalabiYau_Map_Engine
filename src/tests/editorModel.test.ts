@@ -312,6 +312,69 @@ describe("editing", () => {
 });
 
 describe("undo", () => {
+  it("records selection changes without making map content dirty", () => {
+    const model = modelOf([grid([0, 0, 0]), grid([1, 0, 0])]);
+
+    model.select([0]);
+    expect(model.undoLabel).toBe("选择 1 个");
+    expect(model.dirty).toBe(false);
+
+    model.select([1], "add");
+    expect(model.selection).toEqual([0, 1]);
+    expect(model.undoLabel).toBe("追加选择 2 个");
+    expect(model.undo()).toBe(true);
+    expect(model.selection).toEqual([0]);
+    expect(model.redo()).toBe(true);
+    expect(model.selection).toEqual([0, 1]);
+
+    model.clearSelection();
+    expect(model.undoLabel).toBe("清除选择");
+    expect(model.dirty).toBe(false);
+    expect(model.undo()).toBe(true);
+    expect(model.selection).toEqual([0, 1]);
+  });
+
+  it("keeps duplicate creation and its resulting selection in one history entry", () => {
+    const model = modelOf([grid([0, 0, 0])]);
+    model.select([0]);
+    const copies = model.duplicate([0], [0, 0, 1]);
+
+    expect(model.undoLabel).toBe("复制 1 个");
+    expect(model.selection).toEqual(copies);
+    expect(model.undo()).toBe(true);
+    expect(model.selection).toEqual([0]);
+    expect(model.actor(copies[0])).toBeNull();
+  });
+
+  it("groups a region-style selection into one history entry", () => {
+    const model = modelOf([grid([0, 0, 0]), grid([1, 0, 0])]);
+    model.beginGroup("区域选择");
+    model.select([0, 1]);
+    expect(model.canUndo).toBe(false);
+    model.endGroup();
+
+    expect(model.undoLabel).toBe("区域选择");
+    expect(model.undo()).toBe(true);
+    expect(model.selection).toEqual([]);
+  });
+
+  it("keeps a selection-only group clean when its content edits cancel out", () => {
+    const model = modelOf([grid([0, 0, 0])]);
+    model.beginGroup("往返移动并选择");
+    model.move([0], [1, 0, 0]);
+    model.move([0], [-1, 0, 0]);
+    model.select([0]);
+    model.endGroup();
+
+    expect(model.dirty).toBe(false);
+    expect(model.undo()).toBe(true);
+    expect(model.selection).toEqual([]);
+    expect(model.dirty).toBe(false);
+    expect(model.redo()).toBe(true);
+    expect(model.selection).toEqual([0]);
+    expect(model.dirty).toBe(false);
+  });
+
   it("takes back each kind of change exactly", () => {
     const model = modelOf([grid([0, 0, 0], 1, [255, 255, 255])]);
     const before = model.actor(0) as EditorActor;

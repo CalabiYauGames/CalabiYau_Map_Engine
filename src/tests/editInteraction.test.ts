@@ -205,6 +205,10 @@ describe("autosave interaction state", () => {
     useEditorStore.getState().mutate((current) => current.undo());
     expect(useEditorStore.getState().model).toBe(model);
     expect(model.canRedo).toBe(true);
+    expect(model.selection).toEqual([]);
+    expect(model.dirty).toBe(false);
+
+    useEditorStore.getState().mutate((current) => current.undo());
     expect(model.dirty).toBe(true);
   });
 });

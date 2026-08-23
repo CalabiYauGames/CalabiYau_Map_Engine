@@ -257,6 +257,8 @@ export interface EditDraft {
   link(next: EditorLink[]): void;
   /** A fresh `Ord` for an actor that is about to take part in a link. */
   allocateActorId(): number;
+  /** Replace the selection as part of this same undoable transaction. */
+  select(ids: readonly number[]): void;
 }
 
 export interface EditCounts {
@@ -609,6 +611,7 @@ export class EditorModel {
       link: (next) => { this.linkList = next; },
       links: () => this.linkList,
       allocateActorId: () => this.allocateActorId(),
+      select: (ids) => { this.selected = new Set(ids); },
     };
     const selectionBefore = [...this.selected];
     const linksBefore = this.linkList;
@@ -631,14 +634,16 @@ export class EditorModel {
       .map((snapshot) => ({ ...snapshot, after: this.entry(snapshot.id) }))
       .filter((snapshot) => !this.sameEntry(snapshot.before, snapshot.after));
     const linksChanged = this.linkList !== linksBefore;
-    if (changes.length === 0 && !linksChanged) return false;
     const selectionAfter = [...this.selected];
     const selectionChanged = !this.sameSelection(selectionBefore, selectionAfter);
+    if (changes.length === 0 && !linksChanged && !selectionChanged) return false;
     const transactionOwnsSelectionChange = selectionChanged
       && this.revisionState.selection === selectionRevisionBefore;
     this.history.clearRedo();
-    this.currentActorContentRevision = this.nextActorContentRevision;
-    this.nextActorContentRevision += 1;
+    if (changes.length > 0 || linksChanged) {
+      this.currentActorContentRevision = this.nextActorContentRevision;
+      this.nextActorContentRevision += 1;
+    }
     this.version += 1;
     this.enqueueDelta({
       actors: changes.flatMap((change) => {
@@ -742,15 +747,20 @@ export class EditorModel {
     if (!group) return;
     if (!group.undoable) return;
     const changes = [...group.changes.values()].filter((change) => !this.sameEntry(change.before, change.after));
-    if (changes.length === 0 && group.linksBefore === this.linkList) {
-      this.currentActorContentRevision = group.actorContentBefore;
+    const selectionAfter = [...this.selected];
+    const contentChanged = changes.length > 0 || group.linksBefore !== this.linkList;
+    if (!contentChanged) this.currentActorContentRevision = group.actorContentBefore;
+    if (
+      !contentChanged
+      && this.sameSelection(group.selectionBefore, selectionAfter)
+    ) {
       return;
     }
     this.remember({
       label: group.label,
       changes,
       selectionBefore: group.selectionBefore,
-      selectionAfter: [...this.selected],
+      selectionAfter,
       actorContentBefore: group.actorContentBefore,
       actorContentAfter: this.currentActorContentRevision,
       linksBefore: group.linksBefore,
@@ -815,7 +825,7 @@ export class EditorModel {
    * Selection
    * ---------------------------------------------------------------------- */
 
-  select(ids: number[], mode: "replace" | "add" | "toggle" = "replace"): void {
+  select(ids: readonly number[], mode: "replace" | "add" | "toggle" = "replace"): void {
     const before = [...this.selected];
     const next = mode === "replace" ? new Set<number>() : new Set(this.selected);
     for (const id of ids) {
@@ -826,8 +836,29 @@ export class EditorModel {
     // every frame's worth of hover, and an outline rebuild is not free.
     if (next.size === this.selected.size && [...next].every((id) => this.selected.has(id))) return;
     this.selected = next;
+    this.history.clearRedo();
     this.version += 1;
     this.enqueueDelta({ selection: { before, after: [...next] } }, { selection: true });
+    if (!this.group) {
+      const after = [...next];
+      const label = after.length === 0
+        ? "清除选择"
+        : mode === "add"
+          ? `追加选择 ${after.length} 个`
+          : mode === "toggle"
+            ? `切换选择 ${after.length} 个`
+            : `选择 ${after.length} 个`;
+      this.remember({
+        label,
+        changes: [],
+        selectionBefore: before,
+        selectionAfter: after,
+        actorContentBefore: this.currentActorContentRevision,
+        actorContentAfter: this.currentActorContentRevision,
+        linksBefore: this.linkList,
+        linksAfter: this.linkList,
+      });
+    }
   }
 
   clearSelection(): void { this.select([]); }
@@ -1305,9 +1336,10 @@ export class EditorModel {
         rebuilt.push({ kind: link.kind, main, children });
       }
       if (rebuilt.length) draft.link([...draft.links(), ...rebuilt]);
+      const pasted = ids.filter((id): id is number => id !== null);
+      if (pasted.length) draft.select(pasted);
     });
     const pasted = ids.filter((id): id is number => id !== null);
-    if (pasted.length) this.select(pasted);
     return pasted;
   }
 
@@ -1701,9 +1733,10 @@ export class EditorModel {
         rebuilt.push({ kind: link.kind, main, children });
       }
       if (rebuilt.length) draft.link([...draft.links(), ...rebuilt]);
+      const copies = ids2.filter((id): id is number => id !== null);
+      if (copies.length) draft.select(copies);
     });
     const copies = ids2.filter((id): id is number => id !== null);
-    if (copies.length) this.select(copies);
     return copies;
   }
 

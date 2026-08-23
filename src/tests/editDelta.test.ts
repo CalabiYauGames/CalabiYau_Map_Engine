@@ -151,6 +151,8 @@ describe("model edit deltas", () => {
 
     expect(model.undo()).toBe(true);
     expect(model.drainDelta()?.selection).toEqual({ before: [1], after: [0] });
+    expect(model.undo()).toBe(true);
+    expect(model.drainDelta()?.actors).toHaveLength(1);
 
     model.select([0, 1]);
     model.drainDelta();
