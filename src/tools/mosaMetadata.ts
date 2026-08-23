@@ -65,6 +65,47 @@ export function formatMosaCardDescription(card: MosaCardMetadata): string {
   });
 }
 
+export interface MosaRoleMetadata {
+  roleId: number;
+  name: string;
+}
+
+/** `RoleProfile.NameCn` values used by the native MOSA role selector. */
+export const MOSA_ROLES = [
+  { roleId: 101, name: "米雪儿·李" },
+  { roleId: 105, name: "奥黛丽" },
+  { roleId: 107, name: "玛德蕾娜" },
+  { roleId: 108, name: "信" },
+  { roleId: 109, name: "令" },
+  { roleId: 110, name: "白墨" },
+  { roleId: 112, name: "绯莎" },
+  { roleId: 115, name: "芙拉薇娅" },
+  { roleId: 119, name: "艾卡" },
+  { roleId: 120, name: "珐格兰丝" },
+  { roleId: 121, name: "忧雾" },
+  { roleId: 122, name: "玛拉" },
+  { roleId: 123, name: "蕾欧娜" },
+  { roleId: 124, name: "心夏" },
+  { roleId: 125, name: "千代" },
+  { roleId: 126, name: "诺诺" },
+  { roleId: 128, name: "拉薇" },
+  { roleId: 130, name: "汐" },
+  { roleId: 131, name: "伊薇特" },
+  { roleId: 132, name: "明" },
+  { roleId: 133, name: "梅瑞狄斯" },
+  { roleId: 137, name: "香奈美" },
+  { roleId: 146, name: "星绘" },
+  { roleId: 205, name: "加拉蒂亚" },
+] as const satisfies readonly MosaRoleMetadata[];
+
+export const MOSA_ROLE_BY_ID: ReadonlyMap<number, MosaRoleMetadata> = new Map(
+  MOSA_ROLES.map((role) => [role.roleId, role]),
+);
+
+export function formatMosaRoleLabel(roleId: number): string {
+  return `${MOSA_ROLE_BY_ID.get(roleId)?.name ?? "未知角色"}（ID ${roleId}）`;
+}
+
 export type MosaAttributeType = 2 | 4;
 
 export interface MosaAttributeMetadata {
@@ -77,7 +118,7 @@ export interface MosaAttributeMetadata {
   conversionRate: number;
   /** Default in the stored form used by the setting actor. */
   default: number;
-  /** Bounds and step are in shown units. */
+  /** Recommended bounds and editing step, in shown units. */
   min: number;
   max: number;
   step: number;

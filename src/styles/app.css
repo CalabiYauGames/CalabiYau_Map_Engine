@@ -296,13 +296,29 @@ input, textarea, .mono, .inspector-section dd, .settings-facts dd { user-select:
 .mosa-dialog-body { min-width: 0; min-height: 0; overflow: auto; background: #171e23; }
 .mosa-dialog-body > [role="tabpanel"] { min-height: 100%; }
 
+.mosa-spending-pane { min-width: 0; min-height: 100%; }
+.mosa-card-toolbar { position: sticky; z-index: 2; top: 0; padding: 10px; border-bottom: 1px solid #354149; background: rgb(23 30 35 / 96%); box-shadow: 0 5px 12px rgb(0 0 0 / 18%); backdrop-filter: blur(5px); }
+.mosa-card-filters { display: grid; grid-template-columns: minmax(220px, 1fr) 120px 120px auto; gap: 8px; align-items: end; }
+.mosa-card-filters label { display: grid; gap: 4px; min-width: 0; color: #91a4aa; font-size: 10px; }
+.mosa-card-filters input, .mosa-card-filters select { min-width: 0; height: 30px; padding: 0 8px; border: 1px solid #3a484f; border-radius: 4px; outline: 0; background: #11191e; color: #d7e3e4; font-size: 11px; }
+.mosa-card-filters input:focus, .mosa-card-filters select:focus { border-color: #6fcfc2; box-shadow: 0 0 0 1px #6fcfc2; }
+.mosa-card-filter-count { align-self: center; color: #82969c; font: 10px/1.35 "Cascadia Mono", Consolas, monospace; white-space: nowrap; }
+.mosa-card-bulk-actions { display: flex; flex-wrap: wrap; gap: 7px; align-items: flex-start; margin-top: 9px; }
+.mosa-card-bulk-actions > button { min-height: 30px; padding: 0 10px; border: 1px solid #3b4b52; border-radius: 4px; background: #202b30; color: #bed0d2; cursor: pointer; font-size: 11px; }
+.mosa-card-bulk-actions > button:hover:not(:disabled) { border-color: #5c817f; background: #26383a; color: #dff4f1; }
+.mosa-card-bulk-actions > button:disabled { opacity: .42; cursor: not-allowed; }
+.mosa-card-bulk-actions > .mosa-number-control { margin-left: auto; }
+.mosa-bulk-hint, .mosa-toolbar-warning { margin: 5px 0 0; font-size: 10px; line-height: 1.4; }
+.mosa-bulk-hint { color: #71868c; }
+.mosa-toolbar-warning { color: #efaaa4; }
 .mosa-card-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; padding: 10px; }
-.mosa-card-row { display: grid; grid-template-columns: 68px minmax(0, 1fr) auto; grid-template-areas: "icon toggle rarity" "icon description description" "icon card-id price"; gap: 5px 9px; min-width: 0; min-height: 108px; padding: 9px 10px; border: 1px solid #303b42; border-left: 3px solid #526b75; border-radius: 5px; background: #1c252a; }
+.mosa-card-row { display: grid; grid-template-columns: 68px auto minmax(0, 1fr) auto; grid-template-areas: "icon select toggle rarity" "icon description description description" "icon card-id price price"; gap: 5px 9px; min-width: 0; min-height: 118px; padding: 9px 10px; border: 1px solid #303b42; border-left: 3px solid #526b75; border-radius: 5px; background: #1c252a; }
 .mosa-card-row--random { grid-column: 1 / -1; min-height: 92px; border-left-color: #cf7470; background: #262224; }
 .mosa-card-row--blue { border-left-color: #5d9fd2; }
 .mosa-card-row--purple { border-left-color: #a77bd1; }
 .mosa-card-row--gold { border-left-color: #d2a856; }
 .mosa-card-row:not(.is-enabled) { background: #192126; }
+.mosa-card-row.is-bulk-selected { border-color: #68b9ae; box-shadow: inset 0 0 0 1px rgb(104 185 174 / 30%); }
 .mosa-card-icon { grid-area: icon; display: inline-flex; align-items: center; justify-content: center; align-self: center; width: 68px; height: 68px; overflow: hidden; border: 1px solid #35434a; border-radius: 4px; background: #151c20; color: #667a81; }
 .mosa-card-icon img { display: block; width: 100%; height: 100%; object-fit: contain; }
 .mosa-card-icon.is-random { border-color: #624442; background: #211b1d; color: #df918d; }
@@ -311,15 +327,19 @@ input, textarea, .mono, .inspector-section dd, .settings-facts dd { user-select:
 .mosa-card-toggle { grid-area: toggle; display: flex; align-items: center; gap: 6px; min-width: 0; color: #dfe9ea; font-size: 13px; font-weight: 600; cursor: pointer; }
 .mosa-card-toggle span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mosa-card-toggle svg { flex: 0 0 auto; color: #e09a95; }
+.mosa-card-select { grid-area: select; display: inline-flex; align-items: center; gap: 4px; align-self: start; color: #759097; cursor: pointer; font-size: 9px; white-space: nowrap; }
+.mosa-card-row.is-bulk-selected .mosa-card-select { color: #9de0d7; }
 .mosa-rarity { grid-area: rarity; align-self: start; padding: 2px 5px; border: 1px solid currentColor; border-radius: 3px; font-size: 10px; line-height: 1.25; white-space: nowrap; }
 .mosa-rarity--random { color: #df918d; }.mosa-rarity--blue { color: #73b7e5; }.mosa-rarity--purple { color: #bd91e2; }.mosa-rarity--gold { color: #e0bd73; }
 .mosa-card-row p { grid-area: description; display: -webkit-box; min-width: 0; min-height: 32px; margin: 0; overflow: hidden; color: #9cadb1; font-size: 11px; line-height: 1.45; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .mosa-card-id { grid-area: card-id; align-self: center; color: #6f8288; font: 10px/1.2 "Cascadia Mono", Consolas, monospace; white-space: nowrap; }
 .mosa-card-row > .mosa-number-control { grid-area: price; justify-self: end; }
+.mosa-card-filter-empty { grid-column: 1 / -1; margin: 0; padding: 42px 12px; color: #778a90; font-size: 12px; text-align: center; }
 
-.mosa-number-control { display: inline-flex; align-items: center; min-width: 0; border-radius: 4px; }
+.mosa-number-control { display: inline-flex; flex-wrap: wrap; align-items: center; min-width: 0; border-radius: 4px; }
 .mosa-number-control .setting-number { width: 92px; min-width: 0; }
 .mosa-number-control > span { flex: 0 0 auto; margin-left: 5px; color: #81949a; font-size: 10px; white-space: nowrap; }
+.mosa-number-control > .mosa-recommended-range { flex: 1 0 100%; margin-top: 2px; color: #657a80; font-size: 9px; font-weight: 400; line-height: 1.25; white-space: nowrap; }
 .mosa-number-control .setting-number:disabled { opacity: .42; cursor: not-allowed; }
 .mosa-number-control .setting-number[aria-invalid="true"] { border-color: #b65e57; color: #ffd4cf; }
 
@@ -344,6 +364,8 @@ input, textarea, .mono, .inspector-section dd, .settings-facts dd { user-select:
 .mosa-table-row strong { color: #99acaF; font: 11px/1 "Cascadia Mono", Consolas, monospace; font-weight: 500; white-space: nowrap; }
 .mosa-table-row .mosa-number-control { width: 100%; }
 .mosa-table-row .mosa-number-control .setting-number { width: 100%; }
+.mosa-role-identity { display: grid; gap: 3px; min-width: 0; }
+.mosa-role-name { min-width: 0; overflow: hidden; color: #89a7a7; font-size: 9px; line-height: 1.25; text-overflow: ellipsis; white-space: nowrap; }
 .mosa-remove-button { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; border: 1px solid transparent; border-radius: 4px; background: transparent; color: #a27672; cursor: pointer; }
 .mosa-remove-button:hover { border-color: #704542; background: #312322; color: #f1bbb5; }
 .mosa-remove-button:focus-visible { outline: 2px solid #6fcfc2; outline-offset: 1px; }
@@ -807,6 +829,9 @@ kbd { display: inline-block; min-width: 18px; padding: 1px 5px; border: 1px soli
   .shortcut-help-body { grid-template-columns: minmax(0, 1fr); }
   .shortcut-help-section:nth-child(odd) { border-right: 0; }
   .tower-module-settings-dialog { height: min(720px, calc(100dvh - 24px)); }
+  .mosa-card-filters { grid-template-columns: minmax(180px, 1fr) 120px 120px; }
+  .mosa-card-filter-count { grid-column: 1 / -1; }
+  .mosa-card-bulk-actions > .mosa-number-control { margin-left: 0; }
   .mosa-card-grid, .mosa-attribute-grid { grid-template-columns: minmax(0, 1fr); }
   .mosa-card-row--random { grid-column: auto; }
 }
@@ -859,6 +884,8 @@ kbd { display: inline-block; min-width: 18px; padding: 1px 5px; border: 1px soli
   .tower-module-settings-dialog { height: calc(100dvh - 20px); }
   .mosa-dialog-header { padding: 9px 10px; }
   .mosa-tabs button { flex-basis: 118px; padding-inline: 9px; }
+  .mosa-card-filters { grid-template-columns: minmax(0, 1fr); }
+  .mosa-card-filter-count { grid-column: auto; }
   .mosa-card-grid { padding: 8px; }
   .mosa-card-row { min-height: 112px; }
   .mosa-attribute-grid { padding-inline: 10px; }

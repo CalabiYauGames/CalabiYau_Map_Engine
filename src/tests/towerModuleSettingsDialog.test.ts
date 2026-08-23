@@ -3,7 +3,13 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useShortcutStore } from "../state/shortcutStore";
 import { useViewerStore } from "../state/viewerStore";
-import { createDefaultMosaSettings, type MosaSettings } from "../tools/mosaSettings";
+import {
+  createDefaultMosaSettings,
+  encodeMosaSettings,
+  MOSA_FLOAT32_MAX,
+  MOSA_INT32_MAX,
+  type MosaSettings,
+} from "../tools/mosaSettings";
 import {
   TowerModuleSettingsDialog,
   type TowerModuleSettingsDialogProps,
@@ -56,6 +62,24 @@ function setNumber(input: HTMLInputElement, value: number): void {
   });
 }
 
+function setText(input: HTMLInputElement, value: string): void {
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+  if (!setter) throw new Error("missing native input value setter");
+  act(() => {
+    setter.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
+function setSelect(select: HTMLSelectElement, value: string): void {
+  const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")?.set;
+  if (!setter) throw new Error("missing native select value setter");
+  act(() => {
+    setter.call(select, value);
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+}
+
 function appliedSettings(callback: ReturnType<typeof vi.fn>): MosaSettings {
   expect(callback).toHaveBeenCalledOnce();
   return callback.mock.calls[0][0] as MosaSettings;
@@ -89,6 +113,112 @@ describe("push-tower module settings dialog", () => {
     expect(holder.querySelector('[data-mosa-card-id="0"] .mosa-card-icon.is-random')).not.toBeNull();
     expect(holder.textContent).toContain("主副武器射击可以回血7%");
     expect(holder.textContent).not.toMatch(/\{\s*\d*\s*\}/);
+  });
+
+  it("filters cards by name, ID, rarity, and enabled state while selecting visible rows", () => {
+    const { holder } = mount();
+    const search = holder.querySelector<HTMLInputElement>('input[aria-label="按名称或卡牌 ID 筛选"]');
+    const rarity = holder.querySelector<HTMLSelectElement>('select[aria-label="按稀有度筛选"]');
+    const state = holder.querySelector<HTMLSelectElement>('select[aria-label="按启用状态筛选"]');
+    if (!search || !rarity || !state) throw new Error("missing card filters");
+
+    setText(search, "吸血枪");
+    expect(holder.querySelectorAll("[data-mosa-card-id]")).toHaveLength(1);
+    expect(holder.querySelector('[data-mosa-card-id="900038"]')).not.toBeNull();
+
+    setText(search, "900001");
+    expect(holder.querySelectorAll("[data-mosa-card-id]")).toHaveLength(1);
+    expect(holder.querySelector('[data-mosa-card-id="900001"]')).not.toBeNull();
+
+    setText(search, "");
+    setSelect(rarity, "blue");
+    expect(holder.querySelectorAll("[data-mosa-card-id]")).toHaveLength(3);
+    click(button(holder, "全选当前筛选"));
+    expect(holder.querySelectorAll<HTMLInputElement>('input[aria-label^="选择"][aria-label$="用于批量操作"]:checked')).toHaveLength(3);
+    expect(holder.querySelector(".mosa-card-filter-count")?.textContent).toContain("已选择 3");
+
+    setSelect(state, "disabled");
+    expect(holder.querySelectorAll("[data-mosa-card-id]")).toHaveLength(0);
+    expect(holder.textContent).toContain("没有符合筛选条件的卡牌");
+    setSelect(rarity, "all");
+    expect(holder.querySelectorAll("[data-mosa-card-id]")).toHaveLength(1);
+    expect(holder.querySelector('[data-mosa-card-id="0"]')).not.toBeNull();
+
+    click(button(holder, "清空选择"));
+    expect(holder.querySelector(".mosa-card-filter-count")?.textContent).toContain("已选择 0");
+  });
+
+  it("keeps bulk selection separate from enablement and updates only selected enabled prices", () => {
+    const initial = createDefaultMosaSettings();
+    initial.prices.push({ cardId: 777777, price: 80 });
+    const onApply = vi.fn();
+    const { holder } = mount({ initial, onApply });
+
+    click(holder.querySelector('input[aria-label="选择轻微之速用于批量操作"]'));
+    click(holder.querySelector('input[aria-label="选择飘飞之速用于批量操作"]'));
+    expect(holder.querySelector<HTMLInputElement>('input[aria-label="启用轻微之速"]')?.checked).toBe(true);
+    expect(holder.querySelector<HTMLInputElement>('input[aria-label="启用飘飞之速"]')?.checked).toBe(true);
+
+    setNumber(numberInput(holder, "批量价格"), 765);
+    click(button(holder, "应用批量价格"));
+    expect(numberInput(holder, "轻微之速价格").valueAsNumber).toBe(770);
+    expect(numberInput(holder, "飘飞之速价格").valueAsNumber).toBe(770);
+    expect(numberInput(holder, "爆头镜价格").valueAsNumber).toBe(500);
+
+    click(button(holder, "应用"));
+    const applied = appliedSettings(onApply);
+    expect(applied.prices.find((entry) => entry.cardId === 900001)?.price).toBe(770);
+    expect(applied.prices.find((entry) => entry.cardId === 900002)?.price).toBe(770);
+    expect(applied.prices.find((entry) => entry.cardId === 900003)?.price).toBe(500);
+    expect(applied.prices).toContainEqual({ cardId: 777777, price: 80 });
+  });
+
+  it("batch-enables and disables regular cards without touching unknown prices", () => {
+    const initial = createDefaultMosaSettings();
+    initial.prices = [{ cardId: 777777, price: 80 }];
+    const onApply = vi.fn();
+    const { holder } = mount({ initial, onApply });
+
+    click(holder.querySelector('input[aria-label="选择轻微之速用于批量操作"]'));
+    click(holder.querySelector('input[aria-label="选择飘飞之速用于批量操作"]'));
+    click(button(holder, "批量启用"));
+    expect(holder.querySelector<HTMLInputElement>('input[aria-label="启用轻微之速"]')?.checked).toBe(true);
+    expect(holder.querySelector<HTMLInputElement>('input[aria-label="启用飘飞之速"]')?.checked).toBe(true);
+
+    click(button(holder, "批量禁用"));
+    expect(holder.querySelector<HTMLInputElement>('input[aria-label="启用轻微之速"]')?.checked).toBe(false);
+    expect(holder.querySelector<HTMLInputElement>('input[aria-label="启用飘飞之速"]')?.checked).toBe(false);
+    click(button(holder, "批量启用"));
+    click(button(holder, "应用"));
+
+    const applied = appliedSettings(onApply);
+    expect(applied.prices).toContainEqual({ cardId: 900001, price: 300 });
+    expect(applied.prices).toContainEqual({ cardId: 900002, price: 500 });
+    expect(applied.prices).toContainEqual({ cardId: 777777, price: 80 });
+  });
+
+  it("rejects mixed random and regular bulk enablement and preserves unknown prices", () => {
+    const initial = createDefaultMosaSettings();
+    initial.prices.push({ cardId: 777777, price: 80 });
+    const onApply = vi.fn();
+    const { holder } = mount({ initial, onApply });
+
+    click(holder.querySelector('input[aria-label="选择随机卡牌用于批量操作"]'));
+    click(holder.querySelector('input[aria-label="选择轻微之速用于批量操作"]'));
+    expect(holder.querySelector('[role="alert"]')?.textContent).toContain("不可同时批量启用");
+    expect(button(holder, "批量启用").disabled).toBe(true);
+
+    click(holder.querySelector('input[aria-label="选择轻微之速用于批量操作"]'));
+    click(button(holder, "批量启用"));
+    expect(holder.querySelector<HTMLInputElement>('input[aria-label="启用随机卡牌"]')?.checked).toBe(true);
+    expect(holder.querySelector<HTMLInputElement>('input[aria-label="启用轻微之速"]')?.checked).toBe(false);
+    click(button(holder, "应用"));
+
+    const applied = appliedSettings(onApply);
+    expect(applied.prices.filter((entry) => entry.cardId === 0 || entry.cardId >= 900001)).toEqual([
+      { cardId: 0, price: 0 },
+    ]);
+    expect(applied.prices).toContainEqual({ cardId: 777777, price: 80 });
   });
 
   it("makes random and normal cards exclusive while preserving unknown prices", () => {
@@ -136,6 +266,95 @@ describe("push-tower module settings dialog", () => {
     expect(initial.attributes.find((entry) => entry.attributeId === 5)?.value).toBe(0.33);
   });
 
+  it("keeps values above the native recommendations and displays the old ranges as guidance", () => {
+    const initial = createDefaultMosaSettings();
+    initial.prices[0].price = 12_000;
+    initial.attributes.find((entry) => entry.attributeId === 1)!.value = 25_000;
+    initial.attributes.find((entry) => entry.attributeId === 5)!.value = 2.5;
+    initial.levels = [{ expRequired: 5_000, bonusMaxHealth: 2_000, bonusAttack: 3 }];
+    initial.roleMultipliers = [{ roleId: 101, health: 4, attack: 5 }];
+    const onApply = vi.fn();
+    const { holder } = mount({ initial, onApply });
+
+    expect(numberInput(holder, "轻微之速价格").valueAsNumber).toBe(12_000);
+    expect(numberInput(holder, "轻微之速价格").max).toBe(String(MOSA_INT32_MAX));
+    expect(holder.querySelector('[data-mosa-card-id="900001"]')?.textContent).toContain("推荐范围：0–9000");
+
+    click(holder.querySelector('[data-mosa-tab="income"]'));
+    expect(numberInput(holder, "初始经济").valueAsNumber).toBe(25_000);
+    expect(numberInput(holder, "初始经济").max).toBe(String(MOSA_FLOAT32_MAX));
+    expect(numberInput(holder, "助攻角色系数Z（助攻经济=击杀角色经济*Z）").valueAsNumber).toBe(250);
+    expect(numberInput(holder, "助攻角色系数Z（助攻经济=击杀角色经济*Z）").max)
+      .toBe(String(MOSA_FLOAT32_MAX / 0.01));
+    expect(holder.querySelector('[data-mosa-attribute-id="1"]')?.textContent).toContain("推荐范围：0–10000");
+
+    click(holder.querySelector('[data-mosa-tab="experience"]'));
+    expect(numberInput(holder, "等级 2 所需经验").valueAsNumber).toBe(5_000);
+    expect(numberInput(holder, "等级 2 每级提升生命上限").valueAsNumber).toBe(2_000);
+    expect(numberInput(holder, "等级 2 每级提升伤害百分比").valueAsNumber).toBe(300);
+    expect(numberInput(holder, "等级 2 每级提升伤害百分比").max).toBe(String(MOSA_FLOAT32_MAX * 100));
+    expect(holder.querySelector('[data-mosa-role-index="0"] .mosa-role-name')?.textContent)
+      .toBe("米雪儿·李（ID 101）");
+    expect(numberInput(holder, "角色 101 血量成长权重").valueAsNumber).toBe(400);
+
+    setNumber(numberInput(holder, "等级 2 所需经验"), 6_000);
+    setNumber(numberInput(holder, "等级 2 每级提升生命上限"), 3_000);
+    setNumber(numberInput(holder, "等级 2 每级提升伤害百分比"), 350);
+    setNumber(numberInput(holder, "角色 101 血量成长权重"), 450);
+    click(button(holder, "应用"));
+
+    const applied = appliedSettings(onApply);
+    expect(applied.levels[0]).toEqual({ expRequired: 6_000, bonusMaxHealth: 3_000, bonusAttack: 3.5 });
+    expect(applied.roleMultipliers[0].health).toBe(4.5);
+    expect(() => encodeMosaSettings(applied)).not.toThrow();
+  });
+
+  it("accepts every storage type's maximum without producing an invalid encoding", () => {
+    const initial = createDefaultMosaSettings();
+    initial.levels = [{
+      expRequired: 10,
+      bonusMaxHealth: 0,
+      bonusAttack: 0,
+    }];
+    initial.roleMultipliers = [{ roleId: 101, health: 1, attack: 1 }];
+    const onApply = vi.fn();
+    const { holder } = mount({ initial, onApply });
+
+    setNumber(numberInput(holder, "轻微之速价格"), MOSA_INT32_MAX);
+    expect(numberInput(holder, "轻微之速价格").valueAsNumber).toBe(MOSA_INT32_MAX);
+    click(holder.querySelector('[data-mosa-tab="income"]'));
+    setNumber(numberInput(holder, "初始经济"), MOSA_FLOAT32_MAX);
+    setNumber(numberInput(holder, "助攻角色系数Z（助攻经济=击杀角色经济*Z）"), MOSA_FLOAT32_MAX / 0.01);
+    expect(numberInput(holder, "初始经济").valueAsNumber).toBe(MOSA_FLOAT32_MAX);
+    expect(numberInput(holder, "助攻角色系数Z（助攻经济=击杀角色经济*Z）").valueAsNumber)
+      .toBe(MOSA_FLOAT32_MAX / 0.01);
+    click(holder.querySelector('[data-mosa-tab="experience"]'));
+    setNumber(numberInput(holder, "等级 2 所需经验"), MOSA_INT32_MAX);
+    setNumber(numberInput(holder, "等级 2 每级提升生命上限"), MOSA_FLOAT32_MAX);
+    setNumber(numberInput(holder, "等级 2 每级提升伤害百分比"), MOSA_FLOAT32_MAX * 100);
+    setNumber(numberInput(holder, "角色 101 血量成长权重"), MOSA_FLOAT32_MAX * 100);
+    setNumber(numberInput(holder, "角色 101 伤害成长权重"), MOSA_FLOAT32_MAX * 100);
+    expect(numberInput(holder, "等级 2 所需经验").valueAsNumber).toBe(MOSA_INT32_MAX);
+    expect(numberInput(holder, "等级 2 每级提升生命上限").valueAsNumber).toBe(MOSA_FLOAT32_MAX);
+    expect(numberInput(holder, "等级 2 每级提升伤害百分比").valueAsNumber).toBe(MOSA_FLOAT32_MAX * 100);
+    click(button(holder, "应用"));
+
+    const applied = appliedSettings(onApply);
+    expect(applied.attributes.find((entry) => entry.attributeId === 1)?.value).toBe(MOSA_FLOAT32_MAX);
+    expect(applied.attributes.find((entry) => entry.attributeId === 5)?.value).toBe(MOSA_FLOAT32_MAX);
+    expect(applied.levels[0]).toEqual({
+      expRequired: MOSA_INT32_MAX,
+      bonusMaxHealth: MOSA_FLOAT32_MAX,
+      bonusAttack: MOSA_FLOAT32_MAX,
+    });
+    expect(applied.roleMultipliers[0]).toEqual({
+      roleId: 101,
+      health: MOSA_FLOAT32_MAX,
+      attack: MOSA_FLOAT32_MAX,
+    });
+    expect(() => encodeMosaSettings(applied)).not.toThrow();
+  });
+
   it("keeps multi-digit typing intact until blur, then snaps once", () => {
     const { holder } = mount();
     click(holder.querySelector('[data-mosa-tab="income"]'));
@@ -159,7 +378,7 @@ describe("push-tower module settings dialog", () => {
     const initial = createDefaultMosaSettings();
     initial.levels = [{ expRequired: 100, bonusMaxHealth: 50, bonusAttack: 0.25 }];
     initial.roleMultipliers = [
-      { roleId: 10, health: 1, attack: 1.2 },
+      { roleId: 101, health: 1, attack: 1.2 },
       { roleId: 20, health: 0.8, attack: 0.9 },
     ];
     const onApply = vi.fn();
@@ -173,11 +392,15 @@ describe("push-tower module settings dialog", () => {
     expect(roleHeading).toContain("血量成长权重");
     expect(roleHeading).toContain("伤害成长权重");
     expect(holder.querySelector('[data-mosa-level-index="0"] strong')?.textContent).toBe("Lv.2");
+    expect(holder.querySelector('[data-mosa-role-index="0"] .mosa-role-name')?.textContent)
+      .toBe("米雪儿·李（ID 101）");
+    expect(holder.querySelector('[data-mosa-role-index="1"] .mosa-role-name')?.textContent)
+      .toBe("未知角色（ID 20）");
     expect(numberInput(holder, "等级 2 每级提升生命上限").valueAsNumber).toBe(50);
     expect(numberInput(holder, "等级 2 每级提升伤害百分比").valueAsNumber).toBe(25);
     setNumber(numberInput(holder, "等级 2 每级提升伤害百分比"), 175);
-    setNumber(numberInput(holder, "角色 10 血量成长权重"), 150);
-    setNumber(numberInput(holder, "第 2 行角色 ID"), 10);
+    setNumber(numberInput(holder, "角色 101 血量成长权重"), 150);
+    setNumber(numberInput(holder, "第 2 行角色 ID"), 101);
 
     expect(holder.querySelector('[role="alert"]')?.textContent).toContain("角色 ID 不可重复");
     expect(button(holder, "应用").disabled).toBe(true);

@@ -7,6 +7,8 @@ import {
   encodeMosaSettings,
   float32ToWord,
   int32ToWord,
+  MOSA_FLOAT32_MAX,
+  MOSA_INT32_MAX,
   updateMosaAttribute,
   updateMosaCardPrice,
   wordToFloat32,
@@ -35,7 +37,7 @@ describe("MOSA setting parameter codec", () => {
   });
 
   it("converts int32 and finite float32 fields through exact uint32 words", () => {
-    for (const value of [0, 1, 14, 900001, 0x7fff_ffff, -0x8000_0000, -0x7fff_ffff]) {
+    for (const value of [0, 1, 14, 900001, MOSA_INT32_MAX, -0x8000_0000, -0x7fff_ffff]) {
       expect(wordToInt32(int32ToWord(value))).toBe(value);
     }
     expect(int32ToWord(-1)).toBe(0xffff_ffff);
@@ -43,6 +45,25 @@ describe("MOSA setting parameter codec", () => {
     expect(float32ToWord(-0)).toBe(0x8000_0000);
     expect(Object.is(wordToFloat32(0x8000_0000), -0)).toBe(true);
     expect(wordToFloat32(float32ToWord(1.25))).toBe(1.25);
+    expect(wordToFloat32(float32ToWord(MOSA_FLOAT32_MAX))).toBe(MOSA_FLOAT32_MAX);
+  });
+
+  it("encodes the signed int32 and finite float32 maximums in every scalar container", () => {
+    const settings: MosaSettings = {
+      levels: [{
+        expRequired: MOSA_INT32_MAX,
+        bonusMaxHealth: MOSA_FLOAT32_MAX,
+        bonusAttack: MOSA_FLOAT32_MAX,
+      }],
+      roleMultipliers: [{ roleId: MOSA_INT32_MAX, health: MOSA_FLOAT32_MAX, attack: MOSA_FLOAT32_MAX }],
+      attributes: [{ attributeId: MOSA_INT32_MAX, value: MOSA_FLOAT32_MAX }],
+      prices: [{ cardId: MOSA_INT32_MAX, price: MOSA_INT32_MAX }],
+      trailing: [],
+    };
+
+    expect(decodeMosaSettings(encodeMosaSettings(settings))).toEqual(settings);
+    settings.attributes[0].value = MOSA_FLOAT32_MAX * 2;
+    expect(() => encodeMosaSettings(settings)).toThrow(/outside the float32 range/);
   });
 
   it("round-trips every known field, entry order, and trailing slot bit-for-bit", () => {

@@ -42,7 +42,8 @@ export class MosaSettingsError extends Error {
 const BIT_BUFFER = new ArrayBuffer(4);
 const BIT_VIEW = new DataView(BIT_BUFFER);
 const INT32_MIN = -0x8000_0000;
-const INT32_MAX = 0x7fff_ffff;
+export const MOSA_INT32_MAX = 0x7fff_ffff;
+export const MOSA_FLOAT32_MAX = 3.4028234663852886e38;
 const UINT32_MAX = 0xffff_ffff;
 
 /** Reinterpret an int32 as the uint32 word occupying the same four bytes. */
@@ -73,7 +74,7 @@ export function wordToFloat32(value: number): number {
 }
 
 function assertInt32(value: number, label: string): void {
-  if (!Number.isInteger(value) || value < INT32_MIN || value > INT32_MAX) {
+  if (!Number.isInteger(value) || value < INT32_MIN || value > MOSA_INT32_MAX) {
     throw new MosaSettingsError(`${label} must be an int32`);
   }
 }

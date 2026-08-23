@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   ChartNoAxesCombined,
   CircleHelp,
@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import {
   formatMosaCardDescription,
+  formatMosaRoleLabel,
   MOSA_ATTRIBUTES,
   MOSA_CARDS,
   type MosaAttributeMetadata,
@@ -20,6 +21,8 @@ import {
 import {
   cloneMosaSettings,
   createDefaultMosaSettings,
+  MOSA_FLOAT32_MAX,
+  MOSA_INT32_MAX,
   updateMosaAttribute,
   updateMosaCardPrice,
   type MosaSettings,
@@ -58,9 +61,13 @@ const RANDOM_CARD = {
   defaultPrice: 0,
 } as const;
 
+type CardRow = MosaCardMetadata | typeof RANDOM_CARD;
+type CardRarityFilter = "all" | CardRow["rarity"];
+type CardStateFilter = "all" | "enabled" | "disabled";
+
 const KNOWN_CARD_IDS = new Set<number>(MOSA_CARDS.map((card) => card.cardId));
-const CARD_ROWS: readonly (MosaCardMetadata | typeof RANDOM_CARD)[] = [RANDOM_CARD, ...MOSA_CARDS];
-const INT32_MAX = 0x7fff_ffff;
+const CARD_ROWS: readonly CardRow[] = [RANDOM_CARD, ...MOSA_CARDS];
+const PERCENT_FLOAT32_MAX = MOSA_FLOAT32_MAX * 100;
 
 function freshDraft(initial: MosaSettings | null): MosaSettings {
   return cloneMosaSettings(initial ?? createDefaultMosaSettings());
@@ -69,15 +76,15 @@ function freshDraft(initial: MosaSettings | null): MosaSettings {
 function snap(value: number, min: number, max: number, step: number): number {
   const increment = step > 0 ? step : 1;
   const rounded = Math.round(value / increment) * increment;
-  return Number(Math.min(Math.max(rounded, min), max).toFixed(6));
+  return Math.min(Math.max(rounded, min), max);
 }
 
 function storedPercent(shown: number): number {
-  return Number((snap(shown, 0, 200, 1) / 100).toFixed(6));
+  return Math.min(shown / 100, MOSA_FLOAT32_MAX);
 }
 
 function shownPercent(stored: number): number {
-  return snap(stored * 100, 0, 200, 1);
+  return stored * 100;
 }
 
 function duplicateRoleIds(settings: MosaSettings): ReadonlySet<number> {
@@ -98,6 +105,8 @@ interface NumericInputProps {
   min: number;
   max: number;
   step: number;
+  recommendedMin?: number;
+  recommendedMax?: number;
   suffix?: string;
   disabled?: boolean;
   invalid?: boolean;
@@ -119,6 +128,11 @@ function NumericInput(props: NumericInputProps) {
       onCommit={(value) => props.onChange(snap(value, props.min, props.max, props.step))}
     />
     {props.suffix ? <span aria-hidden="true">{props.suffix}</span> : null}
+    {props.recommendedMin !== undefined && props.recommendedMax !== undefined
+      ? <small className="mosa-recommended-range">
+        推荐范围：{props.recommendedMin}–{props.recommendedMax}
+      </small>
+      : null}
   </span>;
 }
 
@@ -133,11 +147,10 @@ function AttributePane(props: {
     const stored = props.draft.attributes.find((entry) => entry.attributeId === attribute.id)?.value
       ?? attribute.default;
     const rate = attribute.conversionRate || 1;
-    return snap(stored / rate, attribute.min, attribute.max, attribute.step);
+    return stored / rate;
   };
   const setValue = (attribute: MosaAttributeMetadata, shown: number): void => {
-    const stored = Number((snap(shown, attribute.min, attribute.max, attribute.step)
-      * (attribute.conversionRate || 1)).toPrecision(12));
+    const stored = Math.min(shown * (attribute.conversionRate || 1), MOSA_FLOAT32_MAX);
     props.onChange(updateMosaAttribute(props.draft, attribute.id, stored));
   };
 
@@ -151,8 +164,10 @@ function AttributePane(props: {
           label={attribute.label}
           value={shownValue(attribute)}
           min={attribute.min}
-          max={attribute.max}
+          max={MOSA_FLOAT32_MAX / (attribute.conversionRate || 1)}
           step={attribute.step}
+          recommendedMin={attribute.min}
+          recommendedMax={attribute.max}
           suffix={attribute.conversionRate === 0.01 ? "%" : undefined}
           onChange={(value) => setValue(attribute, value)}
         />
@@ -163,16 +178,42 @@ function AttributePane(props: {
 
 function SpendingPane(props: { draft: MosaSettings; onChange(settings: MosaSettings): void }) {
   const iconLibrary = useViewerStore((state) => state.iconLibrary);
+  const [query, setQuery] = useState("");
+  const [rarityFilter, setRarityFilter] = useState<CardRarityFilter>("all");
+  const [stateFilter, setStateFilter] = useState<CardStateFilter>("all");
+  const [selectedCardIds, setSelectedCardIds] = useState<ReadonlySet<number>>(() => new Set());
+  const [bulkPrice, setBulkPrice] = useState(0);
+  const priceById = useMemo(
+    () => new Map(props.draft.prices.map((entry) => [entry.cardId, entry.price])),
+    [props.draft.prices],
+  );
+  const filteredCards = useMemo(() => {
+    const term = query.trim().toLocaleLowerCase();
+    return CARD_ROWS.filter((card) => {
+      if (term && !card.name.toLocaleLowerCase().includes(term) && !String(card.cardId).includes(term)) return false;
+      if (rarityFilter !== "all" && card.rarity !== rarityFilter) return false;
+      const enabled = priceById.has(card.cardId);
+      return stateFilter === "all" || (stateFilter === "enabled" ? enabled : !enabled);
+    });
+  }, [priceById, query, rarityFilter, stateFilter]);
+  const selectedCards = CARD_ROWS.filter((card) => selectedCardIds.has(card.cardId));
+  const selectedEnabledCount = selectedCards.filter((card) => priceById.has(card.cardId)).length;
+  const randomAndRegularSelected = selectedCardIds.has(RANDOM_CARD.cardId)
+    && selectedCards.some((card) => KNOWN_CARD_IDS.has(card.cardId));
 
-  const toggle = (card: MosaCardMetadata | typeof RANDOM_CARD, enabled: boolean): void => {
+  const setCardsEnabled = (cards: readonly CardRow[], enabled: boolean): void => {
+    const ids = new Set(cards.map((card) => card.cardId));
     if (!enabled) {
       const next = cloneMosaSettings(props.draft);
-      next.prices = next.prices.filter((entry) => entry.cardId !== card.cardId);
+      next.prices = next.prices.filter((entry) => !ids.has(entry.cardId));
       props.onChange(next);
       return;
     }
 
-    if (card.cardId === RANDOM_CARD.cardId) {
+    const hasRandom = ids.has(RANDOM_CARD.cardId);
+    const hasRegular = cards.some((card) => KNOWN_CARD_IDS.has(card.cardId));
+    if (hasRandom && hasRegular) return;
+    if (hasRandom) {
       const previousRandom = props.draft.prices.find((entry) => entry.cardId === RANDOM_CARD.cardId)?.price;
       const next = cloneMosaSettings(props.draft);
       next.prices = next.prices.filter((entry) => entry.cardId !== RANDOM_CARD.cardId
@@ -184,20 +225,106 @@ function SpendingPane(props: { draft: MosaSettings; onChange(settings: MosaSetti
 
     const withoutRandom = cloneMosaSettings(props.draft);
     withoutRandom.prices = withoutRandom.prices.filter((entry) => entry.cardId !== RANDOM_CARD.cardId);
-    props.onChange(updateMosaCardPrice(withoutRandom, card.cardId, card.defaultPrice));
+    for (const card of cards) {
+      if (!KNOWN_CARD_IDS.has(card.cardId) || withoutRandom.prices.some((entry) => entry.cardId === card.cardId)) continue;
+      withoutRandom.prices.push({ cardId: card.cardId, price: card.defaultPrice });
+    }
+    props.onChange(withoutRandom);
   };
 
-  return <div className="mosa-card-grid">
-    {CARD_ROWS.map((card) => {
-      const price = props.draft.prices.find((entry) => entry.cardId === card.cardId);
+  const toggleSelection = (cardId: number, selected: boolean): void => {
+    setSelectedCardIds((current) => {
+      const next = new Set(current);
+      if (selected) next.add(cardId);
+      else next.delete(cardId);
+      return next;
+    });
+  };
+  const selectFilteredCards = (): void => {
+    setSelectedCardIds((current) => new Set([...current, ...filteredCards.map((card) => card.cardId)]));
+  };
+  const applyBulkPrice = (): void => {
+    const next = cloneMosaSettings(props.draft);
+    next.prices = next.prices.map((entry) => (
+      selectedCardIds.has(entry.cardId) ? { ...entry, price: bulkPrice } : entry
+    ));
+    props.onChange(next);
+  };
+
+  return <div className="mosa-spending-pane">
+    <section className="mosa-card-toolbar" aria-label="卡牌筛选与批量操作">
+      <div className="mosa-card-filters">
+        <label className="mosa-card-search">
+          <span>名称或卡牌 ID</span>
+          <input
+            type="search"
+            aria-label="按名称或卡牌 ID 筛选"
+            placeholder="输入名称或 ID"
+            value={query}
+            onChange={(event) => setQuery(event.currentTarget.value)}
+          />
+        </label>
+        <label>
+          <span>稀有度</span>
+          <select aria-label="按稀有度筛选" value={rarityFilter}
+            onChange={(event) => setRarityFilter(event.currentTarget.value as CardRarityFilter)}>
+            <option value="all">全部</option>
+            <option value="random">随机</option>
+            <option value="blue">蓝色</option>
+            <option value="purple">紫色</option>
+            <option value="gold">金色</option>
+          </select>
+        </label>
+        <label>
+          <span>启用状态</span>
+          <select aria-label="按启用状态筛选" value={stateFilter}
+            onChange={(event) => setStateFilter(event.currentTarget.value as CardStateFilter)}>
+            <option value="all">全部</option>
+            <option value="enabled">已启用</option>
+            <option value="disabled">未启用</option>
+          </select>
+        </label>
+        <span className="mosa-card-filter-count" role="status">
+          显示 {filteredCards.length} / {CARD_ROWS.length}，已选择 {selectedCardIds.size}
+        </span>
+      </div>
+      <div className="mosa-card-bulk-actions">
+        <button type="button" onClick={selectFilteredCards} disabled={filteredCards.length === 0}>全选当前筛选</button>
+        <button type="button" onClick={() => setSelectedCardIds(new Set())} disabled={selectedCardIds.size === 0}>清空选择</button>
+        <button type="button" onClick={() => setCardsEnabled(selectedCards, true)}
+          disabled={selectedCardIds.size === 0 || randomAndRegularSelected}>批量启用</button>
+        <button type="button" onClick={() => setCardsEnabled(selectedCards, false)} disabled={selectedCardIds.size === 0}>批量禁用</button>
+        <NumericInput
+          label="批量价格"
+          value={bulkPrice}
+          min={0}
+          max={MOSA_INT32_MAX}
+          step={10}
+          recommendedMin={0}
+          recommendedMax={9000}
+          disabled={selectedEnabledCount === 0}
+          onChange={setBulkPrice}
+        />
+        <button type="button" onClick={applyBulkPrice} disabled={selectedEnabledCount === 0}>应用批量价格</button>
+      </div>
+      <p className="mosa-bulk-hint">批量价格仅修改已启用的选择项；未启用卡牌请先批量启用。</p>
+      {randomAndRegularSelected
+        ? <p className="mosa-toolbar-warning" role="alert">随机卡牌与普通卡牌不可同时批量启用，请调整选择。</p>
+        : null}
+    </section>
+    <div className="mosa-card-grid">
+    {filteredCards.map((card) => {
+      const storedPrice = priceById.get(card.cardId);
+      const price = storedPrice === undefined ? undefined : { price: storedPrice };
       const enabled = price !== undefined;
+      const selected = selectedCardIds.has(card.cardId);
       const rarity = card.rarity === "random"
         ? "随机"
         : card.rarity === "blue" ? "蓝色" : card.rarity === "purple" ? "紫色" : "金色";
       const iconUrl = iconLibrary?.urlById.get(card.cardId);
       return <article
         key={card.cardId}
-        className={`mosa-card-row mosa-card-row--${card.rarity}${enabled ? " is-enabled" : ""}`}
+        className={`mosa-card-row mosa-card-row--${card.rarity}${enabled ? " is-enabled" : ""}${selected ? " is-bulk-selected" : ""}`}
         data-mosa-card-id={card.cardId}
       >
         <span className={`mosa-card-icon${iconUrl ? "" : card.cardId === RANDOM_CARD.cardId ? " is-random" : " is-missing"}`} aria-hidden="true">
@@ -211,9 +338,15 @@ function SpendingPane(props: { draft: MosaSettings; onChange(settings: MosaSetti
             type="checkbox"
             checked={enabled}
             aria-label={`启用${card.name}`}
-            onChange={(event) => toggle(card, event.currentTarget.checked)}
+            onChange={(event) => setCardsEnabled([card], event.currentTarget.checked)}
           />
           <span>{card.name}</span>
+        </label>
+        <label className="mosa-card-select">
+          <input className="setting-checkbox" type="checkbox" checked={selected}
+            aria-label={`选择${card.name}用于批量操作`}
+            onChange={(event) => toggleSelection(card.cardId, event.currentTarget.checked)} />
+          <span>批量</span>
         </label>
         <span className={`mosa-rarity mosa-rarity--${card.rarity}`}>{rarity}</span>
         <p>{"descriptionParams" in card ? formatMosaCardDescription(card) : card.description}</p>
@@ -222,14 +355,18 @@ function SpendingPane(props: { draft: MosaSettings; onChange(settings: MosaSetti
           label={`${card.name}价格`}
           value={price?.price ?? card.defaultPrice}
           min={0}
-          max={9000}
+          max={MOSA_INT32_MAX}
           step={10}
+          recommendedMin={0}
+          recommendedMax={9000}
           suffix="经济"
           disabled={!enabled}
           onChange={(value) => props.onChange(updateMosaCardPrice(props.draft, card.cardId, value))}
         />
       </article>;
     })}
+    {filteredCards.length === 0 ? <p className="mosa-card-filter-empty">没有符合筛选条件的卡牌</p> : null}
+    </div>
   </div>;
 }
 
@@ -264,7 +401,7 @@ function ExperiencePane(props: { draft: MosaSettings; onChange(settings: MosaSet
   const addRole = (): void => {
     const used = new Set(props.draft.roleMultipliers.map((role) => role.roleId));
     let roleId = 1;
-    while (used.has(roleId) && roleId < INT32_MAX) roleId += 1;
+    while (used.has(roleId) && roleId < MOSA_INT32_MAX) roleId += 1;
     if (used.has(roleId)) return;
     const next = cloneMosaSettings(props.draft);
     next.roleMultipliers.push({ roleId, health: 1, attack: 1 });
@@ -291,11 +428,14 @@ function ExperiencePane(props: { draft: MosaSettings; onChange(settings: MosaSet
           const levelNumber = index + 2;
           return <div className="mosa-table-row" key={index} data-mosa-level-index={index}>
             <strong>Lv.{levelNumber}</strong>
-            <NumericInput label={`等级 ${levelNumber} 所需经验`} value={level.expRequired} min={10} max={3000} step={10}
+            <NumericInput label={`等级 ${levelNumber} 所需经验`} value={level.expRequired} min={10} max={MOSA_INT32_MAX} step={10}
+              recommendedMin={10} recommendedMax={3000}
               onChange={(expRequired) => editLevel(index, { expRequired })} />
-            <NumericInput label={`等级 ${levelNumber} 每级提升生命上限`} value={level.bonusMaxHealth} min={0} max={1000} step={10}
+            <NumericInput label={`等级 ${levelNumber} 每级提升生命上限`} value={level.bonusMaxHealth} min={0} max={MOSA_FLOAT32_MAX} step={10}
+              recommendedMin={0} recommendedMax={1000}
               onChange={(bonusMaxHealth) => editLevel(index, { bonusMaxHealth })} />
-            <NumericInput label={`等级 ${levelNumber} 每级提升伤害百分比`} value={shownPercent(level.bonusAttack)} min={0} max={200} step={1} suffix="%"
+            <NumericInput label={`等级 ${levelNumber} 每级提升伤害百分比`} value={shownPercent(level.bonusAttack)} min={0} max={PERCENT_FLOAT32_MAX} step={1}
+              recommendedMin={0} recommendedMax={200} suffix="%"
               onChange={(value) => editLevel(index, { bonusAttack: storedPercent(value) })} />
             <button className="mosa-remove-button" type="button" title={`删除等级 ${levelNumber}`} aria-label={`删除等级 ${levelNumber}`} onClick={() => removeLevel(index)}>
               <Trash2 size={14} />
@@ -316,15 +456,21 @@ function ExperiencePane(props: { draft: MosaSettings; onChange(settings: MosaSet
       {duplicates.size > 0 ? <p className="mosa-validation-error" role="alert">角色 ID 不可重复</p> : null}
       <div className="mosa-table mosa-role-table">
         <div className="mosa-table-head" aria-hidden="true">
-          <span>角色 ID</span><span>血量成长权重</span><span>伤害成长权重</span><span />
+          <span>角色 ID 与名称</span><span>血量成长权重</span><span>伤害成长权重</span><span />
         </div>
         {props.draft.roleMultipliers.length === 0 ? <p className="mosa-empty-row">暂无角色成长权重</p> : null}
         {props.draft.roleMultipliers.map((role, index) => <div className="mosa-table-row" key={index} data-mosa-role-index={index}>
-          <NumericInput label={`第 ${index + 1} 行角色 ID`} value={role.roleId} min={0} max={INT32_MAX} step={1}
-            invalid={duplicates.has(role.roleId)} onChange={(roleId) => editRole(index, { roleId })} />
-          <NumericInput label={`角色 ${role.roleId} 血量成长权重`} value={shownPercent(role.health)} min={0} max={200} step={1} suffix="%"
+          <div className="mosa-role-identity">
+            <NumericInput label={`第 ${index + 1} 行角色 ID`} value={role.roleId} min={0} max={MOSA_INT32_MAX} step={1}
+              recommendedMin={0} recommendedMax={MOSA_INT32_MAX}
+              invalid={duplicates.has(role.roleId)} onChange={(roleId) => editRole(index, { roleId })} />
+            <span className="mosa-role-name">{formatMosaRoleLabel(role.roleId)}</span>
+          </div>
+          <NumericInput label={`角色 ${role.roleId} 血量成长权重`} value={shownPercent(role.health)} min={0} max={PERCENT_FLOAT32_MAX} step={1}
+            recommendedMin={0} recommendedMax={200} suffix="%"
             onChange={(value) => editRole(index, { health: storedPercent(value) })} />
-          <NumericInput label={`角色 ${role.roleId} 伤害成长权重`} value={shownPercent(role.attack)} min={0} max={200} step={1} suffix="%"
+          <NumericInput label={`角色 ${role.roleId} 伤害成长权重`} value={shownPercent(role.attack)} min={0} max={PERCENT_FLOAT32_MAX} step={1}
+            recommendedMin={0} recommendedMax={200} suffix="%"
             onChange={(value) => editRole(index, { attack: storedPercent(value) })} />
           <button className="mosa-remove-button" type="button" title={`删除角色 ${role.roleId}`} aria-label={`删除角色 ${role.roleId}`} onClick={() => removeRole(index)}>
             <Trash2 size={14} />
