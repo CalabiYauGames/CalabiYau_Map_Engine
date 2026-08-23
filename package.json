@@ -3,6 +3,9 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "engines": {
+    "node": ">=20.19.0"
+  },
   "scripts": {
     "pack": "node obfuscate/build-wasm.mjs",
     "predev": "npm run pack",
@@ -39,6 +42,7 @@
     "e2e:shortcuts": "node e2e/shortcut-ui.mjs"
   },
   "dependencies": {
+    "@noble/ciphers": "2.3.0",
     "@types/three": "^0.180.0",
     "fflate": "^0.8.3",
     "lucide-react": "^0.468.0",

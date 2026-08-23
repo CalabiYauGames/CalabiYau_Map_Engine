@@ -16,6 +16,7 @@ import type {
   EditPlan,
   ItemParamTable,
 } from "../data/compileInWorker";
+import { decryptAesGcm } from "../data/ugc/aesGcm";
 import {
   decodeBuildResponse,
   decodeCompileResponse,
@@ -100,12 +101,7 @@ async function initialize(key: Uint8Array, packUrl: string): Promise<void> {
   const packBytes = new Uint8Array(await response.arrayBuffer());
   if (packBytes.length < 28) throw new Error(`encrypted UGC WASM pack is too small: ${packBytes.length} bytes`);
 
-  const cryptoKey = await crypto.subtle.importKey("raw", key as BufferSource, "AES-GCM", false, ["decrypt"]);
-  const plaintext = await crypto.subtle.decrypt(
-    { name: "AES-GCM", iv: packBytes.subarray(0, 12) as BufferSource },
-    cryptoKey,
-    packBytes.subarray(12) as BufferSource,
-  );
+  const plaintext = await decryptAesGcm(key, packBytes.subarray(0, 12), packBytes.subarray(12));
   const instantiated = await WebAssembly.instantiate(plaintext, {});
   const imports = WebAssembly.Module.imports(instantiated.module);
   if (imports.length !== 0) {

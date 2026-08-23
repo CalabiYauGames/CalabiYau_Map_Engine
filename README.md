@@ -30,7 +30,7 @@
 
 ### 环境要求
 
-- Node.js `20 LTS` 或 `22+`
+- Node.js `20.19+`（推荐使用 `22 LTS`）
 - Rustup（项目固定使用 Rust `1.93.0`，并自动安装 `wasm32-unknown-unknown` 目标）
 - 桌面版 Chrome 或 Edge。地图目录读写依赖 File System Access API，Firefox 和 Safari 不支持该工作流。
 - WebGL2；建议开启浏览器硬件加速以获得可用的三维预览性能。
