@@ -11,6 +11,7 @@ import {
   FolderOpen,
   FolderPlus,
   HardDrive,
+  Ellipsis,
   Pencil,
   RefreshCw,
   Scissors,
@@ -97,10 +98,12 @@ interface TreeView {
   /** Entries on the clipboard for a move, drawn faded until it is pasted. */
   cut: ReadonlySet<string>;
   dropTargetId: string | null;
+  openMenuId: string | null;
   onToggle(pathKey: string, directoryId: string): void;
   onSelect(node: TreeNodeRef, event: React.MouseEvent): void;
   onOpen(node: TreeNodeRef): void;
   onMenu(node: TreeNodeRef, event: React.MouseEvent): void;
+  onMore(node: TreeNodeRef, event: React.MouseEvent<HTMLButtonElement>): void;
   onDragStart(node: TreeNodeRef, event: React.DragEvent): void;
   onDragOver(node: TreeNodeRef, event: React.DragEvent): void;
   onDragLeave(node: TreeNodeRef): void;
@@ -162,6 +165,20 @@ function rowHandlers(node: TreeNodeRef, tree: TreeView) {
   };
 }
 
+/** A native button makes the row's file commands reachable without a right click. */
+function RowMoreButton({ node, tree }: { node: TreeNodeRef; tree: TreeView }) {
+  return <button
+    className="tree-row-more"
+    type="button"
+    title="更多操作"
+    aria-label={`更多操作：${node.name}`}
+    aria-haspopup="menu"
+    aria-expanded={tree.openMenuId === node.id}
+    onClick={(event) => tree.onMore(node, event)}
+    onContextMenu={(event) => tree.onMenu(node, event)}
+  ><Ellipsis size={16} /></button>;
+}
+
 function DirectoryBranch({ node, detail, depth, tree }: {
   node: TreeNodeRef;
   detail?: string;
@@ -173,17 +190,20 @@ function DirectoryBranch({ node, detail, depth, tree }: {
   const treeNode = tree.nodes.get(pathKey);
   const empty = treeNode?.status === "loaded" && treeNode.directories.length === 0 && treeNode.sources.length === 0;
   return <li className="tree-item" role="treeitem" aria-expanded={expanded} aria-selected={tree.selected.has(node.id)}>
-    <button
-      className={rowClasses(node, tree, "")}
-      type="button"
-      style={indent(depth)}
-      title={detail ?? node.name}
-      {...rowHandlers(node, tree)}
-    >
-      <span className="tree-twisty" aria-hidden="true">{expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}</span>
-      <span className="tree-icon" aria-hidden="true">{node.isRoot ? <HardDrive size={14} /> : expanded ? <FolderOpen size={14} /> : <Folder size={14} />}</span>
-      <span className="tree-label">{node.name}</span>
-    </button>
+    <div className="tree-row-wrap">
+      <button
+        className={rowClasses(node, tree, "")}
+        type="button"
+        style={indent(depth)}
+        title={detail ?? node.name}
+        {...rowHandlers(node, tree)}
+      >
+        <span className="tree-twisty" aria-hidden="true">{expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}</span>
+        <span className="tree-icon" aria-hidden="true">{node.isRoot ? <HardDrive size={14} /> : expanded ? <FolderOpen size={14} /> : <Folder size={14} />}</span>
+        <span className="tree-label">{node.name}</span>
+      </button>
+      <RowMoreButton node={node} tree={tree} />
+    </div>
     {expanded ? <ul className="tree-group" role="group">
       {treeNode?.status === "loading" ? <li className="tree-hint" style={indent(depth + 1)}>正在读取...</li> : null}
       {treeNode?.status === "error" ? <li className="tree-hint is-error" style={indent(depth + 1)}>目录读取失败</li> : null}
@@ -214,17 +234,20 @@ function DirectoryBranch({ node, detail, depth, tree }: {
           isRoot: false,
         };
         return <li className="tree-item" role="treeitem" aria-selected={tree.selected.has(leaf.id)} key={source.sourceId}>
-          <button
-            className={rowClasses(leaf, tree, "tree-row--file")}
-            type="button"
-            style={indent(depth + 1)}
-            title={`${source.relativePath ?? source.name}（双击打开）`}
-            {...rowHandlers(leaf, tree)}
-          >
-            <span className="tree-twisty" aria-hidden="true" />
-            <span className="tree-icon" aria-hidden="true"><File size={14} /></span>
-            <span className="tree-label">{source.name}</span>
-          </button>
+          <div className="tree-row-wrap">
+            <button
+              className={rowClasses(leaf, tree, "tree-row--file")}
+              type="button"
+              style={indent(depth + 1)}
+              title={`${source.relativePath ?? source.name}（双击打开）`}
+              {...rowHandlers(leaf, tree)}
+            >
+              <span className="tree-twisty" aria-hidden="true" />
+              <span className="tree-icon" aria-hidden="true"><File size={14} /></span>
+              <span className="tree-label">{source.name}</span>
+            </button>
+            <RowMoreButton node={leaf} tree={tree} />
+          </div>
         </li>;
       })}
     </ul> : null}
@@ -254,7 +277,7 @@ export function WorkspacePanel(props: WorkspacePanelProps) {
   const [roots, setRoots] = useState<SourceRoot[] | null>(null);
   const [nodes, setNodes] = useState<ReadonlyMap<string, TreeNode>>(() => new Map());
   const [selection, setSelection] = useState<TreeSelection>(EMPTY_SELECTION);
-  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  const [menu, setMenu] = useState<{ x: number; y: number; nodeId: string; returnFocusTo: HTMLElement } | null>(null);
   const [dialog, setDialog] = useState<DialogState | null>(null);
   const [clipboard, setClipboard] = useState<{ mode: "cut" | "copy"; refs: TreeNodeRef[] } | null>(null);
   const [dropTargetId, setDropTargetId] = useState<string | null>(null);
@@ -500,13 +523,27 @@ export function WorkspacePanel(props: WorkspacePanelProps) {
     }
   }, [order, toggleDirectory]);
 
+  const openMenuAt = useCallback((node: TreeNodeRef, x: number, y: number, returnFocusTo: HTMLElement) => {
+    // Opening either entry outside the selection acts on that entry. Keeping
+    // an existing multi-selection lets its cut/copy/delete commands keep the
+    // same meaning whether the menu came from a right click or this button.
+    setSelection((current) => (current.ids.includes(node.id) ? current : { ids: [node.id], anchorId: node.id }));
+    setMenu({ x, y, nodeId: node.id, returnFocusTo });
+  }, []);
+
   const openMenu = useCallback((node: TreeNodeRef, event: React.MouseEvent) => {
     event.preventDefault();
     // Right-clicking outside the selection acts on what was right-clicked,
     // which is what every file manager does and what the pointer means.
-    setSelection((current) => (current.ids.includes(node.id) ? current : { ids: [node.id], anchorId: node.id }));
-    setMenu({ x: event.clientX, y: event.clientY });
-  }, []);
+    openMenuAt(node, event.clientX, event.clientY, event.currentTarget as HTMLElement);
+  }, [openMenuAt]);
+
+  const openMoreMenu = useCallback((node: TreeNodeRef, event: React.MouseEvent<HTMLButtonElement>) => {
+    event.preventDefault();
+    event.stopPropagation();
+    const bounds = event.currentTarget.getBoundingClientRect();
+    openMenuAt(node, bounds.left, bounds.bottom + 2, event.currentTarget);
+  }, [openMenuAt]);
 
   const startDrag = useCallback((node: TreeNodeRef, event: React.DragEvent) => {
     const dragged = selection.ids.includes(node.id) ? selectedNodes.filter((current) => !current.isRoot) : [node];
@@ -681,10 +718,12 @@ export function WorkspacePanel(props: WorkspacePanelProps) {
     selected: new Set(selection.ids),
     cut: new Set(clipboard?.mode === "cut" ? clipboard.refs.map((ref) => ref.id) : []),
     dropTargetId,
+    openMenuId: menu?.nodeId ?? null,
     onToggle: toggleDirectory,
     onSelect: selectNode,
     onOpen: openNode,
     onMenu: openMenu,
+    onMore: openMoreMenu,
     onDragStart: startDrag,
     onDragOver: dragOver,
     // Only the row that is armed clears it: leaving a folder for one of its own
@@ -778,7 +817,13 @@ export function WorkspacePanel(props: WorkspacePanelProps) {
       </div>
     </section>
 
-    {menu ? <TreeContextMenu x={menu.x} y={menu.y} items={menuItems} onClose={() => setMenu(null)} /> : null}
+    {menu ? <TreeContextMenu
+      x={menu.x}
+      y={menu.y}
+      items={menuItems}
+      returnFocusTo={menu.returnFocusTo}
+      onClose={() => setMenu(null)}
+    /> : null}
 
     {dialog?.kind === "new-folder" ? <NameDialog
       title="新建文件夹"

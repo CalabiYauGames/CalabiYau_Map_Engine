@@ -4,11 +4,15 @@
   color: #e8edf0;
   background: #111518;
   font-synthesis: none;
+  --app-safe-area-top: env(safe-area-inset-top, 0px);
+  --app-safe-area-right: env(safe-area-inset-right, 0px);
+  --app-safe-area-bottom: env(safe-area-inset-bottom, 0px);
+  --app-safe-area-left: env(safe-area-inset-left, 0px);
 }
 
 * { box-sizing: border-box; }
-html, body, #root { width: 100%; min-width: 0; height: 100%; margin: 0; overflow: hidden; }
-button, input { font: inherit; }
+html, body, #root { width: 100%; min-width: 0; height: 100%; min-height: 100dvh; margin: 0; overflow: hidden; }
+button, input, select, textarea { font: inherit; }
 button { color: inherit; }
 /* The chrome is furniture, not prose: a drag that starts on a panel edge or in
    the viewport must not smear a highlight across everything it passes over, and
@@ -18,7 +22,7 @@ button { color: inherit; }
 body { user-select: none; }
 input, textarea, .mono, .inspector-section dd, .settings-facts dd { user-select: text; }
 
-.app-shell { display: grid; grid-template-rows: 48px minmax(0, 1fr) 28px; width: 100%; height: 100%; background: #111518; }
+.app-shell { display: grid; grid-template-rows: 48px minmax(0, 1fr) 28px; width: 100%; height: 100%; min-height: 100dvh; padding: var(--app-safe-area-top) var(--app-safe-area-right) var(--app-safe-area-bottom) var(--app-safe-area-left); background: #111518; }
 .top-toolbar { display: flex; align-items: center; gap: 12px; min-width: 0; padding: 0 10px; border-bottom: 1px solid #303941; background: #171d22; }
 .brand-mark { display: inline-flex; align-items: center; flex: 0 0 auto; }
 .brand-mark-logo { display: block; height: 28px; width: auto; }
@@ -34,6 +38,7 @@ input, textarea, .mono, .inspector-section dd, .settings-facts dd { user-select:
 .tool-button:disabled { cursor: not-allowed; opacity: 0.38; }
 .icon-button:disabled { cursor: not-allowed; opacity: 0.38; }
 .workspace { position: relative; display: grid; grid-template-columns: 42px auto minmax(0, 1fr); min-height: 0; }
+.workspace-drawer-scrim { display: none; }
 .activity-bar { display: flex; grid-column: 1; flex-direction: column; align-items: center; padding: 5px 0; border-right: 1px solid #303941; background: #13191d; }
 .activity-button { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 42px; height: 40px; padding-right: 2px; border: 0; border-left: 2px solid transparent; background: transparent; color: #7f9094; cursor: pointer; }
 .activity-button:hover { color: #e2f1f0; }
@@ -72,10 +77,15 @@ input, textarea, .mono, .inspector-section dd, .settings-facts dd { user-select:
 .workspace-tree { flex: 1; min-height: 0; padding-bottom: 10px; overflow: auto; }
 .tree-group { margin: 0; padding: 0; list-style: none; }
 .tree-item { min-width: 0; }
-.tree-row { display: flex; align-items: center; width: 100%; min-height: 25px; padding-right: 8px; border: 0; background: transparent; color: #c2ced1; cursor: pointer; font-size: 12px; text-align: left; }
+.tree-row-wrap { position: relative; min-width: 0; }
+.tree-row { display: flex; align-items: center; width: 100%; min-height: 25px; padding-right: 32px; border: 0; background: transparent; color: #c2ced1; cursor: pointer; font-size: 12px; text-align: left; }
 .tree-row:hover:not(:disabled):not(.is-disabled) { background: #222e32; color: #eaf6f5; }
 .tree-row:focus-visible { outline: 2px solid #6fcfc2; outline-offset: -2px; }
 .tree-row:disabled, .tree-row.is-disabled { cursor: default; color: #7d8f94; }
+.tree-row-more { position: absolute; z-index: 1; top: 50%; right: 3px; display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; padding: 0; transform: translateY(-50%); border: 0; border-radius: 4px; background: #26343a; color: #a9b9bc; cursor: pointer; opacity: 0; pointer-events: none; }
+.tree-row-wrap:hover .tree-row-more, .tree-row-wrap:focus-within .tree-row-more, .tree-row-more[aria-expanded="true"] { opacity: 1; pointer-events: auto; }
+.tree-row-more:hover { background: #34464d; color: #f0f8f8; }
+.tree-row-more:focus-visible { outline: 2px solid #6fcfc2; outline-offset: -2px; }
 .tree-twisty { display: inline-flex; flex: 0 0 14px; justify-content: center; color: #7c9095; }
 .tree-icon { display: inline-flex; flex: 0 0 auto; margin-right: 7px; color: #72cfc3; }
 .tree-row--file .tree-icon { color: #96aeb2; }
@@ -97,7 +107,7 @@ input, textarea, .mono, .inspector-section dd, .settings-facts dd { user-select:
    rather than removed -- the same thing a file manager does. */
 .tree-row.is-cut { opacity: .5; }
 .tree-row.is-drop-target { background: #1d4441; box-shadow: inset 0 0 0 1px #4f9a91; }
-.tree-menu { position: fixed; z-index: 60; min-width: 178px; padding: 4px; border: 1px solid #37444b; border-radius: 6px; background: #1c242a; box-shadow: 0 12px 28px rgb(0 0 0 / .45); }
+.tree-menu { position: fixed; z-index: 60; min-width: 178px; max-height: calc(100dvh - var(--app-safe-area-top) - var(--app-safe-area-bottom) - 8px); padding: 4px; overflow-y: auto; overscroll-behavior: contain; border: 1px solid #37444b; border-radius: 6px; background: #1c242a; box-shadow: 0 12px 28px rgb(0 0 0 / .45); }
 .tree-menu-item { position: relative; display: flex; align-items: center; gap: 8px; width: 100%; min-height: 27px; padding: 0 9px 0 7px; border: 0; border-radius: 4px; background: transparent; color: #cfdadd; cursor: pointer; font-size: 12px; text-align: left; }
 .tree-menu-item:hover:not(:disabled), .tree-menu-item:focus-visible { background: #27363c; color: #eaf6f5; outline: none; }
 .tree-menu-item:disabled { color: #6d7f85; cursor: default; }
@@ -160,7 +170,7 @@ input, textarea, .mono, .inspector-section dd, .settings-facts dd { user-select:
    its own to be inset against once the tabs take the row above it. */
 .viewport-stage { position: relative; flex: 1 1 auto; min-width: 0; min-height: 0; }
 .scene-viewport { position: absolute; inset: 0; min-width: 0; min-height: 0; }
-.scene-canvas { display: block; width: 100%; height: 100%; cursor: crosshair; outline: none; }
+.scene-canvas { display: block; width: 100%; height: 100%; cursor: crosshair; outline: none; touch-action: none; }
 /* Controls that float over the map. A sibling of the canvas rather than a child
    of it, so a click here is a click on a button and never reaches the viewport
    as a place, paint or erase. */
@@ -438,7 +448,7 @@ input, textarea, .mono, .inspector-section dd, .settings-facts dd { user-select:
 .app-toast.is-pending .app-toast-mark { color: #8fb4bb; }
 .app-toast-spinner { width: 12px; height: 12px; border: 2px solid #3f5f60; border-top-color: #7de1d1; border-radius: 50%; animation: spin 0.8s linear infinite; }
 @keyframes toast-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
-.modal-backdrop { position: fixed; z-index: 15; inset: 0; display: grid; place-items: center; padding: 16px; background: rgb(3 7 9 / 63%); }
+.modal-backdrop { position: fixed; z-index: 15; inset: 0; display: grid; place-items: center; padding: max(16px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left)); background: rgb(3 7 9 / 63%); }
 .map-dialog { display: grid; grid-template-rows: auto minmax(90px, 1fr) auto; width: min(860px, 100%); max-height: min(640px, calc(100dvh - 32px)); overflow: hidden; border: 1px solid #45545b; border-radius: 6px; background: #1a2126; box-shadow: 0 18px 50px rgb(0 0 0 / 46%); }
 .dialog-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-width: 0; padding: 14px 15px; border-bottom: 1px solid #354149; }
 .dialog-header > div { min-width: 0; }
@@ -740,22 +750,23 @@ kbd { display: inline-block; min-width: 18px; padding: 1px 5px; border: 1px soli
 .editor-note.is-dirty { color: #ecd797; }
 /* The retained branch starts as the editor's floor. Dragging changes only its
    containing block; the same accessible history list becomes a fixed window. */
-.editor-history-panel { flex: 0 0 auto; min-width: 220px; border-top: 1px solid #2b353c; background: #171d22; box-shadow: 0 -5px 16px rgb(0 0 0 / 12%); }
-.editor-history-panel.is-floating { position: fixed; z-index: 8; display: flex; flex-direction: column; min-width: 0; max-width: calc(100vw - 16px); max-height: calc(100vh - 16px); overflow: hidden; border: 1px solid #46545b; border-radius: 6px; box-shadow: 0 12px 34px rgb(0 0 0 / 48%); }
+.editor-history-panel { display: flex; flex: 0 0 auto; flex-direction: column; min-width: 0; max-width: 100%; border-top: 1px solid #2b353c; background: #171d22; box-shadow: 0 -5px 16px rgb(0 0 0 / 12%); --history-safe-area-top: env(safe-area-inset-top, 0px); --history-safe-area-right: env(safe-area-inset-right, 0px); --history-safe-area-bottom: env(safe-area-inset-bottom, 0px); --history-safe-area-left: env(safe-area-inset-left, 0px); }
+.editor-history-panel.is-floating { position: fixed; z-index: 8; min-width: 0; max-width: calc(100vw - var(--history-safe-area-left) - var(--history-safe-area-right) - 16px); max-height: calc(100dvh - var(--history-safe-area-top) - var(--history-safe-area-bottom) - 16px); overflow: hidden; border: 1px solid #46545b; border-radius: 6px; box-shadow: 0 12px 34px rgb(0 0 0 / 48%); }
 .editor-history-header { display: flex; align-items: center; min-height: 31px; border-bottom: 1px solid #2b353c; background: #1b2429; }
 .editor-history-handle { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; min-height: 30px; padding: 0 9px; border: 0; background: transparent; color: #b9c9cc; cursor: move; touch-action: none; text-align: left; }
+.editor-history-handle svg { flex: 0 0 auto; }
 .editor-history-handle span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.editor-history-position { flex: 0 0 auto; padding: 0 8px; color: #809499; font-family: "Cascadia Mono", Consolas, monospace; font-size: 10px; white-space: nowrap; }
+.editor-history-position { flex: 0 1 auto; min-width: 0; max-width: 45%; padding: 0 8px; overflow: hidden; color: #809499; font-family: "Cascadia Mono", Consolas, monospace; font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
 .editor-history-dock { flex: 0 0 auto; min-height: 23px; margin-right: 5px; padding: 0 7px; border: 1px solid #3b4a50; border-radius: 3px; background: #202c31; color: #a9bbbf; cursor: pointer; font-size: 10px; }
 .editor-history-dock:hover { background: #29383e; color: #eef7f6; }
-.editor-history-handle:focus-visible, .editor-history-dock:focus-visible, .editor-history-entry:focus-visible { position: relative; z-index: 1; outline: 2px solid #6fcfc2; outline-offset: -2px; }
+.editor-history-handle:focus-visible, .editor-history-dock:focus-visible, .editor-history-entry:focus-visible, .editor-history-touch-jump:focus-visible { position: relative; z-index: 1; outline: 2px solid #6fcfc2; outline-offset: -2px; }
 .editor-counts { display: flex; flex-wrap: wrap; gap: 3px 13px; margin: 0; padding: 9px 12px 7px; }
 .editor-counts > div { display: flex; align-items: baseline; gap: 5px; min-width: 0; }
 .editor-counts dt { color: #8a9aa0; font-size: 11px; }
 .editor-counts dd { margin: 0; color: #cfe6e2; font-family: "Cascadia Mono", Consolas, monospace; font-size: 12px; }
 .editor-counts.is-dirty dd { color: #ecd797; }
 .editor-history-list { max-height: min(25vh, 210px); margin: 0; padding: 0; overflow: auto; border-top: 1px solid #263137; list-style: none; scrollbar-width: thin; }
-.editor-history-list li { margin: 0; padding: 0; }
+.editor-history-list li { min-width: 0; margin: 0; padding: 0; overflow: hidden; }
 .editor-history-entry { display: grid; grid-template-columns: 24px minmax(0, 1fr) auto; gap: 7px; align-items: center; width: 100%; min-height: 39px; padding: 4px 8px 4px 5px; border: 0; border-bottom: 1px solid #263137; background: transparent; color: #c7d2d4; cursor: default; text-align: left; }
 .editor-history-list li:last-child .editor-history-entry { border-bottom: 0; }
 .editor-history-entry:hover:not([aria-disabled="true"]) { background: #233137; color: #eef6f6; cursor: pointer; }
@@ -768,10 +779,37 @@ kbd { display: inline-block; min-width: 18px; padding: 1px 5px; border: 1px soli
 .editor-history-list .is-current .editor-history-entry { border-left: 2px solid #6fcfc2; padding-left: 3px; background: #1c302f; color: #dff7f3; }
 .editor-history-list .is-future .editor-history-entry { color: #85969a; opacity: .72; }
 .editor-history-entry[aria-disabled="true"] { cursor: not-allowed; }
+.editor-history-touch-jump { display: none; }
 .editor-history-empty { display: grid; gap: 3px; padding: 12px; border-top: 1px solid #263137; }
 .editor-history-empty strong { color: #aebdc0; font-size: 11px; }
 .editor-history-empty span { color: #71858a; font-size: 10px; line-height: 1.45; }
-.editor-history-panel.is-floating .editor-history-list { flex: 1; min-height: 0; max-height: min(46vh, 320px); }
+.editor-history-panel.is-floating .editor-history-list { flex: 1; min-height: 0; max-height: min(46dvh, 320px); }
+
+@media (max-width: 600px), (pointer: coarse), (any-pointer: coarse) {
+  .editor-history-panel.is-docked { max-height: min(34dvh, 240px); overflow: hidden; }
+  .editor-history-panel.is-docked .editor-history-list { flex: 1; min-height: 0; max-height: none; }
+  .editor-history-header, .editor-history-handle { min-height: 44px; }
+  .editor-history-dock { min-width: 44px; min-height: 44px; margin-right: 0; border-block: 0; border-radius: 0; }
+  .editor-history-entry { min-height: 44px; }
+  .editor-counts { flex: 0 0 auto; padding-block: 6px; }
+}
+
+@media (hover: none), (pointer: coarse), (any-pointer: coarse) {
+  .editor-history-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
+  .editor-history-touch-jump { display: inline-flex; align-items: center; justify-content: center; min-width: 52px; min-height: 44px; padding: 0 8px; border: 0; border-bottom: 1px solid #263137; border-left: 1px solid #314047; background: #202c31; color: #a7ece2; font-size: 11px; font-weight: 650; }
+  .editor-history-touch-jump:disabled { color: #71858a; }
+}
+
+@media (max-height: 520px) and (pointer: coarse), (max-height: 520px) and (any-pointer: coarse) {
+  .editor-history-panel.is-docked .editor-counts { display: none; }
+}
+
+@media (max-width: 240px) {
+  .editor-history-handle { gap: 4px; padding-inline: 4px; }
+  .editor-history-handle svg:first-child, .editor-history-position { display: none; }
+  .editor-history-entry { grid-template-columns: minmax(0, 1fr) auto; }
+  .editor-history-index { display: none; }
+}
 .editor-actions { display: flex; gap: 6px; padding: 0 12px 8px; }
 .editor-actions > button { flex: 1; min-width: 0; min-height: 28px; padding: 0 6px; }
 .editor-selection-actions { display: flex; gap: 6px; margin-top: 12px; }
@@ -837,14 +875,22 @@ kbd { display: inline-block; min-width: 18px; padding: 1px 5px; border: 1px soli
 
 @keyframes spin { to { transform: rotate(360deg); } }
 
-@media (max-width: 820px) {
+@media (max-width: 900px) {
   .app-shell { grid-template-rows: auto minmax(0, 1fr) 28px; }
-  .top-toolbar { flex-wrap: wrap; min-height: 48px; height: auto; padding: 7px 8px; gap: 6px; }
+  .top-toolbar { flex-wrap: nowrap; min-height: 48px; height: auto; padding: 7px 8px; gap: 6px; overflow-x: auto; overflow-y: hidden; overscroll-behavior-inline: contain; scrollbar-width: none; }
+  .top-toolbar::-webkit-scrollbar { display: none; }
+  .top-toolbar > * { flex: 0 0 auto; }
   .brand-mark { margin-right: 4px; }.toolbar-group { gap: 2px; }.toolbar-group--divided { border-left: 0; padding-left: 0; }.toolbar-spacer { display: none; }
-  .workspace { grid-template-columns: 42px auto minmax(0, 1fr); }
-  .workspace-panel { position: absolute; z-index: 4; top: 8px; bottom: 8px; left: 50px; width: min(268px, calc(100vw - 16px)) !important; border: 1px solid #3e4d54; box-shadow: 0 10px 28px rgb(0 0 0 / 34%); }
+  .workspace { grid-template-columns: 46px minmax(0, 1fr); }
+  .activity-bar { position: relative; z-index: 7; min-height: 0; overflow-x: hidden; overflow-y: auto; overscroll-behavior-y: contain; }
+  .activity-button { width: 46px; min-height: 44px; height: 44px; }
+  .workspace-drawer-scrim { position: absolute; z-index: 5; top: 0; right: 0; bottom: 0; left: 46px; display: block; padding: 0; border: 0; background: rgb(3 7 9 / 46%); cursor: pointer; }
+  .workspace-panel { position: absolute; z-index: 6; top: 8px; bottom: 8px; left: 54px; grid-column: 1 / -1; width: min(320px, calc(100% - 62px)) !important; border: 1px solid #3e4d54; box-shadow: 0 10px 28px rgb(0 0 0 / 34%); }
   .workspace-resizer { display: none; }
   .workspace-entry-close { opacity: 1; }
+  .viewport-wrap { grid-column: 2; }
+  .map-tabs { scrollbar-width: none; }
+  .map-tabs::-webkit-scrollbar { display: none; }
   .tool-dialog { height: min(680px, calc(100dvh - 24px)); }
   .tool-dialog-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(180px, 42%) minmax(0, 1fr); }
   .tool-preview-pane { border-right: 0; border-bottom: 1px solid #2d383f; }
@@ -861,20 +907,44 @@ kbd { display: inline-block; min-width: 18px; padding: 1px 5px; border: 1px soli
   .mosa-card-row--random { grid-column: auto; }
 }
 
+@media (max-width: 640px) {
+  .brand-mark-logo { display: none; }
+  .brand-mark-icon { display: block; }
+  .tool-button span { display: none; }
+  .modal-backdrop { padding: max(10px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-right)) max(10px, env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left)); }
+  .map-dialog:not(.name-dialog):not(.confirm-dialog),
+  .map-settings-dialog,
+  .settings-dialog,
+  .tool-dialog,
+  .shortcut-help-dialog,
+  .selection-parameters-dialog,
+  .tower-module-settings-dialog,
+  .map-optimization-dialog { width: 100%; max-width: none; height: 100%; max-height: 100%; }
+  .dialog-header { gap: 8px; padding: 10px; }
+  .dialog-header h2 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dialog-header .icon-button { flex: 0 0 auto; }
+  .tool-dialog-body { grid-template-rows: minmax(140px, 34%) minmax(0, 1fr); }
+  .tool-preview-pane { padding: 10px; }
+  .tool-controls .settings-section, .settings-section { padding-right: 12px; padding-left: 12px; }
+  .restore-prompt { align-items: flex-start; gap: 10px; width: calc(100% - 24px); padding: 12px; }
+  .restore-prompt .primary-command { align-self: center; }
+  .map-settings-actions { flex-wrap: wrap; }
+  .map-settings-actions button { flex: 1 1 120px; }
+}
+
 @media (max-width: 520px) {
   .brand-mark-logo { display: none; }
   .brand-mark-icon { display: block; }
   .tool-button span { display: none; }
-  /* No reordering: the spacer already splits the bar the way a narrow window
-     wants it -- open, the view toggles and the tools on the left, undo, save
-     and 地图设置 on the right -- and at this width every label is gone, so all
-     of it is icons that wrap onto a second line if they must. */
+  /* Keep command order while the icon-only bar scrolls horizontally: wrapping
+     would consume most of a landscape phone's height before the map begins. */
   .top-toolbar { justify-content: space-between; }.toolbar-group { flex: 0 0 auto; }.toolbar-spacer { flex: 1; }
-  .map-dialog { max-height: calc(100dvh - 20px); }.modal-backdrop { padding: 10px; }
+  .map-dialog { max-height: calc(100dvh - 20px); }.modal-backdrop { padding: max(10px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-right)) max(10px, env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left)); }
   .map-settings-dialog { max-height: calc(100dvh - 20px); }
   .settings-dialog { height: min(566px, calc(100dvh - 20px)); }
   .settings-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
   .settings-nav { flex-direction: row; overflow-x: auto; padding: 8px; border-right: 0; border-bottom: 1px solid #2d383f; }
+  .settings-nav button { flex: 0 0 auto; }
   .setting-row { grid-template-columns: minmax(0, 1fr); gap: 9px; }
   .setting-control { justify-content: flex-start; }
   .settings-keys li, .settings-facts > div { grid-template-columns: minmax(0, 1fr); gap: 4px; }
@@ -911,9 +981,74 @@ kbd { display: inline-block; min-width: 18px; padding: 1px 5px; border: 1px soli
   .mosa-tabs button { flex-basis: 118px; padding-inline: 9px; }
   .mosa-card-filters { grid-template-columns: minmax(0, 1fr); }
   .mosa-card-filter-count { grid-column: auto; }
+  .mosa-card-toolbar { position: static; }
   .mosa-card-grid { padding: 8px; }
-  .mosa-card-row { min-height: 112px; }
+  .mosa-card-bulk-actions > button { flex: 1 1 120px; max-width: 100%; }
+  .mosa-card-bulk-actions > .mosa-number-control { width: 100%; }
+  .mosa-card-bulk-actions .setting-number { flex: 1; width: auto; }
+  .mosa-card-row { grid-template-columns: 50px minmax(0, 1fr) auto; grid-template-areas: "icon toggle rarity" "select select select" "description description description" "card-id price price"; min-height: 112px; padding: 8px; }
+  .mosa-card-icon { width: 50px; height: 50px; }
+  .mosa-card-row > .mosa-number-control { max-width: 100%; }
+  .mosa-number-control > .mosa-recommended-range { white-space: normal; overflow-wrap: anywhere; }
   .mosa-attribute-grid { padding-inline: 10px; }
   .mosa-attribute-row { grid-template-columns: minmax(0, 1fr); gap: 5px; }
   .mosa-attribute-row .mosa-number-control { justify-self: start; }
+  .map-optimization-actors li { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media (max-width: 360px) {
+  .workspace-panel { left: 50px; width: calc(100% - 58px) !important; }
+  .top-toolbar { padding-inline: 4px; }
+  .dialog-footer { padding: 9px; }
+  .selection-parameters-body .minion-stat-group dl > div { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .selection-parameters-body .minion-stat-group dd { text-align: left; }
+  .minion-calculation-context { grid-template-columns: minmax(0, 1fr); }
+  .minion-value-source { grid-column: auto; }
+  .mosa-section-heading { align-items: flex-start; flex-direction: column; }
+  .restore-prompt { display: grid; justify-items: stretch; }
+  .restore-prompt .restore-icon { display: none; }
+  .restore-prompt .primary-command { width: 100%; }
+}
+
+@media (max-width: 900px) and (max-height: 520px) {
+  .app-shell { grid-template-rows: auto minmax(0, 1fr) 24px; }
+  .top-toolbar { min-height: 44px; padding-block: 2px; }
+  .modal-backdrop { padding: max(4px, env(safe-area-inset-top)) max(4px, env(safe-area-inset-right)) max(4px, env(safe-area-inset-bottom)) max(4px, env(safe-area-inset-left)); }
+  .map-dialog:not(.name-dialog):not(.confirm-dialog),
+  .map-settings-dialog,
+  .settings-dialog,
+  .tool-dialog,
+  .shortcut-help-dialog,
+  .selection-parameters-dialog,
+  .tower-module-settings-dialog,
+  .map-optimization-dialog { height: 100%; max-height: 100%; }
+  .tool-dialog-body { grid-template-columns: minmax(0, 1fr) minmax(280px, 38%); grid-template-rows: minmax(0, 1fr); }
+  .tool-preview-pane { border-right: 1px solid #2d383f; border-bottom: 0; }
+  .image-preview img, .image-preview canvas { max-height: 30vh; }
+  .voxel-preview-canvas { height: min(54vh, 240px); min-height: 132px; }
+}
+
+@media (pointer: coarse) {
+  button, input, select, textarea { touch-action: manipulation; }
+  /* Touch targets override the few compact desktop-only component rules whose
+     selectors are more specific than the shared button classes. */
+  button { min-width: 44px !important; min-height: 44px !important; }
+  .scene-canvas, .voxel-preview-canvas { touch-action: none; }
+  .tool-button, .icon-button, .workspace-entry-button, .map-tab-button,
+  .settings-nav button, .mosa-tabs button, .table-command,
+  .primary-command, .secondary-command { min-height: 44px; }
+  .tool-button, .icon-button, .activity-button, .tree-actions .icon-button,
+  .workspace-entry-close, .map-tab-close, .mosa-remove-button,
+  .shortcut-reset-button { min-width: 44px; min-height: 44px; }
+  .tree-row, .viewport-dock-button, .viewport-shortcut-help { min-height: 44px; }
+  .map-tab-close { position: relative; width: 44px; height: 44px; margin-right: 0; opacity: 1; }
+  .map-tab:not(.is-active):not(.is-dirty) .map-tab-close { opacity: 1; }
+  .tree-row { padding-right: 48px; }
+  .tree-row-more { right: 0; width: 44px; height: 44px; opacity: 1; pointer-events: auto; }
+  .tree-menu-item { min-height: 44px; }
+  .map-tab.is-dirty .map-tab-x { display: block; }
+  .map-tab.is-dirty .map-tab-dot { position: absolute; top: 7px; right: 7px; width: 6px; height: 6px; }
+  .setting-checkbox { width: 22px; height: 22px; }
+  .setting-number, .setting-select, .setting-text,
+  .mosa-card-filters input, .mosa-card-filters select { min-height: 40px; font-size: 16px; }
 }

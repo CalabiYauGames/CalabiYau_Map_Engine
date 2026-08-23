@@ -125,8 +125,8 @@ export function TopToolbar(props: TopToolbarProps) {
         {EDIT_TOOLS.map((tool) => <ToolButton
           key={tool.id}
           title={tool.id === "select"
-            ? `${tool.label}（${key(`tool-${tool.id}` as ShortcutCommandId)}）：左键单选，中键拖动或单击两点选择区域`
-            : `${tool.label}（${key(`tool-${tool.id}` as ShortcutCommandId)}）`}
+            ? `${tool.label}（${key(`tool-${tool.id}` as ShortcutCommandId)}）：左键或单指单选，中键拖动或单击两点选择区域`
+            : `${tool.label}（${key(`tool-${tool.id}` as ShortcutCommandId)}）：左键或单指操作`}
           active={props.tool === tool.id}
           pressed={props.tool === tool.id}
           onClick={() => props.onTool(tool.id)}

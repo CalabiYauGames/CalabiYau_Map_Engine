@@ -56,7 +56,7 @@ export function shortcutSections(bindings: ShortcutBindings): readonly ShortcutS
         commandShortcut("tower-module-settings", "打开推塔射击模块设置", bindings, "仅编辑状态下的推塔射击模式"),
         commandShortcut("home", "返回默认视角", bindings),
         commandShortcut("viewer-focus", "聚焦选中的 Actor", bindings, "仅浏览状态"),
-        pointer("camera-look", ["右键拖动"], "转动视角"),
+        pointer("camera-look", ["右键拖动", "双指拖动 / 旋转 / 捏合"], "转动、平移或缩放视角"),
         commandShortcut("camera-forward", "相机前进", bindings),
         commandShortcut("camera-left", "相机左移", bindings),
         commandShortcut("camera-backward", "相机后退", bindings),
@@ -76,7 +76,7 @@ export function shortcutSections(bindings: ShortcutBindings): readonly ShortcutS
           `切换到${tool.label}工具`,
           bindings,
         )),
-        pointer("tool-use", ["左键", "左键拖动"], "使用当前工具；放置、涂装和删除可连续操作"),
+        pointer("tool-use", ["左键", "左键拖动", "单指轻触", "单指拖动"], "使用当前工具；放置、涂装和删除可连续操作"),
         pointer("selection-add", ["Shift+左键"], "选择工具下加选物件"),
         pointer("selection-toggle", ["Ctrl+左键"], "选择工具下切换物件"),
         pointer("paint-pick", ["Ctrl+左键"], "涂装工具下吸取颜色"),
@@ -218,9 +218,9 @@ export function contextualShortcuts(
 
   if (!context.editing) {
     const hints = [
-      pointer("viewer-select", ["左键"], "选择 Actor"),
+      pointer("viewer-select", ["左键", "单指轻触"], "选择 Actor"),
       ...(context.viewerSelection ? [viewerFocus, pointer("viewer-menu", ["右键单击"], "查看选中 Actor 的详情")] : []),
-      pointer("camera-look", ["右键拖动"], "转动视角"),
+      pointer("camera-look", ["右键拖动", "双指拖动 / 旋转 / 捏合"], "转动、平移或缩放视角"),
       shortcut("camera-move", keysFor([
         "camera-forward", "camera-left", "camera-backward", "camera-right", "camera-up", "camera-down",
       ], bindings), "移动相机"),
@@ -230,7 +230,7 @@ export function contextualShortcuts(
   }
 
   if (context.pasting) return [
-    pointer("paste-place", ["左键"], "放下当前粘贴内容"),
+    pointer("paste-place", ["左键", "单指轻触"], "放下当前粘贴内容"),
     shortcut("paste-rotate", editorRotate.keys, "旋转当前粘贴内容"),
     editorCancel,
   ];
@@ -243,8 +243,8 @@ export function contextualShortcuts(
   if (context.dragKind === "region" || context.dragKind === "face") {
     return [shortcut("region-drag-height", keysFor(["editor-move-up", "editor-move-down"], bindings), "升高或降低正在调整的区域面")];
   }
-  if (context.dragKind === "move") return [pointer("selection-drag", ["左键拖动"], "移动选中物件")];
-  if (context.dragKind === "stroke") return [pointer("tool-stroke", ["左键拖动"], TOOL_ACTION[context.tool])];
+  if (context.dragKind === "move") return [pointer("selection-drag", ["左键拖动", "单指拖动"], "移动选中物件")];
+  if (context.dragKind === "stroke") return [pointer("tool-stroke", ["左键拖动", "单指拖动"], TOOL_ACTION[context.tool])];
   if (context.hasRegion) return [regionApply, regionResize, editorCopy, editorCancel];
   const settingHints = [
     ...(context.canOpenSelectionParameters ? [selectionParameters] : []),
@@ -254,7 +254,7 @@ export function contextualShortcuts(
     return [
       ...settingHints,
       shortcut("transform-modes", keysFor(["transform-translate", "transform-rotate", "transform-scale"], bindings), "切换移动、旋转或缩放"),
-      pointer("transform-drag", ["左键拖动"], "拖动变换手柄"),
+      pointer("transform-drag", ["左键拖动", "单指拖动"], "拖动变换手柄"),
       pointer("transform-snap", ["Ctrl+拖动"], "临时关闭变换吸附"),
       editorDelete,
     ].slice(0, 4);
@@ -265,7 +265,7 @@ export function contextualShortcuts(
 
   return [
     ...settingHints,
-    pointer("tool-primary", ["左键", "左键拖动"], TOOL_ACTION[context.tool]),
+    pointer("tool-primary", ["左键", "左键拖动", "单指轻触", "单指拖动"], TOOL_ACTION[context.tool]),
     pointer("region-draw", ["中键拖动", "中键点两次"], "创建区域选框"),
     ...(context.hasClipboard ? [editorPaste] : []),
     ...(context.canUndo ? [editorUndo] : context.canRedo ? [editorRedo] : [editorSave]),

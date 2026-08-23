@@ -11,6 +11,7 @@ import {
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const roots: Root[] = [];
+const INITIAL_VIEWPORT = { width: window.innerWidth, height: window.innerHeight };
 
 const TIMELINE: readonly EditorHistoryTimelineEntry[] = [
   {
@@ -70,7 +71,7 @@ function mount(overrides: Partial<EditorPanelProps> = {}) {
   return { holder, props };
 }
 
-function fire(element: Element, type: string, event: Event): void {
+function fire(element: EventTarget, type: string, event: Event): void {
   act(() => element.dispatchEvent(event));
 }
 
@@ -80,9 +81,15 @@ function pointer(type: string, clientX: number, clientY: number, pointerId = 1):
   return event;
 }
 
+function setViewportSize(width: number, height: number): void {
+  Object.defineProperty(window, "innerWidth", { configurable: true, value: width });
+  Object.defineProperty(window, "innerHeight", { configurable: true, value: height });
+}
+
 afterEach(() => {
   while (roots.length > 0) act(() => roots.pop()?.unmount());
   document.body.replaceChildren();
+  setViewportSize(INITIAL_VIEWPORT.width, INITIAL_VIEWPORT.height);
 });
 
 describe("editor history panel", () => {
@@ -102,6 +109,13 @@ describe("editor history panel", () => {
 
     fire(entries[0], "keydown", new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     expect(onHistoryJump).toHaveBeenLastCalledWith(0);
+
+    onHistoryJump.mockClear();
+    const touchJump = holder.querySelectorAll<HTMLButtonElement>(".editor-history-touch-jump")[1];
+    expect(touchJump.textContent).toBe("跳转");
+    fire(touchJump, "click", new MouseEvent("click", { bubbles: true }));
+    expect(onHistoryJump).toHaveBeenCalledWith(1);
+    expect(holder.querySelectorAll<HTMLButtonElement>(".editor-history-touch-jump")[2].disabled).toBe(true);
   });
 
   it("announces an empty branch and blocks activation during a stroke or edit job", () => {
@@ -180,6 +194,77 @@ describe("editor history panel", () => {
     fire(handle, "pointerup", pointer("pointerup", 110, 510, 2));
     expect(history.classList.contains("is-docked")).toBe(true);
   });
+
+  it("captures one touch pointer and ends it cleanly on pointercancel", () => {
+    const { holder } = mount();
+    const panel = holder.querySelector<HTMLElement>(".workspace-panel");
+    const history = holder.querySelector<HTMLElement>(".editor-history-panel");
+    const handle = holder.querySelector<HTMLButtonElement>(".editor-history-handle");
+    if (!panel || !history || !handle) throw new Error("missing history panel");
+    panel.getBoundingClientRect = () => ({
+      x: 100, y: 50, left: 100, top: 50, right: 360, bottom: 700, width: 260, height: 650,
+      toJSON: () => ({}),
+    });
+    history.getBoundingClientRect = () => {
+      const left = Number.parseFloat(history.style.left) || 100;
+      const top = Number.parseFloat(history.style.top) || 500;
+      return {
+        x: left, y: top, left, top, right: left + 260, bottom: top + 200, width: 260, height: 200,
+        toJSON: () => ({}),
+      };
+    };
+    const captured = new Set<number>();
+    handle.setPointerCapture = vi.fn((pointerId) => captured.add(pointerId));
+    handle.hasPointerCapture = vi.fn((pointerId) => captured.has(pointerId));
+    handle.releasePointerCapture = vi.fn((pointerId) => { captured.delete(pointerId); });
+
+    fire(handle, "pointerdown", pointer("pointerdown", 110, 510, 7));
+    expect(handle.setPointerCapture).toHaveBeenCalledWith(7);
+    fire(handle, "pointermove", pointer("pointermove", 420, 220, 7));
+    const cancelledPosition = { left: history.style.left, top: history.style.top };
+    fire(handle, "pointercancel", pointer("pointercancel", 420, 220, 7));
+    expect(handle.releasePointerCapture).toHaveBeenCalledWith(7);
+
+    fire(handle, "pointermove", pointer("pointermove", 700, 100, 7));
+    expect({ left: history.style.left, top: history.style.top }).toEqual(cancelledPosition);
+  });
+
+  it("reclamps a floating panel after a phone orientation resize", () => {
+    setViewportSize(800, 600);
+    const { holder } = mount();
+    const history = holder.querySelector<HTMLElement>(".editor-history-panel");
+    const handle = holder.querySelector<HTMLElement>(".editor-history-handle");
+    if (!history || !handle) throw new Error("missing history panel");
+    history.getBoundingClientRect = () => {
+      const left = Number.parseFloat(history.style.left) || 100;
+      const top = Number.parseFloat(history.style.top) || 300;
+      const width = Number.parseFloat(history.style.width) || 260;
+      return {
+        x: left, y: top, left, top, right: left + width, bottom: top + 200, width, height: 200,
+        toJSON: () => ({}),
+      };
+    };
+
+    fire(handle, "keydown", new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    expect(history.classList.contains("is-floating")).toBe(true);
+
+    history.style.setProperty("--history-safe-area-top", "20px");
+    history.style.setProperty("--history-safe-area-right", "10px");
+    history.style.setProperty("--history-safe-area-bottom", "24px");
+    history.style.setProperty("--history-safe-area-left", "12px");
+    setViewportSize(320, 480);
+    fire(window, "resize", new Event("resize"));
+
+    expect(Number.parseFloat(history.style.left)).toBeGreaterThanOrEqual(20);
+    expect(Number.parseFloat(history.style.left) + Number.parseFloat(history.style.width)).toBeLessThanOrEqual(302);
+    expect(Number.parseFloat(history.style.top)).toBeGreaterThanOrEqual(28);
+    expect(Number.parseFloat(history.style.top) + 200).toBeLessThanOrEqual(448);
+
+    setViewportSize(180, 320);
+    fire(window, "resize", new Event("resize"));
+    expect(Number.parseFloat(history.style.width)).toBeLessThanOrEqual(142);
+    expect(Number.parseFloat(history.style.left) + Number.parseFloat(history.style.width)).toBeLessThanOrEqual(162);
+  });
 });
 
 describe("history panel drag geometry", () => {
@@ -194,6 +279,25 @@ describe("history panel drag geometry", () => {
       800,
       600,
     )).toEqual({ left: 8, top: 8, width: 784 });
+  });
+
+  it("honours visual viewport offsets and phone safe-area insets", () => {
+    expect(clampHistoryPanelPosition(
+      { left: -100, top: 900, width: 500, height: 200 },
+      320,
+      480,
+      8,
+      { top: 24, right: 12, bottom: 30, left: 16 },
+      5,
+      7,
+    )).toEqual({ left: 29, top: 249, width: 276 });
+    expect(clampHistoryPanelPosition(
+      { left: -100, top: -100, width: 300, height: 300 },
+      10,
+      10,
+      8,
+      { top: 20, right: 20, bottom: 20, left: 20 },
+    )).toEqual({ left: 9, top: 9, width: 1 });
   });
 
   it("snaps only when the floating panel returns near its bottom slot", () => {

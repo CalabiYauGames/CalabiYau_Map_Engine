@@ -201,7 +201,7 @@ function CameraPane({ settings, onPatch }: { settings: ViewerSettings; onPatch(v
     />
     <SliderRow
       label="视角灵敏度"
-      hint="右键拖动转动视角的速度倍数。"
+      hint="右键拖动或双指旋转视角时的速度倍数。"
       value={settings.pointerSensitivity}
       range={SETTING_RANGES.pointerSensitivity}
       format={(value) => `${value.toFixed(2)}×`}
@@ -580,11 +580,12 @@ function AboutPane({ fileSystemSupported, librariesMissing }: {
       <h3>操作说明</h3>
       <ul className="settings-keys">
         <li><span><kbd>右键</kbd>拖动</span><span>转动视角</span></li>
+        <li><span><kbd>双指</kbd>拖动 / 捏合 / 旋转</span><span>平移 / 推近拉远 / 转动视角</span></li>
         <li><span>{keys("camera-forward", "camera-left", "camera-backward", "camera-right")}</span><span>水平移动</span></li>
         <li><span>{keys("camera-up")} / {keys("camera-down")}</span><span>升高 / 降低</span></li>
         <li><span>{keys("camera-boost")}</span><span>加速移动</span></li>
         <li><span>滚轮</span><span>临时调整移动速度</span></li>
-        <li><span><kbd>左键</kbd>单击 / <kbd>中键</kbd>拖动或单击两点</span><span>选择单个 Actor / 区域选择</span></li>
+        <li><span><kbd>左键</kbd>或<kbd>单指</kbd>轻触 / <kbd>中键</kbd>拖动或单击两点</span><span>选择单个 Actor / 区域选择</span></li>
         <li><span>{keys("transform-translate")} / {keys("transform-rotate")} / {keys("transform-scale")}</span><span>变换器移动 / 旋转 / 缩放</span></li>
         <li><span><kbd>Ctrl</kbd> + <kbd>左键</kbd></span><span>涂装吸色；拖动变换器时临时关闭吸附</span></li>
         <li><span>{keys("viewer-focus")}</span><span>聚焦选中的 Actor</span></li>

@@ -8,11 +8,52 @@ const MIN_POLAR_ANGLE = 0.09;
 const MAX_POLAR_ANGLE = Math.PI - 0.09;
 const MIN_SPEED = 0.05;
 const MAX_SPEED = 500;
+const TOUCH_PAN_SPEED = 0.0025;
+const TOUCH_ZOOM_SPEED = 1.35;
 type CameraMotion = "forward" | "left" | "backward" | "right" | "up" | "down" | "boost";
 const MOTION_COMMANDS: readonly [ShortcutCommandId, CameraMotion][] = [
   ["camera-forward", "forward"], ["camera-left", "left"], ["camera-backward", "backward"],
   ["camera-right", "right"], ["camera-up", "up"], ["camera-down", "down"], ["camera-boost", "boost"],
 ];
+
+interface TouchPoint {
+  x: number;
+  y: number;
+}
+
+interface TouchGestureFrame {
+  centerX: number;
+  centerY: number;
+  distance: number;
+  angle: number;
+}
+
+export interface FreeCameraControllerCallbacks {
+  /** Return false once the first contact has become a committed scene drag. */
+  onTouchGestureStart?(): boolean | void;
+  onTouchGestureEnd?(): void;
+}
+
+function touchFrame(points: ReadonlyMap<number, TouchPoint>): TouchGestureFrame | null {
+  if (points.size !== 2) return null;
+  const [first, second] = [...points.values()];
+  const dx = second.x - first.x;
+  const dy = second.y - first.y;
+  return {
+    centerX: (first.x + second.x) / 2,
+    centerY: (first.y + second.y) / 2,
+    distance: Math.hypot(dx, dy),
+    angle: Math.atan2(dy, dx),
+  };
+}
+
+function angleDelta(from: number, to: number): number {
+  let delta = to - from;
+  while (delta > Math.PI) delta -= Math.PI * 2;
+  while (delta < -Math.PI) delta += Math.PI * 2;
+  return delta;
+}
+
 export class FreeCameraController {
   private readonly motions = new Set<CameraMotion>();
   private readonly motionByCode = new Map<string, CameraMotion>();
@@ -23,6 +64,14 @@ export class FreeCameraController {
   private readonly forward = new Vector3();
   private readonly right = new Vector3();
   private readonly motion = new Vector3();
+  private readonly touchUp = new Vector3();
+  private readonly touchPoints = new Map<number, TouchPoint>();
+  private touchGesture: TouchGestureFrame | null = null;
+  /** Remains true until every contact lifts, so one survivor never becomes a stray scene tap. */
+  private touchSequenceActive = false;
+  /** A recognized one-finger drag keeps its first pointer; every extra contact is swallowed. */
+  private touchSequenceBlocked = false;
+  private touchPrimaryId: number | null = null;
   private pointerId: number | null = null;
   private lastX = 0;
   private lastY = 0;
@@ -64,15 +113,57 @@ export class FreeCameraController {
   };
   private readonly onContextMenu = (event: MouseEvent) => event.preventDefault();
   private readonly onPointerDown = (event: PointerEvent) => {
+    if (event.pointerType === "touch") {
+      this.touchPoints.set(event.pointerId, { x: event.clientX, y: event.clientY });
+      if (this.touchPoints.size === 1) this.touchPrimaryId = event.pointerId;
+      this.capturePointer(event.pointerId);
+      if (!this.touchSequenceActive && !this.touchSequenceBlocked && this.touchPoints.size >= 2) {
+        if (this.callbacks.onTouchGestureStart?.() === false) {
+          // Gesture recognition is locked to the first finger once it has
+          // crossed scene slop. The new contact must still not become an edit.
+          this.touchSequenceBlocked = true;
+          this.touchGesture = null;
+        } else {
+          this.touchSequenceActive = true;
+          this.touchGesture = touchFrame(this.touchPoints);
+          // The scene may have released capture while cancelling its pending
+          // tap. Reclaim every live contact for the camera before it moves.
+          for (const pointerId of this.touchPoints.keys()) this.capturePointer(pointerId);
+        }
+      } else if (this.touchSequenceActive) {
+        this.touchGesture = touchFrame(this.touchPoints);
+      }
+      event.preventDefault();
+      if (this.touchSequenceActive || this.touchSequenceBlocked) event.stopImmediatePropagation();
+      return;
+    }
     if (event.button !== 2 || this.pointerId !== null) return;
     event.preventDefault();
     this.pointerId = event.pointerId;
     this.lastX = event.clientX;
     this.lastY = event.clientY;
     this.euler.setFromQuaternion(this.camera.quaternion);
-    this.element.setPointerCapture?.(event.pointerId);
+    this.capturePointer(event.pointerId);
   };
   private readonly onPointerMove = (event: PointerEvent) => {
+    if (event.pointerType === "touch") {
+      if (!this.touchPoints.has(event.pointerId)) return;
+      this.touchPoints.set(event.pointerId, { x: event.clientX, y: event.clientY });
+      if (this.touchSequenceBlocked) {
+        if (event.pointerId !== this.touchPrimaryId) {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+        }
+        return;
+      }
+      if (!this.touchSequenceActive) return;
+      const next = touchFrame(this.touchPoints);
+      if (this.touchGesture && next) this.applyTouchGesture(this.touchGesture, next);
+      this.touchGesture = next;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      return;
+    }
     if (event.pointerId !== this.pointerId) return;
     const deltaX = event.clientX - this.lastX;
     const deltaY = event.clientY - this.lastY;
@@ -85,6 +176,27 @@ export class FreeCameraController {
     this.camera.quaternion.setFromEuler(this.euler);
   };
   private readonly onPointerUp = (event: PointerEvent) => {
+    if (event.pointerType === "touch") {
+      const sceneOwned = this.touchSequenceBlocked && event.pointerId === this.touchPrimaryId;
+      const consumed = this.touchSequenceActive || (this.touchSequenceBlocked && !sceneOwned);
+      this.touchPoints.delete(event.pointerId);
+      this.releaseCapturedPointer(event.pointerId);
+      if (event.pointerId === this.touchPrimaryId) this.touchPrimaryId = null;
+      this.touchGesture = touchFrame(this.touchPoints);
+      if (consumed && this.touchPoints.size === 0) {
+        if (this.touchSequenceActive) this.callbacks.onTouchGestureEnd?.();
+      }
+      if (this.touchPoints.size === 0) {
+        this.touchSequenceActive = false;
+        this.touchSequenceBlocked = false;
+        this.touchPrimaryId = null;
+      }
+      if (consumed) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
+      return;
+    }
     if (event.pointerId !== this.pointerId) return;
     this.releasePointer(event.pointerId);
   };
@@ -93,21 +205,27 @@ export class FreeCameraController {
     this.speed = MathUtils.clamp(this.speed * Math.exp(-event.deltaY * 0.0015), MIN_SPEED, MAX_SPEED);
   };
 
-  constructor(private readonly camera: PerspectiveCamera, private readonly element: HTMLElement) {
+  constructor(
+    private readonly camera: PerspectiveCamera,
+    private readonly element: HTMLElement,
+    private readonly callbacks: FreeCameraControllerCallbacks = {},
+  ) {
     window.addEventListener("keydown", this.onKeyDown);
     window.addEventListener("keyup", this.onKeyUp);
     window.addEventListener("blur", this.clearKeys);
     document.addEventListener("visibilitychange", this.onVisibilityChange);
     element.addEventListener("contextmenu", this.onContextMenu);
-    element.addEventListener("pointerdown", this.onPointerDown);
-    element.addEventListener("pointermove", this.onPointerMove);
-    element.addEventListener("pointerup", this.onPointerUp);
-    element.addEventListener("pointercancel", this.onPointerUp);
+    // Capture phase lets the second finger stand down the scene's primary
+    // action before that same pointerdown could start another edit gesture.
+    element.addEventListener("pointerdown", this.onPointerDown, true);
+    element.addEventListener("pointermove", this.onPointerMove, true);
+    element.addEventListener("pointerup", this.onPointerUp, true);
+    element.addEventListener("pointercancel", this.onPointerUp, true);
     element.addEventListener("wheel", this.onWheel, { passive: false });
   }
 
   get currentSpeed(): number { return this.speed; }
-  get isDragging(): boolean { return this.pointerId !== null; }
+  get isDragging(): boolean { return this.pointerId !== null || this.touchSequenceActive; }
 
   /**
    * Reset the base travel speed.
@@ -172,20 +290,69 @@ export class FreeCameraController {
 
   dispose(): void {
     if (this.pointerId !== null) this.releasePointer(this.pointerId);
+    for (const pointerId of this.touchPoints.keys()) this.releaseCapturedPointer(pointerId);
+    this.touchPoints.clear();
+    this.touchGesture = null;
+    this.touchSequenceActive = false;
+    this.touchSequenceBlocked = false;
+    this.touchPrimaryId = null;
     window.removeEventListener("keydown", this.onKeyDown);
     window.removeEventListener("keyup", this.onKeyUp);
     window.removeEventListener("blur", this.clearKeys);
     document.removeEventListener("visibilitychange", this.onVisibilityChange);
     this.element.removeEventListener("contextmenu", this.onContextMenu);
-    this.element.removeEventListener("pointerdown", this.onPointerDown);
-    this.element.removeEventListener("pointermove", this.onPointerMove);
-    this.element.removeEventListener("pointerup", this.onPointerUp);
-    this.element.removeEventListener("pointercancel", this.onPointerUp);
+    this.element.removeEventListener("pointerdown", this.onPointerDown, true);
+    this.element.removeEventListener("pointermove", this.onPointerMove, true);
+    this.element.removeEventListener("pointerup", this.onPointerUp, true);
+    this.element.removeEventListener("pointercancel", this.onPointerUp, true);
     this.element.removeEventListener("wheel", this.onWheel);
   }
 
   private releasePointer(pointerId: number): void {
     this.pointerId = null;
-    if (this.element.hasPointerCapture?.(pointerId)) this.element.releasePointerCapture(pointerId);
+    this.releaseCapturedPointer(pointerId);
+  }
+
+  private capturePointer(pointerId: number): void {
+    try {
+      this.element.setPointerCapture?.(pointerId);
+    } catch {
+      // Older WebViews can reject capture while still delivering local moves.
+    }
+  }
+
+  private releaseCapturedPointer(pointerId: number): void {
+    try {
+      if (this.element.hasPointerCapture?.(pointerId)) this.element.releasePointerCapture(pointerId);
+    } catch {
+      // Cancellation can implicitly release capture before its event arrives.
+    }
+  }
+
+  /** Map the two-contact affine gesture onto this free camera's own semantics. */
+  private applyTouchGesture(previous: TouchGestureFrame, next: TouchGestureFrame): void {
+    const forward = this.camera.getWorldDirection(this.forward);
+    if (!Number.isFinite(forward.lengthSq()) || forward.lengthSq() < Number.EPSILON) forward.set(0, 0, -1);
+    else forward.normalize();
+    const right = this.right.crossVectors(forward, UP);
+    if (right.lengthSq() < Number.EPSILON) right.set(1, 0, 0);
+    else right.normalize();
+    const screenUp = this.touchUp.crossVectors(right, forward).normalize();
+    const panScale = Math.max(this.speed, 1) * TOUCH_PAN_SPEED;
+    this.camera.position.addScaledVector(right, -(next.centerX - previous.centerX) * panScale);
+    this.camera.position.addScaledVector(screenUp, (next.centerY - previous.centerY) * panScale);
+
+    if (previous.distance > 1 && next.distance > 1) {
+      const dolly = Math.log(next.distance / previous.distance) * Math.max(this.speed, 1) * TOUCH_ZOOM_SPEED;
+      this.camera.position.addScaledVector(forward, dolly);
+    }
+
+    const twist = angleDelta(previous.angle, next.angle);
+    if (twist !== 0) {
+      this.euler.setFromQuaternion(this.camera.quaternion);
+      this.euler.y -= twist * this.sensitivity;
+      this.euler.x = MathUtils.clamp(this.euler.x, Math.PI / 2 - MAX_POLAR_ANGLE, Math.PI / 2 - MIN_POLAR_ANGLE);
+      this.camera.quaternion.setFromEuler(this.euler);
+    }
   }
 }

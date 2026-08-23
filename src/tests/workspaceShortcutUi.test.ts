@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SourceDirectoryListing, SourceListResponse, SourceRoot } from "../api/contracts";
 import { listMapDirectory, listMaps } from "../api/listMaps";
 import { WorkspacePanel } from "../ui/WorkspacePanel";
+import { clampTreeMenuPlacement } from "../ui/workspace/TreeContextMenu";
 import { rootPathKey } from "../ui/workspace/sourceTree";
 import { useShortcutStore } from "../state/shortcutStore";
 
@@ -146,5 +147,141 @@ describe("workspace F2 routing", () => {
     act(() => row.dispatchEvent(newKey));
     expect(newKey.defaultPrevented).toBe(true);
     expect(holder.querySelector(".name-dialog input")).not.toBeNull();
+  });
+});
+
+describe("workspace tree row actions", () => {
+  it("opens the shared file menu from an explicit, keyboard-focusable button", async () => {
+    const holder = await mountPanel();
+    const more = holder.querySelector<HTMLButtonElement>('[aria-label="更多操作：alpha.data"]');
+    expect(more).not.toBeNull();
+    expect(more?.getAttribute("aria-haspopup")).toBe("menu");
+    expect(more?.tabIndex).toBe(0);
+
+    act(() => {
+      more?.focus();
+      more?.click();
+    });
+
+    expect(more?.getAttribute("aria-expanded")).toBe("true");
+    const menu = holder.querySelector<HTMLElement>('[role="menu"]');
+    expect(menu).not.toBeNull();
+    expect([...menu!.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent)).toEqual(expect.arrayContaining([
+      "打开地图",
+      "创建副本",
+      expect.stringContaining("重命名"),
+      expect.stringContaining("删除"),
+    ]));
+
+    const rename = [...menu!.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')]
+      .find((item) => item.textContent?.includes("重命名"));
+    act(() => rename?.click());
+    expect(holder.querySelector<HTMLInputElement>('.name-dialog input')?.value).toBe("alpha.data");
+  });
+
+  it("keeps the desktop context-menu path working on the clicked row", async () => {
+    const holder = await mountPanel();
+    const row = holder.querySelector<HTMLButtonElement>(".tree-row--file");
+    const event = new MouseEvent("contextmenu", {
+      bubbles: true,
+      cancelable: true,
+      button: 2,
+      clientX: 120,
+      clientY: 80,
+    });
+    act(() => row?.dispatchEvent(event));
+
+    expect(event.defaultPrevented).toBe(true);
+    expect(row?.classList.contains("is-selected")).toBe(true);
+    expect(holder.querySelector('[role="menu"]')).not.toBeNull();
+  });
+
+  it("keeps a short-screen menu open while its own scroll container moves", async () => {
+    const holder = await mountPanel();
+    const more = holder.querySelector<HTMLButtonElement>('[aria-label="更多操作：alpha.data"]');
+    act(() => more?.click());
+    const menu = holder.querySelector<HTMLElement>('[role="menu"]');
+    expect(menu).not.toBeNull();
+
+    act(() => menu?.dispatchEvent(new Event("scroll")));
+    expect(holder.querySelector('[role="menu"]')).toBe(menu);
+
+    const tree = holder.querySelector<HTMLElement>(".workspace-tree");
+    act(() => tree?.dispatchEvent(new Event("scroll")));
+    expect(holder.querySelector('[role="menu"]')).toBeNull();
+  });
+
+  it("returns keyboard focus to the more-actions button after Escape", async () => {
+    const holder = await mountPanel();
+    const more = holder.querySelector<HTMLButtonElement>('[aria-label="更多操作：alpha.data"]');
+    act(() => {
+      more?.focus();
+      more?.click();
+    });
+    expect(document.activeElement?.getAttribute("role")).toBe("menuitem");
+
+    const event = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    act(() => window.dispatchEvent(event));
+    expect(event.defaultPrevented).toBe(true);
+    expect(holder.querySelector('[role="menu"]')).toBeNull();
+    expect(document.activeElement).toBe(more);
+  });
+
+  it("closes on Tab from the roving menu and returns focus to its trigger", async () => {
+    const holder = await mountPanel();
+    const more = holder.querySelector<HTMLButtonElement>('[aria-label="更多操作：alpha.data"]');
+    act(() => more?.click());
+    const menu = holder.querySelector<HTMLElement>('[role="menu"]');
+    const menuItems = [...(menu?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? [])];
+    expect(menuItems.filter((item) => item.tabIndex === 0)).toHaveLength(1);
+
+    act(() => menu?.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true })));
+    expect(holder.querySelector('[role="menu"]')).toBeNull();
+    expect(document.activeElement).toBe(more);
+  });
+});
+
+describe("workspace tree menu geometry", () => {
+  it("clamps inside visual viewport offsets and every safe-area inset", () => {
+    expect(clampTreeMenuPlacement(
+      { x: 300, y: 190 },
+      { width: 178, height: 300 },
+      { left: 5, top: 7, width: 320, height: 200 },
+      { top: 20, right: 12, bottom: 30, left: 16 },
+    )).toEqual({ left: 131, top: 31, maxWidth: 284, maxHeight: 142 });
+  });
+
+  it("shrinks an oversized menu into an extremely narrow visual viewport", () => {
+    expect(clampTreeMenuPlacement(
+      { x: -100, y: -100 },
+      { width: 500, height: 500 },
+      { left: 11, top: 13, width: 180, height: 120 },
+    )).toEqual({ left: 15, top: 17, maxWidth: 172, maxHeight: 112 });
+  });
+
+  it("applies the narrowed visual viewport width to the mounted menu", async () => {
+    const descriptor = Object.getOwnPropertyDescriptor(window, "visualViewport");
+    const viewport = {
+      offsetLeft: 11,
+      offsetTop: 13,
+      width: 180,
+      height: 120,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    };
+    Object.defineProperty(window, "visualViewport", { configurable: true, value: viewport });
+    try {
+      const holder = await mountPanel();
+      const more = holder.querySelector<HTMLButtonElement>('[aria-label="更多操作：alpha.data"]');
+      act(() => more?.click());
+
+      const menu = holder.querySelector<HTMLElement>('[role="menu"]');
+      expect(menu?.style.left).toBe("15px");
+      expect(menu?.style.minWidth).toBe("172px");
+      expect(menu?.style.maxWidth).toBe("172px");
+    } finally {
+      if (descriptor) Object.defineProperty(window, "visualViewport", descriptor);
+      else Reflect.deleteProperty(window, "visualViewport");
+    }
   });
 });

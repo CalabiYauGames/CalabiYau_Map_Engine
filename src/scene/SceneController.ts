@@ -85,6 +85,7 @@ import { EditableActorOverlay } from "./actors/EditableActorOverlay";
 import { FreeActorBVH } from "./actors/FreeActorBVH";
 import { advanceActorTime, clearSceneDepth, setSceneDepth } from "./actors/ActorMaterial";
 import { FreeCameraController } from "./camera/FreeCameraController";
+import { PrimaryTouchArbiter, type PrimaryPointerInput } from "./camera/touchPrimary";
 import { boundsToBox, fitClipPlanes, homeCameraPose, type CameraPose } from "./camera/frameBounds";
 import { createRenderer } from "./createRenderer";
 import { EditGizmos, orderedLinkSegments, type HoverTone, type PairLinkSegment } from "./edit/EditGizmos";
@@ -167,6 +168,8 @@ const NO_MODIFIERS: EditModifiers = { shift: false, ctrl: false, alt: false, rep
 const MENU_SLOP_PIXELS = 4;
 /** A held right button belongs to camera control even when the pointer stays still. */
 const MENU_CLICK_LIMIT_MS = 500;
+/** A touch can wobble this far and remain a tap while a second contact is still possible. */
+const TOUCH_ACTION_SLOP_PIXELS = 6;
 
 /** Convert a scene-space face normal to the grid axis its brush plane pins. */
 function brushPlaneAxis(normal: { x: number; y: number; z: number }): 0 | 1 | 2 {
@@ -332,6 +335,18 @@ interface PointRegion {
   target: "cell" | "hitCell";
 }
 
+function primaryPointerInput(event: PointerEvent): PrimaryPointerInput {
+  return {
+    pointerId: event.pointerId,
+    clientX: event.clientX,
+    clientY: event.clientY,
+    shiftKey: event.shiftKey,
+    ctrlKey: event.ctrlKey,
+    metaKey: event.metaKey,
+    altKey: event.altKey,
+  };
+}
+
 interface SelectionPreviewEntry {
   box: Box3;
   /** Mode-3 starting scale in scene axes; null means ordinary floating scale. */
@@ -478,6 +493,8 @@ export class SceneController {
   private pointRegion: PointRegion | null = null;
   /** The pointer a gesture captured, so a drag ends wherever it ends. */
   private pointerId: number | null = null;
+  /** Holds a first touch inside tap slop while a possible second contact is still reversible. */
+  private readonly touchPrimary = new PrimaryTouchArbiter(TOUCH_ACTION_SLOP_PIXELS);
   /** The selection, as a set, so a press can tell whether it landed on one. */
   private selectedIds = new Set<number>();
   /** Original boxes plus each actor's persistence constraint for scale preview. */
@@ -521,6 +538,13 @@ export class SceneController {
   private readonly scratchPoint = new Vector3();
   private readonly scratchQuaternion = new Quaternion();
   private readonly hoverBox = new Box3();
+  private readonly onTouchCameraStart = (): boolean => {
+    if (this.gesture || this.pointerId !== null || !this.touchPrimary.claimCamera()) return false;
+    this.pendingPointer = null;
+    this.menuPress = null;
+    this.releasePointer();
+    return true;
+  };
   private readonly onPointerDown = (event: PointerEvent) => {
     // Region selection is a middle-button gesture, independent of the armed
     // tool. A drag commits on release; a click fixes one corner for the next
@@ -578,6 +602,13 @@ export class SceneController {
       event.stopImmediatePropagation();
       return;
     }
+    if (event.pointerType === "touch" && event.button === 0) {
+      event.preventDefault();
+      if (this.gesture || this.pointerId !== null || this.controls.isDragging) return;
+      if (!this.touchPrimary.begin(primaryPointerInput(event))) return;
+      this.renderer.domElement.setPointerCapture?.(event.pointerId);
+      return;
+    }
     if (event.button !== 0) {
       // The right button belongs to the camera, which turns the view for as
       // long as it is held. Where it went down is remembered so the way up can
@@ -587,25 +618,30 @@ export class SceneController {
         : null;
       return;
     }
+    this.beginPrimary(primaryPointerInput(event));
+  };
+
+  /** Begin the existing primary action once a touch has proved it is not a two-finger camera gesture. */
+  private beginPrimary(input: PrimaryPointerInput, capturePointer = true): void {
     if (!this.editing) {
-      this.pick(event);
+      this.pick(input);
       return;
     }
-    this.pendingPointer = { x: event.clientX, y: event.clientY };
-    this.pointerLocked = event.ctrlKey || event.metaKey;
+    this.pendingPointer = { x: input.clientX, y: input.clientY };
+    this.pointerLocked = input.ctrlKey || input.metaKey;
     const hit = this.resolveHover();
     const modifiers: EditModifiers = {
-      shift: event.shiftKey,
-      ctrl: event.ctrlKey || event.metaKey,
-      alt: event.altKey,
+      shift: input.shiftKey,
+      ctrl: input.ctrlKey || input.metaKey,
+      alt: input.altKey,
       repeat: false,
     };
     // A transformer handle outranks everything, including a region face. It is
     // the smallest target on screen and the one deliberately aimed at, so a
     // press that found one can only mean it.
     if (this.hoveredHandle && this.transformOrigin) {
-      this.renderer.domElement.setPointerCapture?.(event.pointerId);
-      this.pointerId = event.pointerId;
+      if (capturePointer) this.renderer.domElement.setPointerCapture?.(input.pointerId);
+      this.pointerId = input.pointerId;
       // The camera's forward, for the handles whose plane has to face the eye.
       this.camera.getWorldDirection(this.scratchNormal);
       const drag = new GizmoDrag(
@@ -627,9 +663,9 @@ export class SceneController {
     // screen and was put there deliberately, so a press on one can only mean
     // "push this face" -- there is nothing else it could plausibly be.
     if (this.hoveredFace && this.regionBox) {
-      this.renderer.domElement.setPointerCapture?.(event.pointerId);
-      this.pointerId = event.pointerId;
-      this.gesture = this.beginFace(this.regionBox, this.hoveredFace, event.clientX, event.clientY, modifiers);
+      if (capturePointer) this.renderer.domElement.setPointerCapture?.(input.pointerId);
+      this.pointerId = input.pointerId;
+      this.gesture = this.beginFace(this.regionBox, this.hoveredFace, input.clientX, input.clientY, modifiers);
       this.refreshRegionBox();
       return;
     }
@@ -640,8 +676,8 @@ export class SceneController {
     // pointer happens to be over the canvas: a box dragged out past the edge of
     // the viewport is an ordinary thing to do, and without this it would either
     // never be applied or still be armed on the way back in.
-    this.renderer.domElement.setPointerCapture?.(event.pointerId);
-    this.pointerId = event.pointerId;
+    if (capturePointer) this.renderer.domElement.setPointerCapture?.(input.pointerId);
+    this.pointerId = input.pointerId;
 
     if (this.dragMode === "single") {
       if (hit) this.callbacks.onEditPick?.(hit, modifiers);
@@ -667,14 +703,30 @@ export class SceneController {
     }
     if (!hit) return;
     const anchor = this.targetCell(hit);
-    const stroke = new Stroke(anchor, this.hitNormal, event.clientX, event.clientY);
+    const stroke = new Stroke(anchor, this.hitNormal, input.clientX, input.clientY);
     this.gesture = { kind: "stroke", stroke, modifiers: { ...modifiers, repeat: true } };
     // Announced before the first edit rather than after, so that everything the
     // stroke does lands inside the one undo step the app opens for it.
     this.callbacks.onEditDrag?.({ kind: "stroke", cell: [...anchor], planeAxis: stroke.axis });
     this.callbacks.onEditPick?.(hit, modifiers);
-  };
+  }
   private readonly onPointerMove = (event: PointerEvent) => {
+    if (this.pointerId !== null && event.pointerId !== this.pointerId) return;
+    if (event.pointerType === "touch") {
+      const touchMove = this.touchPrimary.move(event.pointerId, event.clientX, event.clientY);
+      if (touchMove !== "ignored") {
+        const current = { x: event.clientX, y: event.clientY };
+        this.pendingPointer = current;
+        this.pointerLocked = event.ctrlKey || event.metaKey;
+        if (touchMove === "pending") return;
+        // Resolve the press at the contact's actual starting point, then hand
+        // the newest position to the once-per-frame gesture advance.
+        this.pendingPointer = { x: touchMove.input.clientX, y: touchMove.input.clientY };
+        this.beginPrimary(touchMove.input);
+        this.pendingPointer = current;
+        return;
+      }
+    }
     this.pendingPointer = { x: event.clientX, y: event.clientY };
     if (this.menuPress) {
       this.menuPress.moved ||= Math.abs(event.clientX - this.menuPress.x) > MENU_SLOP_PIXELS
@@ -708,6 +760,16 @@ export class SceneController {
     this.applyRegionFace(resizeFace(this.regionBox, face, step, this.mapGrid));
   };
   private readonly onPointerUp = (event: PointerEvent) => {
+    if (event.pointerType === "touch") {
+      const touchEnd = this.touchPrimary.end(event.pointerId);
+      if (touchEnd !== "ignored" && touchEnd.kind === "tap") {
+        this.pendingPointer = { x: touchEnd.input.clientX, y: touchEnd.input.clientY };
+        // Pointerup has already ended implicit capture; the tap is committed
+        // synchronously here and needs no new capture that the browser rejects.
+        this.beginPrimary(touchEnd.input, false);
+        this.pendingPointer = { x: event.clientX, y: event.clientY };
+      }
+    }
     // Pointer Events reports mouse release only when the last held button goes
     // up. Once a gesture owns this pointer, that release ends it regardless of
     // which button happened to be the last one in a multi-button chord.
@@ -775,6 +837,9 @@ export class SceneController {
   };
   private readonly onPointerCancel = (event: PointerEvent) => {
     this.menuPress = null;
+    if (this.touchPrimary.cancel(event.pointerId)) {
+      this.pendingPointer = null;
+    }
     if (this.pointerId !== null && event.pointerId !== this.pointerId) return;
     this.releasePointer();
     if (!this.gesture) return;
@@ -854,7 +919,9 @@ export class SceneController {
     this.navmesh = new NavMeshLayer(this.scene);
     this.grid = new GridLayer(this.scene);
     this.axes = new AxesLayer(this.scene);
-    this.controls = new FreeCameraController(this.camera, this.renderer.domElement);
+    this.controls = new FreeCameraController(this.camera, this.renderer.domElement, {
+      onTouchGestureStart: this.onTouchCameraStart,
+    });
     // A centred unit cube, positioned and sized per selection from the picked
     // asset's own bounds. Assets stopped being uniform boxes once real geometry
     // arrived, so a fixed outline no longer matches what is on screen.
@@ -947,7 +1014,9 @@ export class SceneController {
     // A radiance map belongs to the context that produced it, so the old one
     // dies with the old renderer.
     this.applyEnvironment();
-    this.controls = new FreeCameraController(this.camera, this.renderer.domElement);
+    this.controls = new FreeCameraController(this.camera, this.renderer.domElement, {
+      onTouchGestureStart: this.onTouchCameraStart,
+    });
     // The ceiling on anisotropy belongs to the renderer, so it is re-read here.
     if (this.textures) this.applyAnisotropy(this.textures);
     if (this.environmentLibrary) this.sharpen(this.environmentLibrary.byPath);
@@ -1791,6 +1860,7 @@ export class SceneController {
   /** Abandon a gesture whose canvas is about to disappear. */
   private abortGesture(): void {
     this.menuPress = null;
+    this.touchPrimary.clear();
     this.releasePointer();
     const hadPointRegion = this.pointRegion !== null;
     this.pointRegion = null;
@@ -2806,7 +2876,7 @@ export class SceneController {
     this.controls.placeAt(new Vector3(...position), new Vector3(...target));
   }
 
-  private pick(event: PointerEvent): void {
+  private pick(event: Pick<PrimaryPointerInput, "clientX" | "clientY">): void {
     if (!this.actorBuffer || this.controls.isDragging) return;
     const rect = this.renderer.domElement.getBoundingClientRect();
     this.pointer.set(((event.clientX - rect.left) / rect.width) * 2 - 1, -((event.clientY - rect.top) / rect.height) * 2 + 1);

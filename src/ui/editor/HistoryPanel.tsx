@@ -14,6 +14,13 @@ const DOCK_SNAP_DISTANCE = 32;
 const DRAG_THRESHOLD = 3;
 const KEYBOARD_MOVE = 16;
 
+export interface HistoryPanelSafeArea {
+  top: number;
+  right: number;
+  bottom: number;
+  left: number;
+}
+
 export interface HistoryPanelBounds {
   left: number;
   top: number;
@@ -27,19 +34,56 @@ export interface HistoryPanelPosition {
   width: number;
 }
 
+function viewportSpan(
+  origin: number,
+  size: number,
+  startInset: number,
+  endInset: number,
+  margin: number,
+): { start: number; end: number } {
+  const safeSize = Math.max(1, size);
+  const viewportEnd = origin + safeSize;
+  const start = Math.min(
+    viewportEnd - 1,
+    Math.max(origin, origin + Math.max(0, startInset) + Math.max(0, margin)),
+  );
+  const end = Math.max(
+    start + 1,
+    Math.min(viewportEnd, viewportEnd - Math.max(0, endInset) - Math.max(0, margin)),
+  );
+  return { start, end };
+}
+
 export function clampHistoryPanelPosition(
   bounds: HistoryPanelBounds,
   viewportWidth: number,
   viewportHeight: number,
   margin = VIEWPORT_MARGIN,
+  safeArea: Partial<HistoryPanelSafeArea> = {},
+  viewportLeft = 0,
+  viewportTop = 0,
 ): HistoryPanelPosition {
-  const usableWidth = Math.max(1, viewportWidth - margin * 2);
-  const usableHeight = Math.max(1, viewportHeight - margin * 2);
+  const horizontal = viewportSpan(
+    viewportLeft,
+    viewportWidth,
+    safeArea.left ?? 0,
+    safeArea.right ?? 0,
+    margin,
+  );
+  const vertical = viewportSpan(
+    viewportTop,
+    viewportHeight,
+    safeArea.top ?? 0,
+    safeArea.bottom ?? 0,
+    margin,
+  );
+  const usableWidth = horizontal.end - horizontal.start;
+  const usableHeight = vertical.end - vertical.start;
   const width = Math.min(Math.max(1, bounds.width), usableWidth);
   const height = Math.min(Math.max(1, bounds.height), usableHeight);
   return {
-    left: Math.max(margin, Math.min(bounds.left, viewportWidth - width - margin)),
-    top: Math.max(margin, Math.min(bounds.top, viewportHeight - height - margin)),
+    left: Math.max(horizontal.start, Math.min(bounds.left, horizontal.end - width)),
+    top: Math.max(vertical.start, Math.min(bounds.top, vertical.end - height)),
     width,
   };
 }
@@ -59,6 +103,7 @@ interface DragState {
   clientY: number;
   bounds: HistoryPanelBounds;
   dockTarget: HistoryPanelPosition;
+  target: HTMLButtonElement;
 }
 
 export interface HistoryPanelProps {
@@ -89,12 +134,73 @@ function dockTarget(panel: DOMRect, height: number): HistoryPanelPosition {
   return { left: panel.left, top: panel.bottom - height, width: panel.width };
 }
 
+function cssPixels(style: CSSStyleDeclaration, property: string): number {
+  const value = Number.parseFloat(style.getPropertyValue(property));
+  return Number.isFinite(value) ? Math.max(0, value) : 0;
+}
+
+function safeAreaInsets(element: Element | null): HistoryPanelSafeArea {
+  const style = window.getComputedStyle(element ?? document.documentElement);
+  return {
+    top: cssPixels(style, "--history-safe-area-top"),
+    right: cssPixels(style, "--history-safe-area-right"),
+    bottom: cssPixels(style, "--history-safe-area-bottom"),
+    left: cssPixels(style, "--history-safe-area-left"),
+  };
+}
+
+function viewportMetrics(): {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+} {
+  const viewport = window.visualViewport;
+  return viewport
+    ? {
+      left: viewport.offsetLeft,
+      top: viewport.offsetTop,
+      width: viewport.width,
+      height: viewport.height,
+    }
+    : { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight };
+}
+
+function releaseDragCapture(drag: DragState): void {
+  try {
+    if (drag.target.hasPointerCapture?.(drag.pointerId) === false) return;
+    drag.target.releasePointerCapture?.(drag.pointerId);
+  } catch {
+    // Pointer capture may already have been released by pointercancel or removal.
+  }
+}
+
 /** The retained undo/redo branch, docked in the editor or floating over the viewport. */
 export function HistoryPanel(props: HistoryPanelProps) {
   const descriptionId = useId();
   const rootRef = useRef<HTMLElement>(null);
   const dragRef = useRef<DragState | null>(null);
   const [floating, setFloating] = useState<HistoryPanelPosition | null>(null);
+
+  const clampToViewport = (bounds: HistoryPanelBounds): HistoryPanelPosition => {
+    const viewport = viewportMetrics();
+    return clampHistoryPanelPosition(
+      bounds,
+      viewport.width,
+      viewport.height,
+      VIEWPORT_MARGIN,
+      safeAreaInsets(rootRef.current),
+      viewport.left,
+      viewport.top,
+    );
+  };
+
+  const finishDrag = (pointerId?: number): void => {
+    const drag = dragRef.current;
+    if (!drag || (pointerId !== undefined && drag.pointerId !== pointerId)) return;
+    dragRef.current = null;
+    releaseDragCapture(drag);
+  };
 
   const currentBounds = (): HistoryPanelBounds | null => {
     const bounds = rootRef.current?.getBoundingClientRect();
@@ -109,25 +215,34 @@ export function HistoryPanel(props: HistoryPanelProps) {
   const floatAt = (left: number, top: number): void => {
     const bounds = currentBounds();
     if (!bounds) return;
-    setFloating(clampHistoryPanelPosition(
-      { ...bounds, left, top },
-      window.innerWidth,
-      window.innerHeight,
-    ));
+    setFloating(clampToViewport({ ...bounds, left, top }));
   };
 
   useEffect(() => {
-    const onResize = (): void => setFloating((current) => {
-      if (!current) return null;
-      const height = rootRef.current?.getBoundingClientRect().height ?? 1;
-      return clampHistoryPanelPosition(
-        { ...current, height },
-        window.innerWidth,
-        window.innerHeight,
-      );
-    });
+    const viewport = window.visualViewport;
+    const onResize = (): void => {
+      finishDrag();
+      setFloating((current) => {
+        if (!current) return null;
+        const bounds = rootRef.current?.getBoundingClientRect();
+        return clampToViewport({
+          ...current,
+          width: bounds?.width ?? current.width,
+          height: bounds?.height ?? 1,
+        });
+      });
+    };
     window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
+    window.addEventListener("orientationchange", onResize);
+    viewport?.addEventListener("resize", onResize);
+    viewport?.addEventListener("scroll", onResize);
+    return () => {
+      finishDrag();
+      window.removeEventListener("resize", onResize);
+      window.removeEventListener("orientationchange", onResize);
+      viewport?.removeEventListener("resize", onResize);
+      viewport?.removeEventListener("scroll", onResize);
+    };
   }, []);
 
   const style: CSSProperties | undefined = floating
@@ -148,18 +263,24 @@ export function HistoryPanel(props: HistoryPanelProps) {
         aria-describedby={descriptionId}
         title={floating ? "拖动面板；按 Home 或 Escape 停靠到底部" : "拖动历史记录到任意位置"}
         onPointerDown={(event) => {
-          if (event.button !== 0) return;
+          if (event.button !== 0 || event.isPrimary === false || dragRef.current) return;
           const bounds = currentBounds();
           const panel = props.dockRef.current?.getBoundingClientRect();
           if (!bounds || !panel) return;
+          const target = event.currentTarget;
           dragRef.current = {
             pointerId: event.pointerId,
             clientX: event.clientX,
             clientY: event.clientY,
             bounds,
             dockTarget: dockTarget(panel, bounds.height),
+            target,
           };
-          event.currentTarget.setPointerCapture?.(event.pointerId);
+          try {
+            target.setPointerCapture?.(event.pointerId);
+          } catch {
+            // Continue while the pointer remains over the handle on older WebViews.
+          }
           event.preventDefault();
         }}
         onPointerMove={(event) => {
@@ -168,19 +289,24 @@ export function HistoryPanel(props: HistoryPanelProps) {
           const dx = event.clientX - drag.clientX;
           const dy = event.clientY - drag.clientY;
           if (Math.hypot(dx, dy) < DRAG_THRESHOLD) return;
+          const viewport = viewportMetrics();
           const next = clampHistoryPanelPosition(
             { ...drag.bounds, left: drag.bounds.left + dx, top: drag.bounds.top + dy },
-            window.innerWidth,
-            window.innerHeight,
+            viewport.width,
+            viewport.height,
+            VIEWPORT_MARGIN,
+            safeAreaInsets(rootRef.current),
+            viewport.left,
+            viewport.top,
           );
           setFloating(shouldDockHistoryPanel(next, drag.dockTarget) ? null : next);
+          event.preventDefault();
         }}
-        onPointerUp={(event) => {
-          if (dragRef.current?.pointerId !== event.pointerId) return;
-          dragRef.current = null;
-          event.currentTarget.releasePointerCapture?.(event.pointerId);
+        onPointerUp={(event) => finishDrag(event.pointerId)}
+        onPointerCancel={(event) => finishDrag(event.pointerId)}
+        onLostPointerCapture={(event) => {
+          if (dragRef.current?.pointerId === event.pointerId) dragRef.current = null;
         }}
-        onLostPointerCapture={() => { dragRef.current = null; }}
         onKeyDown={(event) => {
           if ((event.key === "Home" || event.key === "Escape") && floating) {
             event.preventDefault();
@@ -215,7 +341,7 @@ export function HistoryPanel(props: HistoryPanelProps) {
     </div>
 
     <p className="visually-hidden" id={descriptionId}>
-      拖动此标题可移动面板；方向键移动，Home 或 Escape 停靠。双击历史状态，或聚焦后按 Enter 跳转。
+      拖动此标题可移动面板；方向键移动，Home 或 Escape 停靠。桌面端双击历史状态，或聚焦后按 Enter 跳转；触屏可轻触每行右侧的跳转按钮。
     </p>
 
     <dl className="editor-counts">
@@ -258,6 +384,13 @@ export function HistoryPanel(props: HistoryPanelProps) {
               </span>
               {current ? <span className="editor-history-current">当前</span> : null}
             </button>
+            <button
+              type="button"
+              className="editor-history-touch-jump"
+              disabled={blocked}
+              aria-label={current ? `${entry.label}，当前状态` : `跳转到${entry.label}`}
+              onClick={activate}
+            >{current ? "当前" : "跳转"}</button>
           </li>;
         })}
       </ol>}

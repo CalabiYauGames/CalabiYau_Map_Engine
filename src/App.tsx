@@ -906,7 +906,7 @@ export function App() {
   useEffect(() => () => { sourceBrowseAbortRef.current?.abort(); }, []);
 
   useEffect(() => {
-    const narrowViewport = window.matchMedia("(max-width: 820px)");
+    const narrowViewport = window.matchMedia("(max-width: 900px)");
     const closePanelsForNarrowViewport = () => {
       if (!narrowViewport.matches) return;
       setWorkspaceOpen(false);
@@ -3170,6 +3170,12 @@ export function App() {
         onShowPanel={showPanel}
         onToggleSettings={() => setSettingsOpen(!settingsOpen)}
       />
+      {workspaceOpen ? <button
+        className="workspace-drawer-scrim"
+        type="button"
+        aria-label="关闭侧边面板"
+        onClick={() => setWorkspaceOpen(false)}
+      /> : null}
       {workspaceOpen && panelView === "maps" ? <WorkspacePanel
         entries={workspaceEntries}
         activeSceneKey={currentMap?.sceneKey ?? null}
