@@ -204,6 +204,12 @@ input, textarea, .mono, .inspector-section dd, .settings-facts dd { user-select:
 .viewport-shortcut-help:hover { background: #29373d; color: #eff8f7; }
 .viewport-shortcut-help:focus-visible { outline: 2px solid #6fcfc2; outline-offset: -2px; }
 .viewport-shortcut kbd, .viewport-shortcut-help kbd { min-width: 16px; padding: 0 4px; font-size: 10px; }
+.mobile-fullscreen-guide { position: absolute; z-index: 8; top: 12px; left: 50%; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 10px; align-items: center; width: min(620px, calc(100% - 24px)); padding: 10px; transform: translateX(-50%); border: 1px solid #4a5b62; border-radius: 7px; background: rgb(20 29 34 / 96%); box-shadow: 0 8px 24px rgb(0 0 0 / 42%); color: #dce8e9; }
+.mobile-fullscreen-guide-icon { display: inline-grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; background: #24443f; color: #8ce0d4; }
+.mobile-fullscreen-guide-copy { display: grid; gap: 2px; min-width: 0; }
+.mobile-fullscreen-guide-copy strong { color: #eaf7f5; font-size: 12px; }
+.mobile-fullscreen-guide-copy > span { color: #96aaae; font-size: 10.5px; line-height: 1.45; }
+.mobile-fullscreen-guide .primary-command { width: auto; min-height: 36px; white-space: nowrap; }
 .viewport-dock--transform { bottom: 54px; max-width: calc(100% - 24px); }
 
 /* Keyboard reference: sections are plain bands in a dense two-column list,
@@ -967,6 +973,8 @@ kbd { display: inline-block; min-width: 18px; padding: 1px 5px; border: 1px soli
   .viewport-shortcut:nth-child(n+2) { display: none; }
   .viewport-shortcut { padding: 0 5px; }
   .viewport-shortcut-help { padding: 0 6px; }
+  .mobile-fullscreen-guide { top: 8px; grid-template-columns: auto minmax(0, 1fr); width: calc(100% - 16px); }
+  .mobile-fullscreen-guide .primary-command { grid-column: 1 / -1; width: 100%; }
   .viewport-dock--transform { right: 8px; bottom: 50px; max-width: calc(100% - 16px); overflow-x: auto; }
   .viewport-stage:not(:has(.viewport-shortcuts)) .viewport-dock { bottom: 8px; }
   .viewport-stage:not(:has(.viewport-shortcuts)):has(.viewport-dock:not(.viewport-dock--transform)) .viewport-dock--transform { bottom: 48px; }

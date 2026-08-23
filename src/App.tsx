@@ -88,6 +88,7 @@ import { installKeyboardLock, viewportKeyboardBlocked } from "./ui/keyboardGuard
 import { LoadingState } from "./ui/LoadingState";
 import { MapTabs } from "./ui/MapTabs";
 import { MapSettingsDialog } from "./ui/MapSettingsDialog";
+import { MobileFullscreenGuide } from "./ui/MobileFullscreenGuide";
 import { OpenMapDialog } from "./ui/OpenMapDialog";
 import { SceneViewport } from "./ui/SceneViewport";
 import { SettingsDialog } from "./ui/SettingsDialog";
@@ -3242,6 +3243,7 @@ export function App() {
         />
         <div className="viewport-stage">
           <SceneViewport controllerRef={controllerRef} callbacks={callbacks} />
+          <MobileFullscreenGuide />
           <LoadingState phase={phase} onCancel={cancelActiveLoad} />
           {/* Only while the viewport really is empty: opening anything at all,
               including a different map, answers the question it asks. */}

@@ -129,7 +129,21 @@ function subscribeInputInterfaceMode(onStoreChange: () => void): () => void {
   };
 }
 
+function subscribeDefaultInputInterfaceMode(onStoreChange: () => void): () => void {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return () => undefined;
+  const media = Object.values(INPUT_INTERFACE_QUERIES).map((query) => window.matchMedia(query));
+  for (const query of media) query.addEventListener?.("change", onStoreChange);
+  return () => {
+    for (const query of media) query.removeEventListener?.("change", onStoreChange);
+  };
+}
+
 /** React bridge shared by every visible hint and the root CSS mode attribute. */
 export function useInputInterfaceMode(): InputInterfaceMode {
   return useSyncExternalStore(subscribeInputInterfaceMode, currentInputInterfaceMode, () => "desktop");
+}
+
+/** Capability-only device default, for features that must never target a hybrid PC. */
+export function useDefaultInputInterfaceMode(): InputInterfaceMode {
+  return useSyncExternalStore(subscribeDefaultInputInterfaceMode, defaultInputInterfaceMode, () => "desktop");
 }
