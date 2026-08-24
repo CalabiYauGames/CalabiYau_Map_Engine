@@ -1471,6 +1471,20 @@ export class SceneController {
     return this.gesture !== null || this.pointRegion !== null;
   }
 
+  /**
+   * Whether held camera movement may advance in the current edit interaction.
+   *
+   * A region is only a preview until release, and its pointer ray is resolved
+   * again after every camera step, so moving around while drawing it is both
+   * safe and necessary for reaching cells outside the original view. The
+   * waiting half of a two-click region has no held gesture and is allowed by
+   * the same null case. Every other gesture either edits continuously or owns
+   * geometry relative to the camera, so it keeps the previous movement lock.
+   */
+  private cameraMovementEnabled(): boolean {
+    return this.gesture === null || this.gesture.kind === "region";
+  }
+
   /** Cancel only the first point, restoring any standing box it replaced visually. */
   cancelPointRegion(): boolean {
     if (!this.pointRegion) return false;
@@ -3197,7 +3211,7 @@ export class SceneController {
     if (this.disposed) return;
     this.animationFrame = requestAnimationFrame(this.animate);
     const delta = Math.min(this.clock.getDelta(), 0.05);
-    this.controls.update(delta, this.gesture === null);
+    this.controls.update(delta, this.cameraMovementEnabled());
     // The renderer would settle these on its way into the frame, but the culler
     // has to see where the camera is *now*: culling against the matrices the
     // last frame left behind drops a chunk at the edge of the screen for as
