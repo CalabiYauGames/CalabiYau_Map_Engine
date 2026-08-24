@@ -1,6 +1,8 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { CircleHelp } from "lucide-react";
 
+export const CONTEXT_HELP_OPEN_SELECTOR = '[data-context-help-open="true"]';
+
 interface ContextHelpProps {
   label: string;
   children: ReactNode;
@@ -42,6 +44,7 @@ export function ContextHelp({ label, children, className = "" }: ContextHelpProp
   return <span
     ref={rootRef}
     className={`context-help${visible ? " is-open" : ""}${className ? ` ${className}` : ""}`}
+    data-context-help-open={visible ? "true" : "false"}
     onMouseEnter={() => setVisible(true)}
     onMouseLeave={() => {
       if (!pinned) setVisible(false);
