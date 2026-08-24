@@ -629,10 +629,15 @@ kbd { display: inline-block; min-width: 18px; padding: 1px 5px; border: 1px soli
    one bounded surface; the list, rather than the page, owns overflow. */
 .map-optimization-dialog { width: min(820px, 100%); height: min(740px, calc(100dvh - 32px)); }
 .map-optimization-title h2 { margin: 0; color: #e4eeee; font-size: 15px; }
-.map-optimization-body .settings-section > h3 { margin: 0 0 9px; color: #d8e3e4; font-size: 12px; }
+.map-optimization-body .settings-section { padding-block: 10px 11px; }
+.map-optimization-body .settings-section > h3 { margin: 0 0 4px; color: #d8e3e4; font-size: 12px; }
+.map-optimization-setting-row { grid-template-columns: minmax(0, 1fr) minmax(260px, 360px); gap: 16px; padding: 5px 0; }
+.map-optimization-setting-label { display: flex; align-items: center; gap: 6px; min-width: 0; color: #dbe5e7; font-size: 13px; }
+.map-optimization-context-help .context-help-tooltip { right: auto; left: 0; }
+.map-optimization-item-count { margin-left: auto; color: #80959a; font-family: "Cascadia Mono", Consolas, monospace; font-size: 10px; white-space: nowrap; }
 .map-optimization-segmented { display: inline-flex; flex-wrap: wrap; max-width: 100%; }
 .map-optimization-segmented button { display: inline-flex; align-items: center; gap: 6px; min-width: 126px; }
-.map-optimization-item-list { width: 100%; min-height: 54px; padding: 7px 8px; line-height: 1.5; resize: vertical; }
+.map-optimization-item-list { width: 100%; min-height: 36px; padding: 7px 8px; line-height: 1.5; resize: vertical; }
 .map-optimization-results { min-height: 0; }
 .map-optimization-groups { max-height: 310px; overflow: auto; padding-right: 3px; }
 .map-optimization-group { align-items: stretch; padding: 10px; }

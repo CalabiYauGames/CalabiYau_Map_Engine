@@ -22,6 +22,7 @@ import {
   parseItemIdList,
   type OverlapGroup,
 } from "../../tools/mapOptimization";
+import { CONTEXT_HELP_OPEN_SELECTOR, ContextHelp } from "../ContextHelp";
 import { containModalTab } from "../modalFocus";
 import { isPrimaryButton } from "../pointerGuards";
 import { shouldOpenShortcutHelp } from "../shortcuts";
@@ -237,6 +238,7 @@ export function MapOptimizationDialog(props: MapOptimizationDialogProps) {
     const onKeyDown = (event: KeyboardEvent): void => {
       if (document.querySelector('[data-shortcut-help="true"]')) return;
       if (event.key === "Escape") {
+        if (dialogRef.current?.querySelector(CONTEXT_HELP_OPEN_SELECTOR)) return;
         event.preventDefault();
         event.stopImmediatePropagation();
         if (!props.busy) props.onClose();
@@ -278,6 +280,7 @@ export function MapOptimizationDialog(props: MapOptimizationDialogProps) {
       data-map-optimization={props.kind}
       tabIndex={-1}
       onKeyDown={(event) => {
+        if (event.key === "Escape" && dialogRef.current?.querySelector(CONTEXT_HELP_OPEN_SELECTOR)) return;
         if (!shortcutMatches(event.nativeEvent, "help", useShortcutStore.getState().bindings)) {
           event.stopPropagation();
         }
@@ -304,10 +307,14 @@ export function MapOptimizationDialog(props: MapOptimizationDialogProps) {
 
         <section className="settings-section map-optimization-scope" aria-labelledby={`${fieldId}-scope-heading`}>
           <h3 id={`${fieldId}-scope-heading`}>处理范围</h3>
-          <div className="setting-row setting-row--stacked">
+          <div className="setting-row map-optimization-setting-row">
             <div className="setting-copy">
-              <span id={`${fieldId}-scope-label`}>从当前选区或整张地图中检测</span>
-              <small>范围只决定参与检测的方块，不会改变视口中的选择。</small>
+              <div className="map-optimization-setting-label">
+                <span id={`${fieldId}-scope-label`}>检测范围</span>
+                <ContextHelp className="map-optimization-context-help" label="检测范围详细说明">
+                  “选区”只检测当前选中的物件，“全图”会扫描整张地图。此设置不会改变视口中的选择。
+                </ContextHelp>
+              </div>
             </div>
             <div className="setting-control">
               <div className="setting-segmented map-optimization-segmented" role="radiogroup" aria-labelledby={`${fieldId}-scope-label`}>
@@ -338,10 +345,14 @@ export function MapOptimizationDialog(props: MapOptimizationDialogProps) {
         {props.kind === "deduplicate" ? <>
           <section className="settings-section map-optimization-filter" aria-labelledby={`${fieldId}-filter-heading`}>
             <h3 id={`${fieldId}-filter-heading`}>物品筛选</h3>
-            <div className="setting-row setting-row--stacked">
+            <div className="setting-row map-optimization-setting-row">
               <div className="setting-copy">
-                <span id={`${fieldId}-filter-label`}>名单模式</span>
-                <small>“仅名单”只检测列出的 ItemID；“非名单”检测名单以外的物品。</small>
+                <div className="map-optimization-setting-label">
+                  <span id={`${fieldId}-filter-label`}>名单模式</span>
+                  <ContextHelp className="map-optimization-context-help" label="名单模式详细说明">
+                    “仅名单”只检测列出的 ItemID；“非名单”检测名单以外的物品。
+                  </ContextHelp>
+                </div>
               </div>
               <div className="setting-control">
                 <div className="setting-segmented map-optimization-segmented" role="radiogroup" aria-labelledby={`${fieldId}-filter-label`}>
@@ -366,23 +377,27 @@ export function MapOptimizationDialog(props: MapOptimizationDialogProps) {
                 </div>
               </div>
             </div>
-            <div className="setting-row setting-row--stacked">
+            <div className="setting-row map-optimization-setting-row map-optimization-item-row">
               <div className="setting-copy">
-                <label htmlFor={`${fieldId}-item-list`}>ItemID 名单</label>
-                <small id={`${fieldId}-item-list-help`}>
-                  用空格、逗号或换行分隔。已识别 {listedItemIds.length} 个 ItemID。
-                </small>
+                <div className="map-optimization-setting-label">
+                  <label htmlFor={`${fieldId}-item-list`}>ItemID 名单</label>
+                  <ContextHelp className="map-optimization-context-help" label="ItemID 名单详细说明">
+                    用空格、逗号或换行分隔；名单会按照上方选择的模式参与筛选。
+                  </ContextHelp>
+                  <span className="map-optimization-item-count" role="status">
+                    {listedItemIds.length} 个
+                  </span>
+                </div>
               </div>
               <div className="setting-control">
                 <textarea
                   id={`${fieldId}-item-list`}
                   className="setting-text map-optimization-item-list"
-                  rows={2}
+                  rows={1}
                   value={itemList}
                   placeholder="例如：1, 7, 42"
                   spellCheck={false}
                   disabled={props.busy}
-                  aria-describedby={`${fieldId}-item-list-help`}
                   onChange={(event) => setItemList(event.currentTarget.value)}
                 />
               </div>
@@ -455,12 +470,16 @@ export function MapOptimizationDialog(props: MapOptimizationDialogProps) {
         </> : <>
           <section className="settings-section map-optimization-mode" aria-labelledby={`${fieldId}-mode-heading`}>
             <h3 id={`${fieldId}-mode-heading`}>优化方式</h3>
-            <div className="setting-row setting-row--stacked">
+            <div className="setting-row map-optimization-setting-row">
               <div className="setting-copy">
-                <span id={`${fieldId}-mode-label`}>模型处理模式</span>
-                <small>{modelMode === "hollow"
-                  ? "抽空删除封闭模型内部的方块，保留模型外部结构。"
-                  : "壳化简化模型，只保留最外层轮廓方块。"}</small>
+                <div className="map-optimization-setting-label">
+                  <span id={`${fieldId}-mode-label`}>模型处理模式</span>
+                  <ContextHelp className="map-optimization-context-help" label="模型处理模式详细说明">
+                    {modelMode === "hollow"
+                      ? "抽空会删除封闭模型内部的方块，同时保留模型的外部结构。"
+                      : "壳化会简化模型，只保留最外层的轮廓方块。"}
+                  </ContextHelp>
+                </div>
               </div>
               <div className="setting-control">
                 <div className="setting-segmented map-optimization-segmented" role="radiogroup" aria-labelledby={`${fieldId}-mode-label`}>

@@ -52,6 +52,13 @@ function button(holder: HTMLElement, text: string): HTMLButtonElement {
   return found;
 }
 
+function helpButton(holder: HTMLElement, name: string): HTMLButtonElement {
+  const found = [...holder.querySelectorAll<HTMLButtonElement>(".context-help-trigger")]
+    .find((candidate) => candidate.getAttribute("aria-label")?.includes(name));
+  if (!found) throw new Error(`missing help button: ${name}`);
+  return found;
+}
+
 function setValue(element: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement, value: string): void {
   const prototype = element instanceof HTMLTextAreaElement
     ? HTMLTextAreaElement.prototype
@@ -82,6 +89,40 @@ afterEach(() => {
 });
 
 describe("map optimization dialog", () => {
+  it("keeps setting details behind compact contextual help rows", () => {
+    const { holder } = mount({ kind: "model" });
+    const settingRows = [...holder.querySelectorAll<HTMLElement>(".map-optimization-setting-row")];
+
+    expect(settingRows).toHaveLength(2);
+    expect(settingRows.every((row) => !row.classList.contains("setting-row--stacked"))).toBe(true);
+    expect(holder.querySelectorAll(".map-optimization-context-help")).toHaveLength(2);
+    expect(holder.textContent).not.toContain("抽空会删除封闭模型内部的方块");
+    expect(holder.textContent).not.toContain("此设置不会改变视口中的选择");
+
+    const scopeHelp = helpButton(holder, "检测范围");
+    const wrapper = scopeHelp.closest<HTMLElement>(".context-help");
+    if (!wrapper) throw new Error("missing scope help wrapper");
+    act(() => wrapper.dispatchEvent(new MouseEvent("mouseover", { bubbles: true })));
+    expect(holder.querySelector('[role="tooltip"]')?.textContent).toContain("不会改变视口中的选择");
+  });
+
+  it("closes open contextual help before closing the optimization dialog", () => {
+    const onClose = vi.fn();
+    const { holder } = mount({ kind: "model", onClose });
+    const modeHelp = helpButton(holder, "模型处理模式");
+
+    click(modeHelp);
+    expect(holder.querySelector('[role="tooltip"]')?.textContent).toContain("抽空会删除封闭模型内部的方块");
+    expect(modeHelp.closest(".context-help")?.getAttribute("data-context-help-open")).toBe("true");
+
+    press(modeHelp, "Escape");
+    expect(holder.querySelector('[role="tooltip"]')).toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+
+    press(modeHelp, "Escape");
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
   it("paints a scan state before finding overlaps and applies one chosen keeper per group", async () => {
     const onApply = vi.fn(() => true);
     const onClose = vi.fn();
