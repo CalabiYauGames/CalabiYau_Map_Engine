@@ -636,8 +636,8 @@ kbd { display: inline-block; min-width: 18px; padding: 1px 5px; border: 1px soli
 .map-optimization-setting-label { display: flex; align-items: center; gap: 6px; min-width: 0; color: #dbe5e7; font-size: 13px; }
 .map-optimization-context-help .context-help-tooltip { right: auto; left: 0; }
 .map-optimization-item-count { margin-left: auto; color: #80959a; font-family: "Cascadia Mono", Consolas, monospace; font-size: 10px; white-space: nowrap; }
-.map-optimization-segmented { display: inline-flex; flex-wrap: wrap; max-width: 100%; }
-.map-optimization-segmented button { display: inline-flex; align-items: center; gap: 6px; min-width: 126px; }
+.map-optimization-segmented { grid-template-columns: repeat(2, minmax(0, 1fr)); max-width: 100%; }
+.map-optimization-segmented button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
 .map-optimization-item-row { grid-template-columns: minmax(0, 1fr); gap: 8px; }
 .map-optimization-item-row .setting-control { width: 100%; }
 .map-optimization-item-picker { width: 100%; padding: 0; gap: 6px; }
@@ -1011,7 +1011,8 @@ kbd { display: inline-block; min-width: 18px; padding: 1px 5px; border: 1px soli
   .setting-control { justify-content: flex-start; }
   .settings-keys li, .settings-facts > div { grid-template-columns: minmax(0, 1fr); gap: 4px; }
   .map-optimization-facts { grid-template-columns: minmax(0, 1fr); }
-  .map-optimization-segmented, .map-optimization-segmented button { width: 100%; }
+  .map-optimization-segmented { grid-template-columns: minmax(0, 1fr); width: 100%; }
+  .map-optimization-segmented button { width: 100%; }
   .source-table th:nth-child(2), .source-table td:nth-child(2), .source-table th:nth-child(3), .source-table td:nth-child(3) { display: none; }
   .source-table th:nth-child(1) { width: 77%; }.source-table th:nth-child(4) { width: 23%; }
   .source-table td { padding: 10px; }.source-breadcrumbs { padding-right: 10px; padding-left: 10px; }.directory-preview { padding-right: 10px; padding-left: 10px; }.dialog-footer { flex-direction: column-reverse; align-items: stretch; }.primary-command, .secondary-command { width: 100%; }

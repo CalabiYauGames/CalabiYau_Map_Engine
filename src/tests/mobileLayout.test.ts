@@ -53,6 +53,15 @@ describe("mobile workspace layout", () => {
     expect(cssRule(narrow, ".mosa-card-row")).toContain('grid-template-areas: "icon toggle rarity"');
   });
 
+  it("fills desktop map-optimization choice bars while stacking them on phones", () => {
+    expect(cssRule(CSS, ".map-optimization-segmented"))
+      .toContain("grid-template-columns: repeat(2, minmax(0, 1fr))");
+    expect(cssRule(CSS, ".map-optimization-segmented button")).toContain("justify-content: center");
+    const narrow = CSS.slice(CSS.indexOf("@media (max-width: 520px)"));
+    expect(cssRule(narrow, ".map-optimization-segmented"))
+      .toContain("grid-template-columns: minmax(0, 1fr)");
+  });
+
   it("keeps touch-mode command targets at least 44 pixels without widening hybrid PCs", () => {
     expect(CSS).not.toContain("@media (pointer: coarse)");
     expect(CSS).not.toContain("(any-pointer: coarse)");
