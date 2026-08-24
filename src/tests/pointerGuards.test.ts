@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { allowsNativeMenu, installPointerGuards, isPrimaryButton } from "../ui/pointerGuards";
+import { viewportKeyboardBlocked } from "../ui/keyboardGuards";
 
 const uninstalls: (() => void)[] = [];
 
@@ -26,6 +27,12 @@ function rightClick(target: Element): MouseEvent {
 
 function click(target: Element, detail = 1): MouseEvent {
   const event = new MouseEvent("click", { bubbles: true, cancelable: true, button: 0, detail });
+  target.dispatchEvent(event);
+  return event;
+}
+
+function pointerDown(target: Element, button: number): MouseEvent {
+  const event = new MouseEvent("pointerdown", { bubbles: true, cancelable: true, button });
   target.dispatchEvent(event);
   return event;
 }
@@ -103,6 +110,33 @@ describe("pointer guards", () => {
     expect(document.activeElement).toBe(button);
     click(icon);
     expect(document.activeElement).not.toBe(button);
+  });
+
+  it("hands focused controls back to scene gestures before middle-button shortcuts", () => {
+    install();
+    const field = input("number");
+    const scene = mount(document.createElement("canvas"));
+    scene.className = "scene-canvas";
+    field.focus();
+    expect(viewportKeyboardBlocked(null)).toBe(true);
+
+    const press = pointerDown(scene, 1);
+
+    expect(press.defaultPrevented).toBe(false);
+    expect(document.activeElement).not.toBe(field);
+    expect(viewportKeyboardBlocked(null)).toBe(false);
+  });
+
+  it("does not blur controls for non-scene canvases", () => {
+    install();
+    const field = input("number");
+    const preview = mount(document.createElement("canvas"));
+    field.focus();
+
+    pointerDown(preview, 1);
+
+    expect(document.activeElement).toBe(field);
+    expect(viewportKeyboardBlocked(null)).toBe(true);
   });
 
   it("keeps focus for keyboard activation and non-button controls", () => {

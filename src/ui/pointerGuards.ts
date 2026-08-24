@@ -71,6 +71,18 @@ export function isPrimaryButton(event: { button: number }): boolean {
  * not necessarily the one that owns the gesture.
  */
 export function installPointerGuards(): () => void {
+  const onPointerDown = (event: PointerEvent) => {
+    // Middle-button region creation prevents the browser's default pointer
+    // action, so it does not naturally blur the property field or toolbar
+    // control that was used immediately beforehand. Leaving that control
+    // focused makes `viewportKeyboardBlocked` correctly reserve every movement
+    // shortcut for the stale control, and the live region/face/move preview
+    // never sees the key. A press on the scene canvas explicitly hands the
+    // keyboard route back to the viewport before any gesture claims the event.
+    if (!(event.target instanceof HTMLCanvasElement) || !event.target.classList.contains("scene-canvas")) return;
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && active !== document.body) active.blur();
+  };
   const onContextMenu = (event: MouseEvent) => {
     if (!allowsNativeMenu(event.target)) event.preventDefault();
   };
@@ -79,9 +91,11 @@ export function installPointerGuards(): () => void {
     const button = event.target.closest("button");
     if (button instanceof HTMLButtonElement) button.blur();
   };
+  window.addEventListener("pointerdown", onPointerDown, true);
   window.addEventListener("contextmenu", onContextMenu, true);
   window.addEventListener("click", onClick, true);
   return () => {
+    window.removeEventListener("pointerdown", onPointerDown, true);
     window.removeEventListener("contextmenu", onContextMenu, true);
     window.removeEventListener("click", onClick, true);
   };
