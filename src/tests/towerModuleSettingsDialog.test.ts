@@ -394,10 +394,14 @@ describe("push-tower module settings dialog", () => {
     expect(holder.querySelector('[data-mosa-level-index="0"] strong')?.textContent).toBe("Lv.2");
     expect(holder.querySelector('[data-mosa-role-index="0"] .mosa-role-name')?.textContent)
       .toBe("米雪儿·李（ID 101）");
+    expect(holder.querySelector('[data-mosa-role-index="0"] .mosa-role-name')?.classList.contains("is-idle"))
+      .toBe(true);
     expect(holder.querySelector('[data-mosa-role-index="1"] .mosa-role-name')?.textContent)
       .toBe("未知角色（ID 20）");
     expect(numberInput(holder, "等级 2 每级提升生命上限").valueAsNumber).toBe(50);
     expect(numberInput(holder, "等级 2 每级提升伤害百分比").valueAsNumber).toBe(25);
+    expect(numberInput(holder, "等级 2 每级提升伤害百分比")
+      .closest(".mosa-number-control")?.querySelector(".mosa-number-suffix")?.textContent).toBe("%");
     setNumber(numberInput(holder, "等级 2 每级提升伤害百分比"), 175);
     setNumber(numberInput(holder, "角色 101 血量成长权重"), 150);
     setNumber(numberInput(holder, "第 2 行角色 ID"), 101);
@@ -430,6 +434,7 @@ describe("push-tower module settings dialog", () => {
 
     act(() => input.focus());
     setText(input, "米雪");
+    expect(holder.querySelector(".mosa-role-name")?.classList.contains("is-idle")).toBe(false);
     expect(input.getAttribute("aria-expanded")).toBe("true");
     const listbox = document.getElementById(input.getAttribute("aria-controls") ?? "");
     expect(listbox?.getAttribute("role")).toBe("listbox");
@@ -440,6 +445,7 @@ describe("push-tower module settings dialog", () => {
 
     expect(input.value).toBe("米雪儿·李（ID 101）");
     expect(holder.querySelector(".mosa-role-name")?.textContent).toBe("米雪儿·李（ID 101）");
+    expect(holder.querySelector(".mosa-role-name")?.classList.contains("is-idle")).toBe(true);
     click(button(holder, "应用"));
     expect(appliedSettings(onApply).roleMultipliers[0].roleId).toBe(101);
   });

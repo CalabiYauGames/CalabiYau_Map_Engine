@@ -358,10 +358,10 @@ input, textarea, .mono, .inspector-section dd, .settings-facts dd { user-select:
 .mosa-card-row > .mosa-number-control { grid-area: price; justify-self: end; }
 .mosa-card-filter-empty { grid-column: 1 / -1; margin: 0; padding: 42px 12px; color: #778a90; font-size: 12px; text-align: center; }
 
-.mosa-number-control { display: inline-flex; flex-wrap: wrap; align-items: center; min-width: 0; border-radius: 4px; }
+.mosa-number-control { display: inline-grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; min-width: 0; border-radius: 4px; }
 .mosa-number-control .setting-number { width: 92px; min-width: 0; }
-.mosa-number-control > span { flex: 0 0 auto; margin-left: 5px; color: #81949a; font-size: 10px; white-space: nowrap; }
-.mosa-number-control > .mosa-recommended-range { flex: 1 0 100%; margin-top: 2px; color: #657a80; font-size: 9px; font-weight: 400; line-height: 1.25; white-space: nowrap; }
+.mosa-number-control > .mosa-number-suffix { grid-column: 2; margin-left: 5px; color: #81949a; font-size: 10px; white-space: nowrap; }
+.mosa-number-control > .mosa-recommended-range { grid-column: 1 / -1; margin-top: 2px; color: #657a80; font-size: 9px; font-weight: 400; line-height: 1.25; white-space: nowrap; }
 .mosa-number-control .setting-number:disabled { opacity: .42; cursor: not-allowed; }
 .mosa-number-control .setting-number[aria-invalid="true"] { border-color: #b65e57; color: #ffd4cf; }
 
@@ -379,7 +379,7 @@ input, textarea, .mono, .inspector-section dd, .settings-facts dd { user-select:
 .mosa-table { min-width: 0; overflow-x: auto; border: 1px solid #303b42; border-radius: 5px; background: #1a2227; }
 .mosa-table-head, .mosa-table-row { display: grid; gap: 8px; align-items: center; min-height: 38px; padding: 5px 8px; }
 .mosa-level-table .mosa-table-head, .mosa-level-table .mosa-table-row { grid-template-columns: 54px repeat(3, minmax(110px, 1fr)) 28px; min-width: 590px; }
-.mosa-role-table .mosa-table-head, .mosa-role-table .mosa-table-row { grid-template-columns: repeat(3, minmax(130px, 1fr)) 28px; min-width: 500px; }
+.mosa-role-table .mosa-table-head, .mosa-role-table .mosa-table-row { grid-template-columns: minmax(200px, 1.2fr) repeat(2, minmax(130px, 1fr)) 28px; min-width: 560px; }
 .mosa-table-head { background: #202a30; color: #80939a; font-size: 10px; }
 .mosa-table-row { border-top: 1px solid #29343a; }
 .mosa-table-row:hover { background: #1e292e; }
@@ -387,9 +387,10 @@ input, textarea, .mono, .inspector-section dd, .settings-facts dd { user-select:
 .mosa-table-row .mosa-number-control { width: 100%; }
 .mosa-table-row .mosa-number-control .setting-number { width: 100%; }
 .mosa-role-identity, .mosa-role-combobox { display: grid; gap: 3px; min-width: 0; }
+.mosa-role-combobox > .mosa-role-combobox-input { width: 100%; min-width: 0; text-align: left; }
 .mosa-role-name { min-width: 0; overflow: hidden; color: #89a7a7; font-size: 9px; line-height: 1.25; text-overflow: ellipsis; white-space: nowrap; }
 .mosa-role-search-status { min-width: 0; overflow: hidden; color: #70878d; font-size: 9px; line-height: 1.25; text-overflow: ellipsis; white-space: nowrap; }
-.mosa-role-search-status.is-idle { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; border: 0; clip: rect(0 0 0 0); }
+.mosa-role-name.is-idle, .mosa-role-search-status.is-idle { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; border: 0; clip: rect(0 0 0 0); }
 .mosa-role-options-popup { z-index: 65; overflow: hidden; border: 1px solid #46565e; border-radius: 5px; background: #182126; box-shadow: 0 12px 28px rgb(0 0 0 / 48%); }
 .mosa-role-options-popup ul { max-height: inherit; margin: 0; padding: 4px; overflow-y: auto; overscroll-behavior: contain; touch-action: pan-y; list-style: none; }
 .mosa-role-option { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 38px; padding: 7px 9px; border-radius: 4px; color: #d5e1e2; cursor: pointer; }

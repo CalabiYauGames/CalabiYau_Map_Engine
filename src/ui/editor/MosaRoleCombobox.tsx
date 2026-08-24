@@ -371,7 +371,7 @@ export function MosaRoleCombobox(props: MosaRoleComboboxProps) {
         }
       }}
     />
-    <span id={currentLabelId} className="mosa-role-name">{committedLabel}</span>
+    <span id={currentLabelId} className={`mosa-role-name${dirty ? "" : " is-idle"}`}>{committedLabel}</span>
     <span
       id={statusId}
       className={`mosa-role-search-status${open ? "" : " is-idle"}`}

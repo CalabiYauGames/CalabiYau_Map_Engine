@@ -128,7 +128,7 @@ function NumericInput(props: NumericInputProps) {
       disabled={props.disabled}
       onCommit={(value) => props.onChange(snap(value, props.min, props.max, props.step))}
     />
-    {props.suffix ? <span aria-hidden="true">{props.suffix}</span> : null}
+    {props.suffix ? <span className="mosa-number-suffix" aria-hidden="true">{props.suffix}</span> : null}
     {props.recommendedMin !== undefined && props.recommendedMax !== undefined
       ? <small className="mosa-recommended-range">
         推荐范围：{props.recommendedMin}–{props.recommendedMax}
