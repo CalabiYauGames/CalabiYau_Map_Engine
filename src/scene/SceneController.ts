@@ -1472,17 +1472,16 @@ export class SceneController {
   }
 
   /**
-   * Whether held camera movement may advance in the current edit interaction.
+   * Whether held PC camera movement may advance in the current interaction.
    *
-   * A region is only a preview until release, and its pointer ray is resolved
-   * again after every camera step, so moving around while drawing it is both
-   * safe and necessary for reaching cells outside the original view. The
-   * waiting half of a two-click region has no held gesture and is allowed by
-   * the same null case. Every other gesture either edits continuously or owns
-   * geometry relative to the camera, so it keeps the previous movement lock.
+   * Every edit gesture is advanced from the current pointer ray after the
+   * camera moves. Preview-only gestures still commit once on release, while a
+   * continuous stroke remains inside the history group opened by its press.
+   * Text controls and modal dialogs are kept out by FreeCameraController's
+   * shared keyboard guard rather than by the gesture kind.
    */
   private cameraMovementEnabled(): boolean {
-    return this.gesture === null || this.gesture.kind === "region";
+    return true;
   }
 
   /** Cancel only the first point, restoring any standing box it replaced visually. */
@@ -2404,11 +2403,11 @@ export class SceneController {
     if (!this.editing) return;
     if (this.controls.isDragging) return;
     const pointer = this.pendingPointer;
-    if (pointer
-      && pointer.x === this.hoverPointerX
-      && pointer.y === this.hoverPointerY
-      && this.hoverView.equals(this.camera.matrixWorld)
-      && this.hoverProjection.equals(this.camera.projectionMatrix)) return;
+    const pointerMoved = pointer !== null
+      && (pointer.x !== this.hoverPointerX || pointer.y !== this.hoverPointerY);
+    const cameraChanged = !this.hoverView.equals(this.camera.matrixWorld)
+      || !this.hoverProjection.equals(this.camera.projectionMatrix);
+    if (pointer && !pointerMoved && !cameraChanged) return;
     if (pointer) {
       this.hoverPointerX = pointer.x;
       this.hoverPointerY = pointer.y;
@@ -2430,16 +2429,21 @@ export class SceneController {
     }
     if (pointer) {
       if (this.pointRegion && !this.gesture) this.advancePointRegion(hit);
-      else this.advanceGesture(hit, pointer.x, pointer.y);
+      else this.advanceGesture(hit, pointer.x, pointer.y, cameraChanged);
     }
   }
 
   /** Carry the drag forward by one frame's worth of pointer. */
-  private advanceGesture(hit: EditHit | null, pointerX: number, pointerY: number): void {
+  private advanceGesture(
+    hit: EditHit | null,
+    pointerX: number,
+    pointerY: number,
+    cameraChanged = false,
+  ): void {
     const gesture = this.gesture;
     if (!gesture) return;
     if (gesture.kind === "stroke") {
-      this.advanceStroke(gesture.stroke, gesture.modifiers, hit, pointerX, pointerY);
+      this.advanceStroke(gesture.stroke, gesture.modifiers, hit, pointerX, pointerY, cameraChanged);
       return;
     }
     if (gesture.kind === "face") {
@@ -2738,9 +2742,10 @@ export class SceneController {
     hit: EditHit | null,
     pointerX: number,
     pointerY: number,
+    cameraChanged = false,
   ): void {
     const cell = stroke.cellFor(this.raycaster.ray);
-    if (!cell || !stroke.sample(pointerX, pointerY, cell)) return;
+    if (!cell || !stroke.sample(pointerX, pointerY, cell, cameraChanged)) return;
     // Published even when the downstream sampler has already emitted this
     // cell. Its interpolation endpoint must still follow a reversal or turn,
     // and the live preview must remain on the plane fixed by the press.

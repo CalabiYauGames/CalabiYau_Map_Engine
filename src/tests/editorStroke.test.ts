@@ -91,6 +91,14 @@ describe("what a stroke is allowed to repeat", () => {  it("refuses to sample tw
     expect(stroke.sample(101, 100, [1, 0, 0])).toBe(true);
   });
 
+  it("accepts a new ray cell when the camera moves under a held pointer", () => {
+    const stroke = new Stroke([0, 0, 0], { x: 0, y: 1, z: 0 }, 100, 100);
+
+    expect(stroke.sample(100, 100, [1, 0, 0], true)).toBe(true);
+    expect(stroke.sample(100, 100, [1, 0, 0], true)).toBe(false);
+    expect(stroke.sample(100, 100, [2, 0, 0], true)).toBe(true);
+  });
+
   it("reports a reversal through an old cell so interpolation follows the turn", () => {
     const stroke = new Stroke([0, 0, 0], { x: 0, y: 1, z: 0 }, 0, 0);
     expect(stroke.sample(1, 0, [1, 0, 0])).toBe(true);

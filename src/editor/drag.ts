@@ -452,15 +452,17 @@ export class Stroke {
   }
 
   /**
-   * Whether the raw pointer entered another cell on the locked plane.
+   * Whether the active pointer ray entered another cell on the locked plane.
    *
    * This deliberately remembers only the previous cell, not every cell in the
    * gesture. A downstream brush sampler needs to see a reversal through an old
    * cell so its interpolation endpoint follows the hand; it owns whole-stroke
-   * footprint deduplication after that path has been reconstructed.
+   * footprint deduplication after that path has been reconstructed. A scene
+   * edit changing underneath a still cursor is ignored, but a camera step is a
+   * real ray movement and may therefore extend the same held stroke.
    */
-  sample(pointerX: number, pointerY: number, cell: Cell): boolean {
-    if (pointerX === this.x && pointerY === this.y) return false;
+  sample(pointerX: number, pointerY: number, cell: Cell, cameraChanged = false): boolean {
+    if (pointerX === this.x && pointerY === this.y && !cameraChanged) return false;
     this.x = pointerX;
     this.y = pointerY;
     if (cellsEqual(cell, this.lastCell)) return false;
