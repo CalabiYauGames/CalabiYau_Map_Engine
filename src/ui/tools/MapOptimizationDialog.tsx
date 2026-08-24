@@ -11,7 +11,10 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { actorCell, type EditorActor, type EditorTransform } from "../../editor/actors";
+import type { ItemCatalogEntry } from "../../api/contracts";
+import type { AssetLookup } from "../../api/loadAssetMap";
+import type { IconLibrary } from "../../api/loadIconLibrary";
+import { actorCell, MOSA_SETTINGS_ITEM_ID, type EditorActor, type EditorTransform } from "../../editor/actors";
 import { boxContains, type CellBox } from "../../editor/cells";
 import { shortcutMatches, useShortcutStore } from "../../state/shortcutStore";
 import {
@@ -19,10 +22,10 @@ import {
   findOverlapGroups,
   findOverlapRemovalIds,
   isModelOptimizationActor,
-  parseItemIdList,
   type OverlapGroup,
 } from "../../tools/mapOptimization";
 import { CONTEXT_HELP_OPEN_SELECTOR, ContextHelp } from "../ContextHelp";
+import { ItemSelectionList } from "../items/ItemSelectionList";
 import { containModalTab } from "../modalFocus";
 import { isPrimaryButton } from "../pointerGuards";
 import { shouldOpenShortcutHelp } from "../shortcuts";
@@ -59,6 +62,10 @@ export interface MapOptimizationDialogProps {
   regionBox?: CellBox | null;
   /** Linked suite members are visible overlap keepers but are never deleted. */
   protectedIds?: readonly number[];
+  items?: readonly ItemCatalogEntry[] | null;
+  assets?: AssetLookup | null;
+  icons?: IconLibrary | null;
+  recentItemIds?: readonly number[];
   itemNames?: ReadonlyMap<number, string> | null;
   busy: boolean;
   onClose(): void;
@@ -80,6 +87,28 @@ function actorPosition(transform: EditorTransform): string {
 function itemLabel(itemId: number, itemNames: MapOptimizationDialogProps["itemNames"]): string {
   const name = itemNames?.get(itemId)?.trim();
   return name ? `ItemID ${itemId} · ${name}` : `ItemID ${itemId}`;
+}
+
+/** A map can contain an ItemID absent from an optional or older local catalog. */
+function unknownCatalogItem(itemId: number, name: string): ItemCatalogEntry {
+  return {
+    id: itemId,
+    name,
+    description: "当前地图中的未收录物品",
+    blueprint: "",
+    category: "地图物品",
+    colorable: false,
+    order: itemId,
+    maxCount: 0,
+    unlockType: "DefaultUnlock",
+    transformMode: 1,
+    icon: "",
+    customProperty: [],
+    customDefaults: [],
+    connectItemId: 0,
+    childItemId: 0,
+    paramScale: null,
+  };
 }
 
 function activateAdjacentRadio(event: React.KeyboardEvent<HTMLButtonElement>): void {
@@ -107,7 +136,7 @@ export function MapOptimizationDialog(props: MapOptimizationDialogProps) {
     props.selectedIds.length > 0 || props.regionBox ? "selection" : "all"
   ));
   const [filterMode, setFilterMode] = useState<ItemFilterMode>("exclude");
-  const [itemList, setItemList] = useState("");
+  const [itemIds, setItemIds] = useState<number[]>([]);
   const [modelMode, setModelMode] = useState<ModelOptimizationMode>("hollow");
   const [keeperIds, setKeeperIds] = useState<ReadonlyMap<string, number>>(() => new Map());
   const [scanResult, setScanResult] = useState<OptimizationScanResult | null>(null);
@@ -131,7 +160,21 @@ export function MapOptimizationDialog(props: MapOptimizationDialogProps) {
     [protectedIdSet, scopedActors],
   );
   const actorById = useMemo(() => new Map(props.actors.map((actor) => [actor.id, actor])), [props.actors]);
-  const listedItemIds = useMemo(() => parseItemIdList(itemList), [itemList]);
+  const selectableItems = useMemo(() => {
+    const byId = new Map<number, ItemCatalogEntry>();
+    for (const item of props.items ?? []) {
+      if (item.id === MOSA_SETTINGS_ITEM_ID) continue;
+      const name = item.name.trim() || props.itemNames?.get(item.id)?.trim() || `ItemID ${item.id}`;
+      byId.set(item.id, name === item.name ? item : { ...item, name });
+    }
+    for (const actor of props.actors) {
+      if (actor.itemId === MOSA_SETTINGS_ITEM_ID || byId.has(actor.itemId)) continue;
+      const name = props.itemNames?.get(actor.itemId)?.trim() || `ItemID ${actor.itemId}`;
+      byId.set(actor.itemId, unknownCatalogItem(actor.itemId, name));
+    }
+    return byId.size === 0 && props.items == null ? null : [...byId.values()];
+  }, [props.actors, props.itemNames, props.items]);
+  const listedItemIds = itemIds;
   const currentDeduplicateScan = scanResult?.kind === "deduplicate"
     && scanResult.actors === scopedActors
     && scanResult.filterMode === filterMode
@@ -170,7 +213,7 @@ export function MapOptimizationDialog(props: MapOptimizationDialogProps) {
     if (!props.open) return;
     setScope(props.selectedIds.length > 0 || props.regionBox ? "selection" : "all");
     setFilterMode("exclude");
-    setItemList("");
+    setItemIds([]);
     setModelMode("hollow");
     setKeeperIds(new Map());
   }, [props.kind, props.open, props.regionBox, props.selectedIds.length]);
@@ -380,9 +423,9 @@ export function MapOptimizationDialog(props: MapOptimizationDialogProps) {
             <div className="setting-row map-optimization-setting-row map-optimization-item-row">
               <div className="setting-copy">
                 <div className="map-optimization-setting-label">
-                  <label htmlFor={`${fieldId}-item-list`}>ItemID 名单</label>
+                  <span>ItemID 名单</span>
                   <ContextHelp className="map-optimization-context-help" label="ItemID 名单详细说明">
-                    用空格、逗号或换行分隔；名单会按照上方选择的模式参与筛选。
+                    从下方物品列表中选择；名单会按照上方选择的模式参与筛选。
                   </ContextHelp>
                   <span className="map-optimization-item-count" role="status">
                     {listedItemIds.length} 个
@@ -390,15 +433,19 @@ export function MapOptimizationDialog(props: MapOptimizationDialogProps) {
                 </div>
               </div>
               <div className="setting-control">
-                <textarea
-                  id={`${fieldId}-item-list`}
-                  className="setting-text map-optimization-item-list"
-                  rows={1}
-                  value={itemList}
-                  placeholder="例如：1, 7, 42"
-                  spellCheck={false}
+                <ItemSelectionList
+                  selectionMode="multiple"
+                  items={selectableItems}
+                  assets={props.assets ?? null}
+                  icons={props.icons ?? null}
+                  recentItemIds={props.recentItemIds}
+                  selectedItemIds={itemIds}
                   disabled={props.busy}
-                  onChange={(event) => setItemList(event.currentTarget.value)}
+                  className="map-optimization-item-picker"
+                  ariaLabel="优化物品名单"
+                  searchAriaLabel="搜索优化物品"
+                  unavailableMessage="物品表未加载，且当前地图中没有可选物品。"
+                  onSelectionChange={setItemIds}
                 />
               </div>
             </div>

@@ -637,7 +637,10 @@ kbd { display: inline-block; min-width: 18px; padding: 1px 5px; border: 1px soli
 .map-optimization-item-count { margin-left: auto; color: #80959a; font-family: "Cascadia Mono", Consolas, monospace; font-size: 10px; white-space: nowrap; }
 .map-optimization-segmented { display: inline-flex; flex-wrap: wrap; max-width: 100%; }
 .map-optimization-segmented button { display: inline-flex; align-items: center; gap: 6px; min-width: 126px; }
-.map-optimization-item-list { width: 100%; min-height: 36px; padding: 7px 8px; line-height: 1.5; resize: vertical; }
+.map-optimization-item-row { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.map-optimization-item-row .setting-control { width: 100%; }
+.map-optimization-item-picker { width: 100%; padding: 0; gap: 6px; }
+.map-optimization-item-picker .palette-list { min-height: 168px; max-height: 240px; }
 .map-optimization-results { min-height: 0; }
 .map-optimization-groups { max-height: 310px; overflow: auto; padding-right: 3px; }
 .map-optimization-group { align-items: stretch; padding: 10px; }
@@ -895,19 +898,21 @@ kbd { display: inline-block; min-width: 18px; padding: 1px 5px; border: 1px soli
 .editor-fields > .editor-vector:first-child { margin-top: 0; }
 
 /* Item palette */
-.item-palette { display: flex; flex-direction: column; min-height: 0; gap: 8px; padding: 4px 12px 12px; }
+.item-selection-list { display: flex; flex-direction: column; min-height: 0; gap: 8px; }
+.item-palette { padding: 4px 12px 12px; }
 .palette-search { display: flex; align-items: center; gap: 6px; min-height: 28px; padding: 0 8px; border: 1px solid #2f3a41; border-radius: 4px; background: #171e23; color: #7c9095; }
 .palette-search input { flex: 1; min-width: 0; border: 0; background: transparent; color: #dfe9ea; font-size: 12px; outline: none; }
 .palette-search:focus-within { border-color: #3c837e; }
 .palette-filters { display: flex; flex-wrap: wrap; gap: 4px; }
 .palette-filters button { min-height: 22px; padding: 0 7px; border: 1px solid #2f3a41; border-radius: 11px; background: #1b2429; color: #9fb0b4; cursor: pointer; font-size: 11px; white-space: nowrap; }
-.palette-filters button:hover { background: #24333a; color: #eaf6f5; }
+.palette-filters button:not(:disabled):hover { background: #24333a; color: #eaf6f5; }
 .palette-filters button.is-active { border-color: #3c837e; background: #1d3939; color: #a7ece2; }
+.palette-filters button:disabled, .palette-chip:disabled, .palette-row:disabled { opacity: .58; cursor: not-allowed; }
 .palette-recent { display: grid; gap: 5px; }
 .palette-recent h4 { margin: 0; color: #7d9096; font-size: 10px; font-weight: 600; text-transform: uppercase; }
 .palette-recent > div { display: flex; flex-wrap: wrap; gap: 4px; }
 .palette-chip { max-width: 100%; overflow: hidden; min-height: 22px; padding: 0 7px; border: 1px solid #2f3a41; border-radius: 4px; background: #1b2429; color: #c2ced1; cursor: pointer; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
-.palette-chip:hover { background: #24333a; }
+.palette-chip:not(:disabled):hover { background: #24333a; }
 .palette-chip.is-active { border-color: #3c837e; background: #1d3939; color: #a7ece2; }
 /* A chip is one line of text with the icon set into it, so the two are aligned
    on the text's own baseline box rather than by making the chip a flex row --
@@ -915,7 +920,7 @@ kbd { display: inline-block; min-width: 18px; padding: 1px 5px; border: 1px soli
 .palette-chip .palette-icon { vertical-align: -4px; margin-right: 4px; width: 16px; height: 16px; }
 .palette-list { flex: 1; min-height: 96px; max-height: 42vh; margin: 0; padding: 2px; overflow: auto; border: 1px solid #2f3a41; border-radius: 4px; background: #171e23; list-style: none; }
 .palette-row { display: flex; align-items: center; gap: 6px; width: 100%; min-height: 32px; padding: 0 6px; border: 0; border-radius: 3px; background: transparent; color: #c2ced1; cursor: pointer; font-size: 12px; text-align: left; }
-.palette-row:hover { background: #222e32; color: #eaf6f5; }
+.palette-row:not(:disabled):hover { background: #222e32; color: #eaf6f5; }
 .palette-row.is-active { background: #1d3939; color: #a7ece2; }
 .palette-row:focus-visible { outline: 2px solid #6fcfc2; outline-offset: -2px; }
 /* The game's own icon for the item. Baked at 100 square with its own margin
@@ -924,6 +929,7 @@ kbd { display: inline-block; min-width: 18px; padding: 1px 5px; border: 1px soli
 .palette-icon { flex: 0 0 auto; width: 24px; height: 24px; object-fit: contain; }
 .palette-icon.is-blank { display: inline-block; }
 .palette-row-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.palette-row-selected { flex: 0 0 auto; color: #8ce4d9; }
 .palette-row-flag { flex: 0 0 auto; color: #72cfc3; }
 .palette-row-warn { flex: 0 0 auto; color: #e8b45c; }
 .palette-row-id { flex: 0 0 auto; color: #7d9096; font-family: "Cascadia Mono", Consolas, monospace; font-size: 10px; }

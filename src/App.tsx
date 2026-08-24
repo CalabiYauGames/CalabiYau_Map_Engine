@@ -3401,6 +3401,10 @@ export function App() {
       selectedIds={editModel?.selection ?? []}
       regionBox={regionBox}
       protectedIds={mapOptimizationProtectedIds}
+      items={items}
+      assets={assetMap}
+      icons={iconLibrary}
+      recentItemIds={recentItemIds}
       itemNames={mapOptimizationItemNames}
       busy={busy || editJobActive}
       onClose={() => setMapOptimizationKind(null)}

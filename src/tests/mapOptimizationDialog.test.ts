@@ -52,6 +52,14 @@ function button(holder: HTMLElement, text: string): HTMLButtonElement {
   return found;
 }
 
+function itemButton(holder: HTMLElement, itemId: number): HTMLButtonElement {
+  const id = [...holder.querySelectorAll<HTMLElement>(".palette-row-id")]
+    .find((candidate) => candidate.textContent === String(itemId));
+  const found = id?.closest<HTMLButtonElement>("button");
+  if (!found) throw new Error(`missing ItemID ${itemId}`);
+  return found;
+}
+
 function helpButton(holder: HTMLElement, name: string): HTMLButtonElement {
   const found = [...holder.querySelectorAll<HTMLButtonElement>(".context-help-trigger")]
     .find((candidate) => candidate.getAttribute("aria-label")?.includes(name));
@@ -154,16 +162,19 @@ describe("map optimization dialog", () => {
     expect(button(holder, "选区 (0)").disabled).toBe(true);
 
     click(button(holder, "仅名单"));
-    const list = holder.querySelector<HTMLTextAreaElement>(".map-optimization-item-list");
-    if (!list) throw new Error("missing ItemID list");
-    setValue(list, "10");
+    click(itemButton(holder, 10));
+    expect(holder.querySelector(".map-optimization-item-count")?.textContent).toContain("1 个");
     expect(holder.textContent).toContain("正在扫描重叠方块");
     await settleScan();
     expect(holder.textContent).toContain("没有找到符合当前筛选条件");
 
-    setValue(list, "10, 11");
+    click(itemButton(holder, 11));
     await settleScan();
     expect(holder.textContent).toContain("命中 1 组");
+
+    click(itemButton(holder, 10));
+    await settleScan();
+    expect(holder.textContent).toContain("没有找到符合当前筛选条件");
   });
 
   it("uses a rectangular region as the current selection", async () => {
