@@ -1,6 +1,5 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { Maximize, RotateCw, Smartphone } from "lucide-react";
-import { useDefaultInputInterfaceMode, type InputInterfaceMode } from "./inputInterface";
 
 const ORIENTATION_PORTRAIT_QUERY = "(orientation: portrait)";
 const DISPLAY_FULLSCREEN_QUERY = "(display-mode: fullscreen)";
@@ -13,7 +12,7 @@ export type MobileFullscreenGuideState =
   | "rotate-only";
 
 export interface MobilePresentationState {
-  inputMode: InputInterfaceMode;
+  mobile: boolean;
   fullscreen: boolean;
   portrait: boolean;
 }
@@ -22,9 +21,79 @@ export interface MobilePresentationState {
 export function resolveMobileFullscreenGuideState(
   state: MobilePresentationState,
 ): MobileFullscreenGuideState {
-  if (state.inputMode !== "touch") return "hidden";
+  if (!state.mobile) return "hidden";
   if (state.fullscreen) return state.portrait ? "rotate-only" : "hidden";
   return state.portrait ? "rotate-and-fullscreen" : "enter-fullscreen";
+}
+
+export interface MobileDeviceSignals {
+  /** Low-entropy User-Agent Client Hint exposed by Chromium. */
+  userAgentDataMobile?: boolean;
+  /** Legacy UA remains available on iOS and non-Chromium mobile browsers. */
+  userAgent: string;
+  /** iPadOS can deliberately advertise a desktop Macintosh UA. */
+  platform: string;
+  maxTouchPoints: number;
+  /** Conservative fallback for a phone using the browser's desktop-site mode. */
+  coarsePointer?: boolean;
+  noHover?: boolean;
+  screenWidth?: number;
+  screenHeight?: number;
+}
+
+const MOBILE_USER_AGENT = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini|Mobile/i;
+const DESKTOP_USER_AGENT = /Windows NT|CrOS/i;
+const DESKTOP_PLATFORM = /^(?:Win|Linux (?:x86_64|i686))/i;
+const PHONE_SCREEN_MAX_CSS_PX = 600;
+
+/**
+ * Recognise the physical browser class independently from its attached input.
+ * A phone may expose a fine pointer or hover through a stylus, mouse, vendor
+ * quirk, or remote-control layer; that must not silently turn it into a PC.
+ */
+export function resolveMobileDevice(signals: MobileDeviceSignals): boolean {
+  if (signals.userAgentDataMobile === true) return true;
+  if (MOBILE_USER_AGENT.test(signals.userAgent)) return true;
+  if (signals.platform === "MacIntel" && signals.maxTouchPoints > 1) return true;
+
+  // A small or heavily scaled touch PC can have the same pointer signals as a
+  // phone. Desktop-site mode on Android still reports an ARM Linux platform,
+  // so explicit desktop OS markers can be rejected without losing that case.
+  if (DESKTOP_USER_AGENT.test(signals.userAgent) || DESKTOP_PLATFORM.test(signals.platform)) return false;
+
+  // "Request desktop site" can remove both the mobile UA token and the
+  // positive UA-CH bit. Keep this fallback deliberately phone-sized so an
+  // unknown touch-only desktop platform does not receive mobile guidance.
+  const shortEdge = Math.min(
+    signals.screenWidth ?? Number.POSITIVE_INFINITY,
+    signals.screenHeight ?? Number.POSITIVE_INFINITY,
+  );
+  return signals.coarsePointer === true
+    && signals.noHover === true
+    && signals.maxTouchPoints > 0
+    && shortEdge > 0
+    && shortEdge <= PHONE_SCREEN_MAX_CSS_PX;
+}
+
+type NavigatorWithUAData = Navigator & {
+  userAgentData?: { mobile?: boolean };
+};
+
+export function isMobileDevice(): boolean {
+  if (typeof navigator === "undefined") return false;
+  const current = navigator as NavigatorWithUAData;
+  return resolveMobileDevice({
+    userAgentDataMobile: typeof current.userAgentData?.mobile === "boolean"
+      ? current.userAgentData.mobile
+      : undefined,
+    userAgent: current.userAgent ?? "",
+    platform: current.platform ?? "",
+    maxTouchPoints: current.maxTouchPoints ?? 0,
+    coarsePointer: matches("(pointer: coarse)"),
+    noHover: matches("(hover: none)"),
+    screenWidth: typeof screen === "undefined" ? undefined : screen.width,
+    screenHeight: typeof screen === "undefined" ? undefined : screen.height,
+  });
 }
 
 function matches(query: string): boolean {
@@ -139,13 +208,14 @@ function unavailableInstruction(portrait: boolean): string {
 
 /** Non-modal phone guidance that disappears as soon as the requested state is reached. */
 export function MobileFullscreenGuide() {
-  // Capability-only mode keeps a touch-screen desktop from receiving a phone
-  // fullscreen prompt even after the user happens to tap its screen once.
-  const inputMode = useDefaultInputInterfaceMode();
+  // Device identity is intentionally independent from input vocabulary. Some
+  // phones report a fine/hover-capable auxiliary pointer and used to lose this
+  // guide even though they are still physically phone-sized browsers.
+  const mobile = isMobileDevice();
   const presentation = usePresentationSnapshot();
   const fullscreen = presentation.startsWith("fullscreen");
   const portrait = presentation.endsWith("portrait");
-  const state = resolveMobileFullscreenGuideState({ inputMode, fullscreen, portrait });
+  const state = resolveMobileFullscreenGuideState({ mobile, fullscreen, portrait });
   const [requesting, setRequesting] = useState(false);
   const [requestFailed, setRequestFailed] = useState(false);
 

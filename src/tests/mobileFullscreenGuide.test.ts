@@ -5,6 +5,8 @@ import { INPUT_INTERFACE_QUERIES } from "../ui/inputInterface";
 import {
   MobileFullscreenGuide,
   isAppFullscreen,
+  isMobileDevice,
+  resolveMobileDevice,
   resolveMobileFullscreenGuideState,
 } from "../ui/MobileFullscreenGuide";
 
@@ -65,6 +67,27 @@ function installMedia(options: {
   return queries;
 }
 
+function installNavigator(options: {
+  mobile?: boolean;
+  userAgent?: string;
+  platform?: string;
+  maxTouchPoints?: number;
+} = {}): void {
+  replaceProperty(navigator, "userAgentData", options.mobile === undefined ? undefined : { mobile: options.mobile });
+  replaceProperty(navigator, "userAgent", options.userAgent ?? "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 Mobile Safari/537.36");
+  replaceProperty(navigator, "platform", options.platform ?? "Linux armv8l");
+  replaceProperty(navigator, "maxTouchPoints", options.maxTouchPoints ?? 5);
+}
+
+function installDesktopNavigator(options: { maxTouchPoints?: number } = {}): void {
+  installNavigator({
+    mobile: false,
+    userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/140 Safari/537.36",
+    platform: "Win32",
+    maxTouchPoints: options.maxTouchPoints ?? 0,
+  });
+}
+
 function mount(): HTMLElement {
   const holder = document.createElement("div");
   document.body.append(holder);
@@ -82,11 +105,76 @@ afterEach(() => {
 
 describe("mobile fullscreen guide state", () => {
   it("covers every desktop, fullscreen, and orientation combination", () => {
-    expect(resolveMobileFullscreenGuideState({ inputMode: "desktop", fullscreen: false, portrait: true })).toBe("hidden");
-    expect(resolveMobileFullscreenGuideState({ inputMode: "touch", fullscreen: false, portrait: true })).toBe("rotate-and-fullscreen");
-    expect(resolveMobileFullscreenGuideState({ inputMode: "touch", fullscreen: false, portrait: false })).toBe("enter-fullscreen");
-    expect(resolveMobileFullscreenGuideState({ inputMode: "touch", fullscreen: true, portrait: true })).toBe("rotate-only");
-    expect(resolveMobileFullscreenGuideState({ inputMode: "touch", fullscreen: true, portrait: false })).toBe("hidden");
+    expect(resolveMobileFullscreenGuideState({ mobile: false, fullscreen: false, portrait: true })).toBe("hidden");
+    expect(resolveMobileFullscreenGuideState({ mobile: true, fullscreen: false, portrait: true })).toBe("rotate-and-fullscreen");
+    expect(resolveMobileFullscreenGuideState({ mobile: true, fullscreen: false, portrait: false })).toBe("enter-fullscreen");
+    expect(resolveMobileFullscreenGuideState({ mobile: true, fullscreen: true, portrait: true })).toBe("rotate-only");
+    expect(resolveMobileFullscreenGuideState({ mobile: true, fullscreen: true, portrait: false })).toBe("hidden");
+  });
+
+  it("recognises handset identity without mistaking touch-screen PCs for phones", () => {
+    expect(resolveMobileDevice({
+      userAgentDataMobile: true,
+      userAgent: "reduced Chromium UA",
+      platform: "Linux",
+      maxTouchPoints: 5,
+    })).toBe(true);
+    expect(resolveMobileDevice({
+      userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile/15E148",
+      platform: "iPhone",
+      maxTouchPoints: 5,
+    })).toBe(true);
+    expect(resolveMobileDevice({
+      userAgentDataMobile: false,
+      userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+      platform: "Win32",
+      maxTouchPoints: 10,
+    })).toBe(false);
+    expect(resolveMobileDevice({
+      userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15)",
+      platform: "MacIntel",
+      maxTouchPoints: 5,
+    })).toBe(true);
+    expect(resolveMobileDevice({
+      userAgentDataMobile: false,
+      userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36",
+      platform: "Linux armv8l",
+      maxTouchPoints: 5,
+      coarsePointer: true,
+      noHover: true,
+      screenWidth: 412,
+      screenHeight: 915,
+    })).toBe(true);
+    expect(resolveMobileDevice({
+      userAgentDataMobile: false,
+      userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+      platform: "Win32",
+      maxTouchPoints: 10,
+      coarsePointer: true,
+      noHover: true,
+      screenWidth: 540,
+      screenHeight: 960,
+    })).toBe(false);
+    expect(resolveMobileDevice({
+      userAgentDataMobile: false,
+      userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36",
+      platform: "Linux armv8l",
+      maxTouchPoints: 5,
+      coarsePointer: true,
+      noHover: true,
+      screenWidth: 600,
+      screenHeight: 960,
+    })).toBe(true);
+    expect(resolveMobileDevice({
+      userAgentDataMobile: false,
+      userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36",
+      platform: "Linux armv8l",
+      maxTouchPoints: 5,
+      coarsePointer: true,
+      noHover: true,
+      screenWidth: 601,
+      screenHeight: 960,
+    })).toBe(false);
   });
 
   it("treats browser fullscreen, standalone display mode, and iOS standalone as fullscreen", () => {
@@ -104,7 +192,10 @@ describe("mobile fullscreen guide state", () => {
 
 describe("mobile fullscreen guide UI", () => {
   it("requests fullscreen directly, locks orientation separately, and follows live state changes", async () => {
-    const media = installMedia({ portrait: true });
+    // Some real phones report auxiliary mouse/stylus capabilities. Device
+    // identity must keep the guide visible regardless of those media values.
+    installNavigator();
+    const media = installMedia({ portrait: true, anyFinePointer: true, anyHover: true });
     const fullscreenRequest = vi.fn().mockResolvedValue(undefined);
     const orientationLock = vi.fn().mockRejectedValue(new Error("unsupported lock"));
     replaceProperty(document.documentElement, "requestFullscreen", fullscreenRequest);
@@ -144,8 +235,9 @@ describe("mobile fullscreen guide UI", () => {
     expect(holder.textContent).toContain("建议横屏并全屏使用");
   });
 
-  it("stays hidden on hybrid desktops and exposes a truthful fallback without the API", () => {
-    installMedia({ portrait: true, anyFinePointer: true });
+  it("stays hidden on touch-screen PCs and exposes a truthful fallback without the API", () => {
+    installDesktopNavigator({ maxTouchPoints: 10 });
+    installMedia({ portrait: true });
     replaceProperty(document.documentElement, "requestFullscreen", undefined);
     replaceProperty(document.documentElement, "webkitRequestFullscreen", undefined);
     const hybrid = mount();
@@ -157,7 +249,8 @@ describe("mobile fullscreen guide UI", () => {
     act(() => roots.pop()?.unmount());
     hybrid.remove();
 
-    installMedia({ portrait: true });
+    installNavigator();
+    installMedia({ portrait: true, anyFinePointer: true });
     const phone = mount();
     expect(phone.textContent).toContain("请先横置手机");
     expect(phone.textContent).toContain("浏览器的页面菜单");
@@ -165,6 +258,7 @@ describe("mobile fullscreen guide UI", () => {
   });
 
   it("turns a rejected fullscreen request into an actionable browser fallback", async () => {
+    installNavigator();
     installMedia({ portrait: false });
     replaceProperty(document.documentElement, "requestFullscreen", vi.fn().mockRejectedValue(new Error("denied")));
     const holder = mount();
@@ -178,6 +272,7 @@ describe("mobile fullscreen guide UI", () => {
   });
 
   it("hides immediately in standalone landscape and shows rotate-only in standalone portrait", () => {
+    installNavigator();
     const media = installMedia({ portrait: false, standalone: true });
     replaceProperty(document.documentElement, "requestFullscreen", vi.fn());
     const holder = mount();
@@ -186,5 +281,15 @@ describe("mobile fullscreen guide UI", () => {
     act(() => media.get(PORTRAIT)?.setMatches(true));
     expect(holder.textContent).toContain("请将手机旋转为横屏");
     expect(holder.querySelector("button")).toBeNull();
+  });
+
+  it("reads Chromium's mobile client hint when its reduced UA has no phone token", () => {
+    installNavigator({ mobile: true, userAgent: "Mozilla/5.0 AppleWebKit/537.36 Chrome/140 Safari/537.36" });
+    installMedia({ portrait: false, anyFinePointer: true, anyHover: true });
+    replaceProperty(document.documentElement, "requestFullscreen", vi.fn());
+    expect(isMobileDevice()).toBe(true);
+
+    const holder = mount();
+    expect(holder.textContent).toContain("建议进入全屏");
   });
 });
