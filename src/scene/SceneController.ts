@@ -49,7 +49,7 @@ import {
   type EditDrag,
   type EditDragMode,
 } from "../editor/drag";
-import { LIVE_NUDGE_COMMANDS, matchedMoveDelta } from "../editor/moveCommands";
+import { LIVE_NUDGE_COMMANDS, MOVE_COMMANDS, matchedMoveDelta } from "../editor/moveCommands";
 import {
   AXIS_ON_SCREEN,
   FaceDrag,
@@ -79,7 +79,7 @@ import {
 } from "../editor/editDelta";
 import { partScaleResolver } from "./actors/partScale";
 import { DEFAULT_SETTINGS, type ViewerSettings } from "../state/settingsStore";
-import { shortcutMatches, useShortcutStore } from "../state/shortcutStore";
+import { shortcutMatches, useShortcutStore, type ShortcutCommandId } from "../state/shortcutStore";
 import { decodeActors } from "../workers/decodeActors";
 import type { DecodeResult } from "../workers/sceneDecoder.types";
 import { ActorBatch, DEPTH_PREPASS_LAYER, SHADOW_CASTER_LAYER } from "./actors/ActorBatch";
@@ -544,6 +544,8 @@ export class SceneController {
   /** The cursor last written to the canvas, so it is not set every frame. */
   private cursorName = "";
   private readonly liftForward = new Vector3();
+  /** Current horizontal editor movement heading, reused for every key press. */
+  private readonly moveForward = new Vector3();
   private readonly liftFrom = new Vector3();
   private readonly liftTo = new Vector3();
   private readonly scratchNormal = new Vector3();
@@ -898,7 +900,7 @@ export class SceneController {
     // Arrow keys offset the still-uncommitted preview. They never touch the
     // model here: release remains the single commit, and native key repeat is
     // therefore many preview steps inside one undo entry.
-    const nudge = matchedMoveDelta(
+    const nudge = this.editorMoveDelta(
       (command) => shortcutMatches(event, command, bindings),
       LIVE_NUDGE_COMMANDS,
     );
@@ -1469,6 +1471,15 @@ export class SceneController {
   /** Pointer-down truth used by App's model-command guard before preview mirroring catches up. */
   hasActiveEditGesture(): boolean {
     return this.gesture !== null || this.pointRegion !== null;
+  }
+
+  /** Resolve one editor direction in the camera's current horizontal frame. */
+  editorMoveDelta(
+    matches: (command: ShortcutCommandId) => boolean,
+    commands = MOVE_COMMANDS,
+  ): Cell | null {
+    const forward = this.camera.getWorldDirection(this.moveForward);
+    return matchedMoveDelta(matches, commands, forward);
   }
 
   /**

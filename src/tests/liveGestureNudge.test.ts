@@ -1,4 +1,4 @@
-import { Ray, Vector3 } from "three";
+import { PerspectiveCamera, Ray, Vector3 } from "three";
 import { describe, expect, it, vi } from "vitest";
 import { actorCell } from "../editor/actors";
 import { cellCentre, type Cell, type CellBox } from "../editor/cells";
@@ -46,6 +46,9 @@ function harness(): {
   onEditCommit: ReturnType<typeof vi.fn>;
   onEditPick: ReturnType<typeof vi.fn>;
 } {
+  const camera = new PerspectiveCamera();
+  camera.position.set(4, 10, 4);
+  camera.lookAt(0, 0, 0);
   const controller = Object.create(SceneController.prototype) as ControllerInternals;
   const onEditDrag = vi.fn();
   const onEditCommit = vi.fn();
@@ -66,7 +69,8 @@ function harness(): {
     transformMode: "translate",
     hoverTone: "add",
     touchPrimary: { cancel: vi.fn(() => false) },
-    camera: { position: new Vector3(4, 10, 4) },
+    camera,
+    moveForward: new Vector3(),
     gizmos: {
       setSelectionOffset: vi.fn(),
       setSelection: vi.fn(),
@@ -117,6 +121,27 @@ describe("live gesture arrow nudging", () => {
     } finally {
       useShortcutStore.getState().resetBinding("editor-move-left");
     }
+  });
+
+  it("turns live arrow nudges with the current camera heading", () => {
+    const { controller, onEditDrag } = harness();
+    controller.camera.position.set(4, 4, 0);
+    controller.camera.lookAt(0, 0, 0);
+    controller.gesture = {
+      kind: "move",
+      hit: hit([2, 2, 0]),
+      drag: planeDrag([2, 2, 0]),
+      delta: [0, 0, 0] as Cell,
+      modifiers: MODIFIERS,
+      keyboardOffset: [0, 0, 0] as Cell,
+    };
+    controller.selectionCells = [[2, 2, 0]];
+
+    controller.handleKeyDown(new KeyboardEvent("keydown", {
+      code: "ArrowUp", key: "ArrowUp", cancelable: true,
+    }));
+
+    expect(latestDrag(onEditDrag)).toEqual({ kind: "move", delta: [1, 0, 0] });
   });
 
   it("retains repeated move nudges across the next pointer frame and commits once", () => {

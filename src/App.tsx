@@ -39,7 +39,6 @@ import { quaternionFromAxisAngle, sceneToUeLocation, swapScaleAxes, ueLocationTo
 import { committedRegion, type EditCommit, type EditDrag, type EditDragMode } from "./editor/drag";
 import { EDIT_GESTURE_BLOCKED_COMMANDS, historyAvailable, historyJumpAvailable } from "./editor/history";
 import { linkMembers } from "./editor/links";
-import { matchedMoveDelta } from "./editor/moveCommands";
 import type { EditorModel } from "./editor/model";
 import { encodeOverlay } from "./editor/overlay";
 import { runRegionActionJob, type RegionActionRequest } from "./editor/regionAction";
@@ -3058,7 +3057,7 @@ export function App() {
         stepRegionFace(verticalStep);
         return;
       }
-      const delta = editor.drag ? null : matchedMoveDelta(matches);
+      const delta = editor.drag ? null : controllerRef.current?.editorMoveDelta(matches);
       if (delta && selection.length) {
         event.preventDefault();
         editor.mutate((model) => model.move(selection, [...delta] as Cell));

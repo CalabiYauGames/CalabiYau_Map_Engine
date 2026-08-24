@@ -129,10 +129,10 @@ export function shortcutSections(
       id: "selection",
       title: "选择与区域",
       entries: [
-        commandShortcut("editor-move-left", "向左移动选中物件或当前拖动一格", bindings),
-        commandShortcut("editor-move-right", "向右移动选中物件或当前拖动一格", bindings),
-        commandShortcut("editor-move-forward", "向前移动选中物件或当前拖动一格", bindings),
-        commandShortcut("editor-move-backward", "向后移动选中物件或当前拖动一格", bindings),
+        commandShortcut("editor-move-left", "按当前视角向左移动选中物件或当前拖动一格", bindings),
+        commandShortcut("editor-move-right", "按当前视角向右移动选中物件或当前拖动一格", bindings),
+        commandShortcut("editor-move-forward", "按当前视角向前移动选中物件或当前拖动一格", bindings),
+        commandShortcut("editor-move-backward", "按当前视角向后移动选中物件或当前拖动一格", bindings),
         commandShortcut("editor-move-up", "向上移动选中物件或区域面一格", bindings),
         commandShortcut("editor-move-down", "向下移动选中物件或区域面一格", bindings),
         commandShortcut("editor-rotate-clockwise", "顺时针旋转", bindings, "变换工具外"),
@@ -292,10 +292,10 @@ export function contextualShortcuts(
   );
   const editorMove = shortcut("editor-move", keysFor([
     "editor-move-left", "editor-move-right", "editor-move-forward", "editor-move-backward", "editor-move-up", "editor-move-down",
-  ], bindings), "逐格移动选中物件");
+  ], bindings), "按当前视角逐格移动选中物件");
   const liveArrowNudge = shortcut("live-arrow-nudge", keysFor([
     "editor-move-left", "editor-move-right", "editor-move-forward", "editor-move-backward",
-  ], bindings), "逐格微调当前框选或拖动");
+  ], bindings), "按当前视角逐格微调当前框选或拖动");
   const editorRotate = shortcut("editor-rotate", keysFor([
     "editor-rotate-clockwise", "editor-rotate-counterclockwise",
   ], bindings), "顺时针或逆时针旋转", "变换工具外");

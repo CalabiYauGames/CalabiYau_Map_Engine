@@ -187,7 +187,7 @@ export function SelectionInspector(props: SelectionInspectorProps) {
       {flips}
       <p className="inspector-note">{inputMode === "touch"
         ? "单指拖拽选中的方块可整体移动；精确位置也可在坐标字段中调整。"
-        : "方向键移动整组，Page Up / Page Down 升降一层；也可以直接拖拽选中的方块整体移动。"}</p>
+        : "方向键按当前视角移动整组，Page Up / Page Down 升降一层；也可以直接拖拽选中的方块整体移动。"}</p>
     </section>;
   }
 
