@@ -1,5 +1,6 @@
 import { useRef } from "react";
 import { Boxes, Cuboid, Image, ScanSearch, Wrench } from "lucide-react";
+import { ContextHelp } from "./ContextHelp";
 import { PanelResizer } from "./PanelResizer";
 
 /** One entry in the tool list. Grows as tools are added. */
@@ -82,9 +83,12 @@ export function ToolsPanel(props: ToolsPanelProps) {
         <span className="tool-card-icon" aria-hidden="true">{tool.icon}</span>
         <span className="tool-card-copy">
           <strong>{tool.name}</strong>
-          <small>{tool.summary}</small>
         </span>
       </button>
+      <ContextHelp className="tool-card-help" label={`查看${tool.name}的详细说明`}>
+        <strong>{tool.name}</strong>
+        <span>{tool.summary}</span>
+      </ContextHelp>
       {tool.blocked ? <p className="tool-card-note">{tool.blocked}</p> : null}
     </li>)}
   </ul>;
