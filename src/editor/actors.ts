@@ -296,7 +296,11 @@ export function translateTransform(transform: EditorTransform, delta: Cell): Edi
   }
   return {
     ...transform,
-    location: [transform.location[0] + delta[0] * 100, transform.location[1] + delta[1] * 100, transform.location[2] + delta[2] * 100],
+    location: snapLocation([
+      transform.location[0] + delta[0] * 100,
+      transform.location[1] + delta[1] * 100,
+      transform.location[2] + delta[2] * 100,
+    ]),
   };
 }
 
@@ -400,10 +404,10 @@ export function withRotation(transform: EditorTransform, rotation: Vector3): Edi
  * The transformer: free moves, turns and scales about a pivot.
  *
  * `translateTransform` and `rotateTransform` above are the grid's versions of
- * these -- whole cells and quarter turns, which is what the arrow keys and R
- * produce. These three are what a dragged handle produces instead. Each keeps
- * the actor's native persistence mode and quantises anything that mode cannot
- * store, so the viewport always matches the next saved-and-reloaded map.
+ * these -- grid-cell steps and quarter turns, which is what the arrow keys and
+ * R produce. These three are what a dragged handle produces instead. Each
+ * keeps the actor's native persistence mode and quantises anything that mode
+ * cannot store, so the viewport always matches the next saved-and-reloaded map.
  * -------------------------------------------------------------------------- */
 
 /** Shift by an Unreal centimetre delta, off the grid if it has to. */

@@ -20,6 +20,7 @@ import type { RegionFace } from "../editor/region";
 import { DEFAULT_SNAP, type GizmoSnap, type TransformMode } from "../editor/gizmo";
 import { EditorModel, type FillMode } from "../editor/model";
 import { normalizeBuildPlaneValue } from "../editor/buildPlane";
+import { DEFAULT_MOVE_STEP, normalizeMoveStep } from "../editor/moveCommands";
 import {
   hasRenderChanges,
   mergeRenderDeltas,
@@ -139,6 +140,8 @@ interface EditorState {
   transformSnapping: boolean;
   /** The steps a dragged handle rounds to: scene metres, degrees, and a factor. */
   transformSnap: GizmoSnap;
+  /** How many grid cells one directional movement key press travels. */
+  transformMoveStep: number;
   /** Items picked recently, most recent first. */
   recentItemIds: number[];
   /** The open map's edit state, or null when nothing is open. */
@@ -220,6 +223,7 @@ interface EditorState {
   setTransformMode(mode: TransformMode): void;
   setTransformSnapping(value: boolean): void;
   setTransformSnap(patch: Partial<GizmoSnap>): void;
+  setTransformMoveStep(value: number): void;
   setHover(hover: HoverState | null): void;
   setDrag(drag: EditDrag | null): void;
   setRegionBox(box: CellBox | null, face?: RegionFace | null): void;
@@ -300,6 +304,7 @@ export const useEditorStore = create<EditorState>()(
       transformMode: "translate",
       transformSnapping: true,
       transformSnap: { ...DEFAULT_SNAP },
+      transformMoveStep: DEFAULT_MOVE_STEP,
       recentItemIds: [],
       model: null,
       revision: 0,
@@ -476,6 +481,9 @@ export const useEditorStore = create<EditorState>()(
       setTransformSnap: (patch) => set((state) => ({
         transformSnap: { ...DEFAULT_SNAP, ...state.transformSnap, ...patch },
       })),
+      setTransformMoveStep: (transformMoveStep) => set({
+        transformMoveStep: normalizeMoveStep(transformMoveStep),
+      }),
       setHover: (hover) => set({ hover }),
       setDrag: (drag) => set({ drag }),
       /**
@@ -526,6 +534,7 @@ export const useEditorStore = create<EditorState>()(
         transformMode: state.transformMode,
         transformSnapping: state.transformSnapping,
         transformSnap: state.transformSnap,
+        transformMoveStep: state.transformMoveStep,
         recentItemIds: state.recentItemIds,
       }),
       merge: (persisted, current) => {
@@ -550,6 +559,7 @@ export const useEditorStore = create<EditorState>()(
           },
           placeBrushPolicy: normalizePlaceBrushPolicy(saved?.placeBrushPolicy),
           transformSnap: { ...DEFAULT_SNAP, ...(saved?.transformSnap ?? {}) },
+          transformMoveStep: normalizeMoveStep(saved?.transformMoveStep),
           // Session state is never durable, even if an old or hand-edited value
           // happens to contain fields outside `partialize`.
           model: null,

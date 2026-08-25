@@ -29,6 +29,7 @@ import { applyWaterVolume, isWaterVolume, waterUniforms } from "./WaterVolume";
  */
 export type ActorSurface = Pick<
   AssetPart,
+  | "blocksPlacement"
   | "mode"
   | "opacity"
   | "alphaTest"
@@ -720,6 +721,7 @@ export function surfaceKeyForTiling(surface: ActorSurface, tileByInstanceScale: 
     surface.twoSided ? "2" : "1",
     surface.unlit ? "u" : "l",
     surface.characterSilhouette ? "character-silhouette" : "surface",
+    surface.blocksPlacement === false ? "effect" : "build-surface",
     surface.tint.map((channel) => channel.toFixed(3)).join(","),
     surface.uvTiling.map((axis) => axis.toFixed(3)).join(","),
     surface.uvPan.map((axis) => axis.toFixed(3)).join(","),

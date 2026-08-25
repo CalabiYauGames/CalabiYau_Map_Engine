@@ -48,6 +48,7 @@ function surface(assetKey: string, overrides: Partial<AssetPart> = {}): AssetPar
     // Carried through from the placement, which is what tells 防御塔's
     // attack-range ring from its body when one of them scales.
     component: "AtomComponent",
+    blocksPlacement: true,
     mode: "opaque",
     opacity: 1,
     alphaTest: 0,
@@ -174,6 +175,41 @@ describe("asset lookup", () => {
   it("carries the diffuse each part samples", () => {
     const lookup = buildAssetLookup(map([entry(4, [part("a", "BLEND_Opaque", "/Game/T.T")])]));
     expect(lookup.partsByItemId.get(4)).toEqual([surface("a", { diffuse: "/Game/T.T" })]);
+  });
+
+  it("lets placement rays pass through fan, springboard, and flight-ring effects", () => {
+    const particleEffect = (assetKey: string): MeshPlacement => part(assetKey, "BLEND_Additive", "", {
+      component: "ParticleSystem_GEN_VARIABLE/emitter",
+      mesh: "/Game/PaperMan/Effects/Meshes/Common/SM_Plane_1M.SM_Plane_1M",
+      source: "/Game/PaperMan/PMUGC/Art/FX/PS_FengJi.PS_FengJi",
+    });
+    const lookup = buildAssetLookup(map([
+      // 吹风机、竖向风机、斜面风机 and 跳跳板 all publish their long
+      // visual trails as particle placements.
+      ...[17, 53, 54, 55].map((id) => entry(id, [particleEffect(`particle-${id}`)])),
+      // 新飘飞环 is the awkward variant: its effect meshes are ordinary
+      // Blueprint components, so `source` is empty and the Effects tree is the
+      // remaining authored signal.
+      entry(134, [part("new-flight-ring", "BLEND_Masked", "", {
+        component: "ring_GEN_VARIABLE",
+        mesh: "/Game/PaperMan/Effects/Meshes/SM_UGC_flyring_LK_001.SM_UGC_flyring_LK_001",
+      })]),
+      // The original 飘飞环 says `无碰撞` in the real item catalog, but its
+      // only baked part looks like an ordinary opaque SceneAssets mesh.
+      entry(86, [part("old-flight-ring", "BLEND_Opaque", "", {
+        component: "PrefabSMComponent",
+        mesh: "/Game/PaperMan/PMUGC/Art/SceneAssets/Meshes/Function/Akns/S_Envi_AknsUGC_Portals_01a.S_Envi_AknsUGC_Portals_01a",
+      })]),
+      entry(9999, [part("ordinary-body", "BLEND_Opaque", "", {
+        component: "PrefabSMComponent",
+        mesh: "/Game/PaperMan/PMUGC/Art/SceneAssets/Meshes/Body.Body",
+      })]),
+    ]));
+
+    for (const id of [17, 53, 54, 55, 86, 134]) {
+      expect(lookup.partsByItemId.get(id)?.[0].blocksPlacement).toBe(false);
+    }
+    expect(lookup.partsByItemId.get(9999)?.[0].blocksPlacement).toBe(true);
   });
 
   it("marks only the two character meshes that are authored as team-colour silhouettes", () => {

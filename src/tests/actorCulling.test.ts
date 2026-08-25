@@ -359,6 +359,40 @@ describe("actor chunk culling", () => {
     expect(cached!.max.distanceTo(legacy.max)).toBeLessThan(1e-6);
   });
 
+  it("keeps effect extents out of placement bounds without losing full actor bounds", () => {
+    const batch = new ActorBatch(new Scene());
+    const decoded = chunk("0:0:0", [[0, 0, 0], [30, 0, 0]], 0);
+    decoded.itemIds.set([17, 134]);
+    const fanBody = part({ assetKey: "fan-body" });
+    const fanTrail = part({ assetKey: "fan-trail", mode: "additive", blocksPlacement: false });
+    const flightRing = part({ assetKey: "flight-ring", mode: "masked", blocksPlacement: false });
+    batch.build(
+      [decoded],
+      new Map([
+        [17, [fanBody, fanTrail]],
+        [134, [flightRing]],
+      ]),
+      new Map([
+        ["fan-body", new BoxGeometry(1, 1, 1).translate(0, 0.5, 0)],
+        ["fan-trail", new BoxGeometry(20, 3, 3).translate(10, 1.5, 0)],
+        ["flight-ring", new BoxGeometry(10, 10, 2).translate(0, 5, 0)],
+      ]),
+    );
+
+    const complete = new Box3();
+    const physical = new Box3();
+    expect(batch.worldBoundsOf(0, complete)).toBe(true);
+    expect(complete.max.x).toBeCloseTo(20, 6);
+    expect(batch.placementBoundsOf(0, physical)).toBe(true);
+    expect(physical.min.toArray()).toEqual([-0.5, 0, -0.5]);
+    expect(physical.max.toArray()).toEqual([0.5, 1, 0.5]);
+
+    expect(batch.worldBoundsOf(1, complete)).toBe(true);
+    expect(batch.placementBoundsOf(1, physical)).toBe(false);
+    expect(physical.isEmpty()).toBe(true);
+    batch.dispose();
+  });
+
   it("resets cached bounds on rebuild, dispose, and an empty build", () => {
     const batch = new ActorBatch(new Scene());
     const geometry = new Map([[ASSET_KEY, new BoxGeometry(1, 1, 1).translate(0, 0.5, 0)]]);

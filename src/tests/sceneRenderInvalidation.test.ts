@@ -7,6 +7,7 @@ import type { EditorActor } from "../editor/actors";
 import { actorRenderChange, makeRenderDelta } from "../editor/editDelta";
 import { RenderInvalidation } from "../scene/renderInvalidation";
 import { SceneController } from "../scene/SceneController";
+import { FreeActorBVH } from "../scene/actors/FreeActorBVH";
 
 type ControllerInternals = Record<string, any>;
 
@@ -63,14 +64,21 @@ function editHarness(voxelized: boolean): {
     overlay: {
       upsert: vi.fn(),
       remove: vi.fn(() => false),
+      has: vi.fn(() => false),
       boundsOf: vi.fn(() => false),
+      placementBoundsOf: vi.fn(() => false),
     },
     voxels: {
       applyChanges: vi.fn(),
       has: vi.fn(() => voxelized),
     },
-    actors: { applyHiddenDiff: vi.fn(), worldBoundsOf: vi.fn(() => false) },
+    actors: {
+      applyHiddenDiff: vi.fn(),
+      worldBoundsOf: vi.fn(() => false),
+      placementBoundsOf: vi.fn(() => false),
+    },
     freeActors: { remove: vi.fn(), upsert: vi.fn() },
+    freePlacementSurfaces: { remove: vi.fn(), upsert: vi.fn() },
     sourceFreeActorIds: new Set(),
     updateDepthPass,
     invalidateHover,
@@ -79,6 +87,145 @@ function editHarness(voxelized: boolean): {
 }
 
 describe("SceneController render invalidation integration", () => {
+  it("reruns a stationary hover when the active tool changes its hit index", () => {
+    const controller = Object.create(SceneController.prototype) as ControllerInternals;
+    const drawBrushOutline = vi.fn();
+    const showHover = vi.fn();
+    const invalidateHover = vi.fn();
+    Object.assign(controller, {
+      hoverTone: "paint",
+      regionOutline: null,
+      lastHover: null,
+      drawBrushOutline,
+      showHover,
+      invalidateHover,
+    });
+
+    controller.setHoverTone("add");
+
+    expect(controller.hoverTone).toBe("add");
+    expect(showHover).toHaveBeenCalledWith(null);
+    expect(invalidateHover).toHaveBeenCalledOnce();
+
+    controller.setHoverTone("add");
+    expect(invalidateHover).toHaveBeenCalledOnce();
+  });
+
+  it("retires the old hover and invalidates a stationary pointer after scene replacement", () => {
+    const controller = Object.create(SceneController.prototype) as ControllerInternals;
+    const showHover = vi.fn();
+    const onEditHover = vi.fn();
+    const setBrush = vi.fn();
+    Object.assign(controller, {
+      lastHover: { id: 17, cell: [1, 2, 3], hitCell: [1, 2, 2], onSurface: true, planeAxis: 2 },
+      brushOutline: { kind: "boxes", boxes: [] },
+      brushTargetValid: true,
+      hoverPointerX: 640,
+      hoverPointerY: 360,
+      hoverTone: "add",
+      gizmos: { setBrush },
+      callbacks: { onEditHover },
+      showHover,
+    });
+
+    controller.resetHoverAfterSceneReplacement();
+
+    expect(controller.lastHover).toBeNull();
+    expect(controller.brushOutline).toBeNull();
+    expect(controller.brushTargetValid).toBeNull();
+    expect(Number.isNaN(controller.hoverPointerX)).toBe(true);
+    expect(Number.isNaN(controller.hoverPointerY)).toBe(true);
+    expect(setBrush).toHaveBeenCalledWith([], "add");
+    expect(showHover).toHaveBeenCalledWith(null);
+    expect(onEditHover).toHaveBeenCalledWith(null);
+  });
+
+  it("rebuilds source placement bounds from physical parts without indexing pure effects", () => {
+    const controller = Object.create(SceneController.prototype) as ControllerInternals;
+    const complete = new FreeActorBVH({ fatMargin: 0 });
+    const placement = new FreeActorBVH({ fatMargin: 0 });
+    Object.assign(controller, {
+      overlay: null,
+      freeActors: complete,
+      freePlacementSurfaces: placement,
+      actors: {
+        worldBoundsOf: (id: number, target: Box3): boolean => {
+          if (id === 17) target.set(new Vector3(-0.5, 0, -0.5), new Vector3(20, 3, 0.5));
+          else if (id === 134) target.set(new Vector3(25, 0, -1), new Vector3(35, 10, 1));
+          else return false;
+          return true;
+        },
+        placementBoundsOf: (id: number, target: Box3): boolean => {
+          if (id !== 17) return false;
+          target.set(new Vector3(-0.5, 0, -0.5), new Vector3(0.5, 1, 0.5));
+          return true;
+        },
+      },
+    });
+
+    controller.rebuildFreeActorIndexes([17, 134]);
+
+    expect(complete.has(17)).toBe(true);
+    expect(complete.has(134)).toBe(true);
+    expect(placement.has(17)).toBe(true);
+    expect(placement.has(134)).toBe(false);
+    const bounds = new Box3();
+    expect(placement.boundsOf(17, bounds)).toBe(true);
+    expect(bounds.min.toArray()).toEqual([-0.5, 0, -0.5]);
+    expect(bounds.max.toArray()).toEqual([0.5, 1, 0.5]);
+  });
+
+  it("keeps edited overlay placement bounds synchronized through rebuild, move, and removal", () => {
+    const controller = Object.create(SceneController.prototype) as ControllerInternals;
+    const complete = new FreeActorBVH({ fatMargin: 0 });
+    const placement = new FreeActorBVH({ fatMargin: 0 });
+    let fanX = 0;
+    const liveIds = new Set([-1, -2]);
+    Object.assign(controller, {
+      freeActors: complete,
+      freePlacementSurfaces: placement,
+      actors: {
+        worldBoundsOf: vi.fn(() => { throw new Error("edited actors must not fall back to source bounds"); }),
+        placementBoundsOf: vi.fn(() => { throw new Error("edited actors must not fall back to source bounds"); }),
+      },
+      overlay: {
+        has: (id: number): boolean => liveIds.has(id),
+        boundsOf: (id: number, target: Box3): boolean => {
+          if (id === -1) target.set(new Vector3(fanX - 0.5, 0, -0.5), new Vector3(fanX + 20, 3, 0.5));
+          else if (id === -2) target.set(new Vector3(25, 0, -1), new Vector3(35, 10, 1));
+          else return false;
+          return true;
+        },
+        placementBoundsOf: (id: number, target: Box3): boolean => {
+          if (id !== -1) return false;
+          target.set(new Vector3(fanX - 0.5, 0, -0.5), new Vector3(fanX + 0.5, 1, 0.5));
+          return true;
+        },
+      },
+    });
+
+    controller.rebuildFreeActorIndexes(liveIds);
+    expect(complete.has(-1)).toBe(true);
+    expect(complete.has(-2)).toBe(true);
+    expect(placement.has(-1)).toBe(true);
+    expect(placement.has(-2)).toBe(false);
+
+    fanX = 8;
+    controller.updateFreeActorIndexes(-1, true);
+    const moved = new Box3();
+    expect(placement.boundsOf(-1, moved)).toBe(true);
+    expect(moved.min.x).toBeCloseTo(7.5, 6);
+    expect(moved.max.x).toBeCloseTo(8.5, 6);
+    // Reprocessing the pure-effect ring must not accidentally insert it.
+    controller.updateFreeActorIndexes(-2, true);
+    expect(placement.has(-2)).toBe(false);
+
+    liveIds.delete(-1);
+    controller.updateFreeActorIndexes(-1, false);
+    expect(complete.has(-1)).toBe(false);
+    expect(placement.has(-1)).toBe(false);
+  });
+
   it("reuses one shared depth result when only AO is stale", () => {
     const { controller, depthRender, aoRender } = depthHarness();
 
@@ -286,6 +433,7 @@ describe("SceneController render invalidation integration", () => {
     expect(animate).toContain("this.invalidation.beginFrame(");
     expect(animate).toContain("this.flushVoxelFrame(performance.now())");
     expect(load).toContain("this.invalidation.invalidateGeometry()");
+    expect(load).toContain("this.resetHoverAfterSceneReplacement()");
     expect(edits.match(/this\.invalidation\.invalidateGeometry\(\)/g)?.length).toBeGreaterThanOrEqual(3);
     expect(source.match(/this\.invalidation\.contextChanged\(\)/g)?.length).toBeGreaterThanOrEqual(2);
   });

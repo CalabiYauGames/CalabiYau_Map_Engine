@@ -1,6 +1,14 @@
+import { useEffect, useId, useRef, useState } from "react";
 import { Magnet, Move3D, RotateCw, Scale3D } from "lucide-react";
 import type { GizmoSnap, TransformMode } from "../../editor/gizmo";
 import type { TransformCapabilities } from "../../editor/actors";
+import {
+  MAX_MOVE_STEP,
+  MIN_MOVE_STEP,
+  effectiveMoveStep,
+  moveStepLabel,
+  normalizeMoveStep,
+} from "../../editor/moveCommands";
 import { TRANSFORM_MODES } from "../../state/editorStore";
 import { shortcutLabel, useShortcutStore, type ShortcutCommandId } from "../../state/shortcutStore";
 import { useInputInterfaceMode } from "../inputInterface";
@@ -9,11 +17,14 @@ interface TransformToggleProps {
   mode: TransformMode;
   snapping: boolean;
   snap: GizmoSnap;
+  moveStep: number;
+  compactSelection: boolean;
   /** How many blocks the handles are standing on, so it can say when none are. */
   selectionCount: number;
   capabilities: TransformCapabilities;
   onMode(mode: TransformMode): void;
   onSnapping(value: boolean): void;
+  onMoveStep(value: number): boolean | void;
 }
 
 const MODE_ICONS: Record<TransformMode, React.ReactNode> = {
@@ -29,6 +40,82 @@ function snapLabel(mode: TransformMode, snap: GizmoSnap): string {
   // Scene metres are the gizmo's own unit; centimetres are the file's, and the
   // one a builder reads everywhere else in this editor.
   return `${Math.round(snap.translate * 100)} cm`;
+}
+
+/** A commit-on-blur field keeps partial digits out of persisted editor state. */
+function MoveStepInput(props: Pick<TransformToggleProps, "moveStep" | "compactSelection" | "onMoveStep">) {
+  const [text, setText] = useState(() => moveStepLabel(props.moveStep));
+  const cancelBlur = useRef(false);
+  const compactNoteId = useId();
+  const parsed = Number(text);
+  const valid = text.trim().length > 0
+    && Number.isFinite(parsed)
+    && parsed >= MIN_MOVE_STEP
+    && parsed <= MAX_MOVE_STEP;
+
+  useEffect(() => { setText(moveStepLabel(props.moveStep)); }, [props.moveStep]);
+
+  const reset = (): void => setText(moveStepLabel(props.moveStep));
+  const commit = (): void => {
+    if (!valid) {
+      reset();
+      return;
+    }
+    const value = normalizeMoveStep(parsed);
+    const accepted = props.onMoveStep(value) !== false;
+    setText(moveStepLabel(accepted ? value : props.moveStep));
+  };
+
+  const configuredStep = normalizeMoveStep(props.moveStep);
+  const actualStep = effectiveMoveStep(configuredStep, props.compactSelection);
+  const compactNote = actualStep === configuredStep
+    ? "占格物品仅支持整格"
+    : `当前选区实际 ${actualStep.toFixed(2)} 格`;
+
+  return <label
+    className="viewport-move-step"
+    title={props.compactSelection
+      ? `设置为 ${moveStepLabel(props.moveStep)} 格；${compactNote}`
+      : `方向键与 Page Up / Page Down 每次移动 ${moveStepLabel(props.moveStep)} 格`}
+  >
+    <span>单次移动</span>
+    <input
+      type="number"
+      inputMode="decimal"
+      aria-label="单次移动格数"
+      aria-describedby={props.compactSelection ? compactNoteId : undefined}
+      aria-invalid={!valid || undefined}
+      min={MIN_MOVE_STEP}
+      max={MAX_MOVE_STEP}
+      step="0.01"
+      value={text}
+      onChange={(event) => setText(event.currentTarget.value)}
+      onBlur={() => {
+        if (cancelBlur.current) {
+          cancelBlur.current = false;
+          reset();
+          return;
+        }
+        commit();
+      }}
+      onKeyDown={(event) => {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          cancelBlur.current = true;
+          reset();
+          event.currentTarget.blur();
+          return;
+        }
+        if (event.key !== "Enter") return;
+        event.preventDefault();
+        event.currentTarget.blur();
+      }}
+    />
+    <span>格</span>
+    {props.compactSelection
+      ? <span id={compactNoteId} className="viewport-move-step-limit" role="status">{compactNote}</span>
+      : null}
+  </label>;
 }
 
 /**
@@ -80,5 +167,10 @@ export function TransformToggle(props: TransformToggleProps) {
       <Magnet size={15} />
       <span>{snapLabel(props.mode, props.snap)}</span>
     </button>
+    <MoveStepInput
+      moveStep={props.moveStep}
+      compactSelection={props.compactSelection}
+      onMoveStep={props.onMoveStep}
+    />
   </div>;
 }

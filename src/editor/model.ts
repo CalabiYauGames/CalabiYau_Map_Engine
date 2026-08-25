@@ -59,11 +59,13 @@ import {
   cellsEqual,
   forEachCell,
   onBoxShell,
+  withinGrid,
   type Cell,
   type CellBox,
 } from "./cells";
 import {
   actorCell,
+  actorLocation,
   actorEditSpec,
   actorFromRecord,
   actorSpec,
@@ -74,6 +76,7 @@ import {
   HORIZONTALLY_MIRRORABLE_SLOPE_ITEM_ID,
   MOSA_SETTINGS_ITEM_ID,
   mirrorSlopeHorizontalTransform,
+  normalizeTransform,
   paramsEqual,
   placedTransform,
   offsetTransform,
@@ -1608,8 +1611,13 @@ export class EditorModel {
     return actors;
   }
 
+  /**
+   * Shift by a grid-cell delta, including hundredth-cell transformer steps.
+   * Compact records require an already-quantised integer delta; all-free
+   * selections keep hundredths and share one exact centimetre boundary clamp.
+   */
   move(ids: number[], delta: Cell): boolean {
-    if (delta.every((axis) => axis === 0)) return false;
+    if (!delta.every(Number.isFinite) || delta.every((axis) => axis === 0)) return false;
 
     const seen = new Set<number>();
     const actors: Array<{ id: number; actor: EditorActor; transform: EditorTransform; cell: Cell }> = [];
@@ -1623,24 +1631,61 @@ export class EditorModel {
     }
     if (actors.length === 0) return false;
 
-    // Clamp one shared delta against the selection bounds. Clamping each actor
-    // independently folds a dense selection onto the map edge, leaving two
-    // actors in one cell and making every later move start from invalid state.
-    const min: Cell = [Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY];
-    const max: Cell = [Number.NEGATIVE_INFINITY, Number.NEGATIVE_INFINITY, Number.NEGATIVE_INFINITY];
-    for (const { cell } of actors) {
-      for (let axis = 0; axis < 3; axis += 1) {
-        min[axis] = Math.min(min[axis], cell[axis]);
-        max[axis] = Math.max(max[axis], cell[axis]);
-      }
-    }
+    const compactSelection = actors.some(({ transform }) => transform.mode === 1);
+    // The caller must make compact quantisation explicit so the UI can report
+    // the actual step. Silently changing a displayed 0.50 into one cell here
+    // would keep the file valid while lying about what the shortcut did.
+    if (compactSelection && delta.some((axis) => !Number.isInteger(axis))) return false;
+    const requested = compactSelection
+      ? [...delta] as Cell
+      : delta.map((axis) => Math.round(axis * 100) / 100) as Cell;
+    if (requested.every((axis) => axis === 0)) return false;
+
     const limits: Cell = [this.grid.x, this.grid.y, this.grid.z];
-    const effective: Cell = [...delta];
-    for (let axis = 0; axis < 3; axis += 1) {
-      const lower = 0 - min[axis];
-      const upper = limits[axis] - 1 - max[axis];
-      if (lower > upper) return false;
-      effective[axis] = Math.min(upper, Math.max(lower, effective[axis]));
+    const effective: Cell = [...requested];
+    if (compactSelection) {
+      // Clamp one shared integer delta against the selection bounds. Clamping
+      // each actor independently folds a dense selection onto the map edge.
+      const min: Cell = [Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY];
+      const max: Cell = [Number.NEGATIVE_INFINITY, Number.NEGATIVE_INFINITY, Number.NEGATIVE_INFINITY];
+      for (const { cell } of actors) {
+        for (let axis = 0; axis < 3; axis += 1) {
+          min[axis] = Math.min(min[axis], cell[axis]);
+          max[axis] = Math.max(max[axis], cell[axis]);
+        }
+      }
+      for (let axis = 0; axis < 3; axis += 1) {
+        const lower = 0 - min[axis];
+        const upper = limits[axis] - 1 - max[axis];
+        if (lower > upper) return false;
+        effective[axis] = Math.min(upper, Math.max(lower, effective[axis]));
+      }
+    } else {
+      // Free records have centimetre locations and can move inside a boundary
+      // cell without leaving it. Derive one shared integer-centimetre interval
+      // from their exact anchors rather than clamping from rounded actorCell.
+      const lowerAnchor = [0, 0, -50] as const;
+      const upperAnchor = [limits[0] * 100, limits[1] * 100, limits[2] * 100 - 50] as const;
+      for (let axis = 0; axis < 3; axis += 1) {
+        let lowerCentimetres = Number.NEGATIVE_INFINITY;
+        let upperCentimetres = Number.POSITIVE_INFINITY;
+        for (const { transform } of actors) {
+          const location = actorLocation(transform)[axis];
+          lowerCentimetres = Math.max(lowerCentimetres, Math.ceil(lowerAnchor[axis] - location));
+          // The upper anchor is exclusive. `ceil(distance) - 1` is the largest
+          // whole-centimetre delta that remains strictly below it.
+          upperCentimetres = Math.min(
+            upperCentimetres,
+            Math.ceil(upperAnchor[axis] - location) - 1,
+          );
+        }
+        if (lowerCentimetres > upperCentimetres) return false;
+        const requestedCentimetres = Math.round(requested[axis] * 100);
+        effective[axis] = Math.min(
+          upperCentimetres,
+          Math.max(lowerCentimetres, requestedCentimetres),
+        ) / 100;
+      }
     }
     if (effective.every((axis) => axis === 0)) return false;
 
@@ -1649,8 +1694,11 @@ export class EditorModel {
     const planned = actors.map(({ id, actor, transform }) => ({
       id,
       actor,
-      transform: translateTransform(transform, effective),
+      transform: transform.mode === 1
+        ? normalizeTransform(translateTransform(transform, effective))
+        : translateTransform(transform, effective),
     }));
+    if (planned.some(({ transform }) => !withinGrid(actorCell(transform), this.grid))) return false;
     for (const { transform } of planned) {
       if (transform.mode !== 1) continue;
       const key = cellKey(transform.cell);
@@ -1754,11 +1802,11 @@ export class EditorModel {
   /* ---------------------------------------------------------------------- *
    * The transformer
    *
-   * Three free operations to set against the grid's three: `move` takes whole
-   * cells, `rotate` takes quarter turns, and neither can express what a dragged
-   * handle produces. Each of these is one transaction, so a gesture that runs
-   * over many frames is collapsed into a single undo step by the group the
-   * caller opens around it -- the same contract a stroke keeps.
+   * Three free operations to set against the grid's three: `move` takes grid
+   * steps, `rotate` takes quarter turns, and neither can express every value a
+   * dragged handle produces. Each of these is one transaction, so a gesture
+   * that runs over many frames is collapsed into a single undo step by the
+   * group the caller opens around it -- the same contract a stroke keeps.
    * ---------------------------------------------------------------------- */
 
   /** The point a turn or a scale of this selection works about, in Unreal cm. */

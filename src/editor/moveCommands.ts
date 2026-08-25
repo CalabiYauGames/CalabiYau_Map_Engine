@@ -3,6 +3,50 @@ import type { Cell, Vec3Like } from "./cells";
 
 const MIN_HORIZONTAL_HEADING_SQ = 1e-6;
 
+/** Direction-key movement is authored in hundredths of one grid cell. */
+export const DEFAULT_MOVE_STEP = 1;
+export const MIN_MOVE_STEP = 0.01;
+/** No shipped map is wider than 256 cells, so a larger single step has no effect. */
+export const MAX_MOVE_STEP = 256;
+
+/** Clamp persisted or typed movement steps and keep exactly two meaningful decimals. */
+export function normalizeMoveStep(value: unknown): number {
+  const parsed = typeof value === "number" ? value
+    : typeof value === "string" && value.trim().length > 0 ? Number(value) : Number.NaN;
+  if (!Number.isFinite(parsed)) return DEFAULT_MOVE_STEP;
+  const clamped = Math.min(MAX_MOVE_STEP, Math.max(MIN_MOVE_STEP, parsed));
+  return Math.round((clamped + Number.EPSILON) * 100) / 100;
+}
+
+/** Stable two-decimal copy for the transformer's compact number field. */
+export function moveStepLabel(value: unknown): string {
+  return normalizeMoveStep(value).toFixed(2);
+}
+
+/**
+ * The step a selection can actually persist.
+ *
+ * Compact mode-1 records store cells, not centimetre locations. A mixed
+ * selection therefore shares their nearest whole-cell step so it remains
+ * rigid; all-free mode-2/3 selections keep the configured hundredths.
+ */
+export function effectiveMoveStep(value: unknown, compactSelection: boolean): number {
+  const normalized = normalizeMoveStep(value);
+  return compactSelection ? Math.round(normalized) : normalized;
+}
+
+/**
+ * Scale a cardinal grid direction by the configured hundredth-cell step.
+ *
+ * One hundredth of a cell is one centimetre. Quantizing through that integer
+ * first keeps the public delta to two decimals; `translateTransform` performs
+ * the final centimetre snap after crossing into the file's units.
+ */
+export function scaledMoveDelta(delta: Cell, step: unknown, compactSelection = false): Cell {
+  const centimetres = Math.round(effectiveMoveStep(step, compactSelection) * 100);
+  return delta.map((axis) => axis * centimetres / 100) as Cell;
+}
+
 /**
  * The default camera-frame basis of the editor's six movement commands.
  *

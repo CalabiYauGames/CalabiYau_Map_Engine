@@ -458,6 +458,8 @@ export class SceneController {
   private voxelEditJobActive = false;
   /** Broadphase for every ordinary source/overlay actor left outside the voxel grid. */
   private readonly freeActors = new FreeActorBVH();
+  /** The same actors narrowed to physical parts, for placement rays only. */
+  private readonly freePlacementSurfaces = new FreeActorBVH();
   private sourceFreeActorIds = new Set<number>();
   /** The actors the place tool is about to write. */
   private readonly ghost: ActorBatch;
@@ -1144,10 +1146,7 @@ export class SceneController {
     );
     this.actors.setVisible(this.actorsVisible);
     this.sourceFreeActorIds = new Set(decoded.chunks.flatMap((chunk) => Array.from(chunk.recordIndexes)));
-    this.freeActors.build(Array.from(this.sourceFreeActorIds, (id) => {
-      const bounds = new Box3();
-      return this.actors.worldBoundsOf(id, bounds) ? { id, bounds } : null;
-    }).filter((entry): entry is { id: number; bounds: Box3 } => entry !== null));
+    this.rebuildFreeActorIndexes(this.sourceFreeActorIds);
     if (decoded.voxelBatches?.length) {
       const voxelRegistry = new VoxelRenderRegistry({ assets, library, textures, catalog, dyeMasks });
       this.voxels = new VoxelScene(
@@ -1164,6 +1163,7 @@ export class SceneController {
       this.voxels.setVisible(this.actorsVisible);
     }
     this.setGhost(null);
+    this.resetHoverAfterSceneReplacement();
     if (loaded.navmesh) this.navmesh.load(loaded.navmesh);
     else this.navmesh.dispose();
     this.invalidation.invalidateGeometry();
@@ -1383,6 +1383,7 @@ export class SceneController {
     this.voxels = null;
     this.resetVoxelAuxPassState();
     this.freeActors.clear();
+    this.freePlacementSurfaces.clear();
     this.sourceFreeActorIds.clear();
     this.ghost.dispose();
     this.navmesh.dispose();
@@ -2007,6 +2008,9 @@ export class SceneController {
     if (this.regionOutline) this.setRegionOutline(this.regionOutline);
     this.drawBrushOutline();
     this.showHover(this.lastHover);
+    // Placement and edit tools query different free-actor indexes. A still
+    // pointer would otherwise keep the hit resolved by the previous tool.
+    this.invalidateHover();
   }
 
   /** Whether the pointer currently offers a legal target for a following ghost. */
@@ -2045,10 +2049,7 @@ export class SceneController {
     this.overlay?.clear();
     this.voxels?.resetEdits([], []);
     this.actors.setHiddenRecords([]);
-    this.freeActors.build(Array.from(this.sourceFreeActorIds, (id) => {
-      const bounds = new Box3();
-      return this.actors.worldBoundsOf(id, bounds) ? { id, bounds } : null;
-    }).filter((entry): entry is { id: number; bounds: Box3 } => entry !== null));
+    this.rebuildFreeActorIndexes(this.sourceFreeActorIds);
     this.overlayActorIds.clear();
     this.overlaySession = null;
     this.overlayRevisions = { actors: 0, selection: 0, links: 0, header: 0 };
@@ -2085,18 +2086,16 @@ export class SceneController {
     }
     this.actors.setHiddenRecords(hidden);
     const hiddenSet = new Set(hidden);
-    const freeEntries: { id: number; bounds: Box3 }[] = [];
+    const freeIds = new Set<number>();
     for (const id of this.sourceFreeActorIds) {
       if (hiddenSet.has(id)) continue;
-      const bounds = new Box3();
-      if (this.actors.worldBoundsOf(id, bounds)) freeEntries.push({ id, bounds });
+      freeIds.add(id);
     }
     for (const actor of actors) {
       if (this.voxels?.has(actor.id)) continue;
-      const bounds = new Box3();
-      if (overlay.boundsOf(actor.id, bounds)) freeEntries.push({ id: actor.id, bounds });
+      freeIds.add(actor.id);
     }
-    this.freeActors.build(freeEntries);
+    this.rebuildFreeActorIndexes(freeIds);
     this.overlaySession = session;
     this.overlayRevisions = { ...revisions };
     this.invalidation.invalidateGeometry();
@@ -2151,15 +2150,10 @@ export class SceneController {
 
         if (voxelized || change.after.kind === "absent") {
           this.freeActors.remove(change.id);
+          this.freePlacementSurfaces.remove(change.id);
         } else {
-          const bounds = new Box3();
-          if (change.after.kind === "source") {
-            if (this.sourceFreeActorIds.has(change.id) && this.actors.worldBoundsOf(change.id, bounds)) {
-              this.freeActors.upsert(change.id, bounds);
-            } else this.freeActors.remove(change.id);
-          } else if (overlay.boundsOf(change.id, bounds)) {
-            this.freeActors.upsert(change.id, bounds);
-          }
+          const present = change.after.kind !== "source" || this.sourceFreeActorIds.has(change.id);
+          this.updateFreeActorIndexes(change.id, present);
         }
       }
     } catch {
@@ -2191,6 +2185,24 @@ export class SceneController {
   private invalidateHover(): void {
     this.hoverPointerX = Number.NaN;
     this.hoverPointerY = Number.NaN;
+  }
+
+  /**
+   * Retire previews owned by the previous scene while preserving the pointer.
+   *
+   * Save/reload keeps both controller and camera alive. The pointer may be
+   * stationary too, so merely replacing the BVHs would leave `updateHover`
+   * free to reuse the old answer. Clearing the answer and invalidating its ray
+   * makes the next frame resolve and publish against the new scene.
+   */
+  private resetHoverAfterSceneReplacement(): void {
+    this.lastHover = null;
+    this.brushOutline = null;
+    this.brushTargetValid = null;
+    this.gizmos.setBrush([], this.hoverTone);
+    this.showHover(null);
+    this.callbacks.onEditHover?.(null);
+    this.invalidateHover();
   }
 
   /** Draw the actor the place tool would write, faded, at the hovered cell. */
@@ -2305,6 +2317,45 @@ export class SceneController {
     return id >= 0 && this.actors.worldBoundsOf(id, target);
   }
 
+  /** Bounds for one non-voxel actor, either complete or placement-physical. */
+  private freeActorBoundsOf(id: number, target: Box3, placement: boolean): boolean {
+    const overlay = this.overlay;
+    if (overlay?.has(id)) {
+      return placement ? overlay.placementBoundsOf(id, target) : overlay.boundsOf(id, target);
+    }
+    if (id < 0) return false;
+    return placement ? this.actors.placementBoundsOf(id, target) : this.actors.worldBoundsOf(id, target);
+  }
+
+  /** Rebuild both broadphases from one authoritative set of visible free IDs. */
+  private rebuildFreeActorIndexes(ids: Iterable<number>): void {
+    const complete: { id: number; bounds: Box3 }[] = [];
+    const physical: { id: number; bounds: Box3 }[] = [];
+    for (const id of ids) {
+      const completeBounds = new Box3();
+      if (this.freeActorBoundsOf(id, completeBounds, false)) complete.push({ id, bounds: completeBounds });
+      const physicalBounds = new Box3();
+      if (this.freeActorBoundsOf(id, physicalBounds, true)) physical.push({ id, bounds: physicalBounds });
+    }
+    this.freeActors.build(complete);
+    this.freePlacementSurfaces.build(physical);
+  }
+
+  /** Keep both dynamic broadphases in step after one incremental actor edit. */
+  private updateFreeActorIndexes(id: number, present: boolean): void {
+    if (!present) {
+      this.freeActors.remove(id);
+      this.freePlacementSurfaces.remove(id);
+      return;
+    }
+    const complete = new Box3();
+    if (this.freeActorBoundsOf(id, complete, false)) this.freeActors.upsert(id, complete);
+    else this.freeActors.remove(id);
+    const physical = new Box3();
+    if (this.freeActorBoundsOf(id, physical, true)) this.freePlacementSurfaces.upsert(id, physical);
+    else this.freePlacementSurfaces.remove(id);
+  }
+
   /** Put the camera on one edited actor, as `focusSelection` does for a pick. */
   focusOnActor(id: number): void {
     const box = new Box3();
@@ -2350,11 +2401,14 @@ export class SceneController {
     if (!ignoreHandles && this.gesture?.kind === "face") return null;
     if (!ignoreHandles && !this.resolveTransformHover()) return null;
     if (!ignoreHandles && !this.resolveRegionHover()) return null;
-    // Not `meshes`: 防御塔's range ball is a readout about the actor at its
-    // centre, and one big enough to matter covers every cell a builder would
-    // want to click. A click has to reach the ground through it.
+    // The dynamic AABB broadphases replace a full mesh walk. Placement gets a
+    // narrower index because range readouts and visual effects are statements
+    // about an actor rather than solid surfaces to build against.
     const voxelHit = this.voxels?.raycast(this.raycaster.ray) ?? null;
-    const freeHit = this.freeActors.raycastNearest(
+    // Placement alone passes through visual effects. Selection, paint, erase,
+    // and transforms still resolve the actor's complete visible bounds so a
+    // pure-effect prefab such as the new flight ring remains editable.
+    const freeHit = (this.hoverTone === "add" ? this.freePlacementSurfaces : this.freeActors).raycastNearest(
       this.raycaster.ray,
       voxelHit?.distance ?? Number.POSITIVE_INFINITY,
     );
@@ -3369,6 +3423,7 @@ export class SceneController {
     this.voxels?.dispose();
     this.voxels = null;
     this.freeActors.clear();
+    this.freePlacementSurfaces.clear();
     this.sourceFreeActorIds.clear();
     this.ghost.disposeResources();
     this.gizmos.dispose();

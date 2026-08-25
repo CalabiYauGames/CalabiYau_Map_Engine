@@ -142,6 +142,7 @@ function markerSurface(category: string | undefined, cage: boolean): AssetPart {
   const tint = (category && MARKER_COLORS[category]) || MARKER_UNKNOWN;
   return {
     assetKey: cage ? MARKER_CAGE_ASSET_KEY : PLACEHOLDER_ASSET_KEY,
+    blocksPlacement: true,
     mode: cage ? "opaque" : "translucent",
     opacity: cage ? 1 : MARKER_SHELL_OPACITY,
     alphaTest: 0,
@@ -262,6 +263,8 @@ interface Layer {
    * builder cannot place a block inside the range of their own tower.
    */
   pickable: boolean;
+  /** Whether this layer is physical geometry the place tool may build on. */
+  blocksPlacement: boolean;
   recordIndexes: Uint32Array;
   assetKeys: string[];
   /** The first instance id each chunk contributed to this layer. */
@@ -487,6 +490,7 @@ export class ActorBatch {
         // `rangeFade` is what marks one, and it is part of `surfaceKey`, so a
         // readout always has a layer of its own to leave out.
         pickable: plan.surface.rangeFade === null,
+        blocksPlacement: plan.surface.blocksPlacement !== false,
         recordIndexes: new Uint32Array(plan.count),
         assetKeys: new Array(plan.count),
         chunkStart: new Int32Array(decoded.length),
@@ -835,6 +839,31 @@ export class ActorBatch {
       const value = this.recordEntries[index];
       const layer = this.layers[Math.floor(value / RECORD_INSTANCE_STRIDE)];
       if (!layer) continue;
+      const instanceId = value % RECORD_INSTANCE_STRIDE;
+      const local = this.localBounds.get(layer.assetKeys[instanceId]);
+      if (!local || local.isEmpty()) continue;
+      layer.mesh.getMatrixAt(instanceId, boundsMatrix);
+      target.union(boundsBox.copy(local).applyMatrix4(boundsMatrix));
+    }
+    return !target.isEmpty();
+  }
+
+  /**
+   * The physical extent a placement ray may build against.
+   *
+   * Unlike `worldBoundsOf`, this deliberately omits particle/effect layers.
+   * They still contribute to framing, selection, culling, and rendering; only
+   * the place tool is allowed to pass through them.
+   */
+  placementBoundsOf(record: number, target: Box3): boolean {
+    if (!Number.isInteger(record) || record < 0 || record + 1 >= this.recordOffsets.length) return false;
+    const end = this.recordOffsets[record + 1];
+    if (this.recordOffsets[record] === end) return false;
+    target.makeEmpty();
+    for (let index = this.recordOffsets[record]; index < end; index += 1) {
+      const value = this.recordEntries[index];
+      const layer = this.layers[Math.floor(value / RECORD_INSTANCE_STRIDE)];
+      if (!layer?.blocksPlacement) continue;
       const instanceId = value % RECORD_INSTANCE_STRIDE;
       const local = this.localBounds.get(layer.assetKeys[instanceId]);
       if (!local || local.isEmpty()) continue;

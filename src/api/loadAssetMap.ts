@@ -29,6 +29,16 @@ export interface AssetPart {
    * component at all.
    */
   component?: string;
+  /**
+   * Whether this drawable part is a surface the place tool may build against.
+   *
+   * False for particle/effect meshes: they remain visible and selectable as
+   * part of their actor, but their often large transparent bounds must not turn
+   * a wind tunnel, spring trail, or flight ring into a solid wall. Optional so
+   * renderer-synthesised and older in-memory parts retain the safe solid
+   * default.
+   */
+  blocksPlacement?: boolean;
   mode: SurfaceMode;
   /** Constant alpha the material scales by; 1 unless it sets one. */
   opacity: number;
@@ -307,6 +317,16 @@ const CHARACTER_SILHOUETTE_MESHES = new Set([
   "/Game/PaperMan/Effects/Meshes/SM_Kanami_WZ_001.SM_Kanami_WZ_001",
 ]);
 
+/**
+ * Effect-only prefabs whose baked mesh does not carry an Effects-tree signal.
+ *
+ * Item 86's catalog description explicitly says `无碰撞`, but its one visible
+ * ring is an ordinary opaque SceneAssets mesh with no particle source. Keep the
+ * exception on the stable item id rather than exempting that mesh everywhere it
+ * might be reused by a genuinely physical prefab.
+ */
+const NON_BLOCKING_PLACEMENT_ITEM_IDS = new Set([86]);
+
 function pair(value: unknown, fallback: [number, number]): [number, number] {
   return Array.isArray(value) && value.length >= 2 && value.slice(0, 2).every((part) => Number.isFinite(part))
     ? [Number(value[0]), Number(value[1])]
@@ -384,7 +404,7 @@ function waterOf(water: PartWater | null | undefined): SurfaceWater | null {
   };
 }
 
-function surfaceOf(part: MeshPlacement): AssetPart {
+function surfaceOf(part: MeshPlacement, itemId: number): AssetPart {
   const mode = SURFACE_MODES[part.blendMode] ?? "opaque";
   const unlit = part.unlit === true;
   const characterSilhouette = CHARACTER_SILHOUETTE_MESHES.has(part.mesh);
@@ -399,9 +419,17 @@ function surfaceOf(part: MeshPlacement): AssetPart {
   // The asset key leads with the mesh it was built from, which is the only
   // thing that tells a range readout from a surface in the world.
   const rangeVolume = isBlended(mode) && part.assetKey.includes(RANGE_SPHERE_MESH);
+  // Particle placements say so directly through `source`. A few effects (most
+  // notably the new flight ring) are authored as ordinary mesh components,
+  // but their meshes still live in the game's Effects tree. Both are visual
+  // descriptions of an actor rather than solid build surfaces.
+  const effectPart = NON_BLOCKING_PLACEMENT_ITEM_IDS.has(itemId)
+    || (typeof part.source === "string" && part.source !== "")
+    || (typeof part.mesh === "string" && part.mesh.startsWith("/Game/PaperMan/Effects/"));
   return {
     assetKey: part.assetKey,
     component: typeof part.component === "string" ? part.component : undefined,
+    blocksPlacement: !effectPart && !rangeVolume,
     mode,
     // The ceiling is for a surface whose maps this reader could not resolve. A
     // hazard volume has none to resolve: its inner cube is a flat colour and
@@ -449,7 +477,7 @@ export function buildAssetLookup(map: AssetMap): AssetLookup {
       item.id,
       parts
         .filter((part) => typeof part?.assetKey === "string" && part.assetKey !== PLACEHOLDER_ASSET_KEY)
-        .map(surfaceOf),
+        .map((part) => surfaceOf(part, item.id)),
     );
   }
   return { partsByItemId };

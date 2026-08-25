@@ -197,6 +197,12 @@ input, textarea, .mono, .inspector-section dd, .settings-facts dd { user-select:
    with does not paint over the highlight. */
 .viewport-dock-group .viewport-dock-button.is-active { z-index: 1; border-left-width: 1px; }
 .viewport-dock-note { padding: 0 8px; color: #9aa9ad; font-size: 11px; }
+.viewport-move-step { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 0 8px; border: 1px solid #3a464e; border-radius: 5px; background: rgb(23 29 34 / 92%); box-shadow: 0 6px 18px rgb(0 0 0 / 38%); color: #aebdc0; font-size: 11px; white-space: nowrap; }
+.viewport-move-step input { width: 72px; height: 24px; padding: 0 5px; border: 1px solid #45545b; border-radius: 4px; background: #11191e; color: #dce9e9; font: inherit; font-variant-numeric: tabular-nums; text-align: right; }
+.viewport-move-step input:hover { border-color: #5c777d; }
+.viewport-move-step input:focus { border-color: #60b9ae; outline: 1px solid #60b9ae; }
+.viewport-move-step input[aria-invalid="true"] { border-color: #b96868; }
+.viewport-move-step-limit { color: #d7b879; font-size: 10px; }
 
 /* The live shortcut strip is the viewport's lowest-right control. Transformer
    controls sit one row above it so both stay clickable. Labels collapse before
@@ -1121,6 +1127,7 @@ kbd { display: inline-block; min-width: 18px; padding: 1px 5px; border: 1px soli
 .app-shell[data-input-mode="touch"] .shortcut-reset-button { min-width: 44px; min-height: 44px; }
 .app-shell[data-input-mode="touch"] .tree-row,
 .app-shell[data-input-mode="touch"] .viewport-dock-button,
+.app-shell[data-input-mode="touch"] .viewport-move-step,
 .app-shell[data-input-mode="touch"] .viewport-shortcut-help { min-height: 44px; }
 .app-shell[data-input-mode="touch"] .map-tab-close { position: relative; width: 44px; height: 44px; margin-right: 0; opacity: 1; }
 .app-shell[data-input-mode="touch"] .map-tab:not(.is-active):not(.is-dirty) .map-tab-close { opacity: 1; }

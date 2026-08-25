@@ -40,6 +40,7 @@ import { committedRegion, type EditCommit, type EditDrag, type EditDragMode } fr
 import { EDIT_GESTURE_BLOCKED_COMMANDS, historyAvailable, historyJumpAvailable } from "./editor/history";
 import { linkMembers } from "./editor/links";
 import type { EditorModel } from "./editor/model";
+import { scaledMoveDelta } from "./editor/moveCommands";
 import { encodeOverlay } from "./editor/overlay";
 import { runRegionActionJob, type RegionActionRequest } from "./editor/regionAction";
 import { resizeFace, type RegionAction } from "./editor/region";
@@ -463,8 +464,10 @@ export function App() {
   const transformMode = useEditorStore((state) => state.transformMode);
   const transformSnap = useEditorStore((state) => state.transformSnap);
   const transformSnapping = useEditorStore((state) => state.transformSnapping);
+  const transformMoveStep = useEditorStore((state) => state.transformMoveStep);
   const setTransformMode = useEditorStore((state) => state.setTransformMode);
   const setTransformSnapping = useEditorStore((state) => state.setTransformSnapping);
+  const setTransformMoveStep = useEditorStore((state) => state.setTransformMoveStep);
   const setEditing = useEditorStore((state) => state.setEnabled);
   const setEditTool = useEditorStore((state) => state.setTool);
   const setEditItemId = useEditorStore((state) => state.setItemId);
@@ -486,9 +489,11 @@ export function App() {
   // pointer moves over the viewport.
   const closeEditMenu = useCallback(() => setEditMenu(null), []);
   /** UI commands must not alter state while any pointer gesture still owns its final commit. */
-  const withoutActiveGesture = useCallback((run: () => void): void => {
+  const withoutActiveGesture = useCallback((run: () => void): boolean => {
     const editor = useEditorStore.getState();
-    if (!editor.drag && !editor.editJobActive) run();
+    if (editor.drag || editor.editJobActive) return false;
+    run();
+    return true;
   }, []);
 
   /**
@@ -3057,10 +3062,15 @@ export function App() {
         stepRegionFace(verticalStep);
         return;
       }
-      const delta = editor.drag ? null : controllerRef.current?.editorMoveDelta(matches);
+      const delta = dragActive ? null : controllerRef.current?.editorMoveDelta(matches);
       if (delta && selection.length) {
         event.preventDefault();
-        editor.mutate((model) => model.move(selection, [...delta] as Cell));
+        const step = editor.tool === "transform" ? editor.transformMoveStep : 1;
+        const compactSelection = editor.tool === "transform" && selection.some((id) => {
+          const actor = editor.model?.actor(id);
+          return actor !== null && actor !== undefined && editor.model?.transformModeOf(actor) === 1;
+        });
+        editor.mutate((model) => model.move(selection, scaledMoveDelta(delta, step, compactSelection)));
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -3319,10 +3329,13 @@ export function App() {
             mode={transformMode}
             snapping={transformSnapping}
             snap={transformSnap}
+            moveStep={transformMoveStep}
+            compactSelection={selectedModes.has(1)}
             selectionCount={selectedActors.length}
             capabilities={selectedTransformCapabilities}
             onMode={(mode) => withoutActiveGesture(() => setTransformMode(mode))}
             onSnapping={(snapping) => withoutActiveGesture(() => setTransformSnapping(snapping))}
+            onMoveStep={(step) => withoutActiveGesture(() => setTransformMoveStep(step))}
           /> : null}
           <ContextShortcutHints items={shortcutHints} onOpen={openShortcutHelp} />
         </div>

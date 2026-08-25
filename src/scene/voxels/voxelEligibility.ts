@@ -201,7 +201,8 @@ export function hasCanonicalVoxelSurfaceMapping(
 
 /** Only ordinary, single-pass opaque cube materials can share voxel pages. */
 export function isVoxelEligiblePart(part: AssetPart): boolean {
-  return part.mode === "opaque"
+  return part.blocksPlacement !== false
+    && part.mode === "opaque"
     && near(part.opacity, 1, UNIT_VOXEL_GEOMETRY_TOLERANCE)
     && Math.abs(part.alphaTest) <= UNIT_VOXEL_GEOMETRY_TOLERANCE
     && part.twoSided === false

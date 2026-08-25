@@ -1,6 +1,14 @@
 import { PerspectiveCamera, Vector3 } from "three";
 import { describe, expect, it } from "vitest";
-import { cameraRelativeMoveDelta, matchedMoveDelta, MOVE_COMMANDS } from "../editor/moveCommands";
+import {
+  cameraRelativeMoveDelta,
+  effectiveMoveStep,
+  matchedMoveDelta,
+  moveStepLabel,
+  MOVE_COMMANDS,
+  normalizeMoveStep,
+  scaledMoveDelta,
+} from "../editor/moveCommands";
 
 describe("camera-relative editor movement", () => {
   it("keeps the historical mapping from the default diagonal view", () => {
@@ -48,5 +56,32 @@ describe("camera-relative editor movement", () => {
     camera.lookAt(0, 0, 0);
     expect(cameraRelativeMoveDelta([0, 1, 0], camera.getWorldDirection(new Vector3())))
       .toEqual([0, 1, 0]);
+  });
+
+  it("scales all six directions to exact hundredth-cell steps", () => {
+    for (const [, delta] of MOVE_COMMANDS) {
+      expect(scaledMoveDelta([...delta], 2.75)).toEqual(delta.map((axis) => axis * 2.75));
+      expect(scaledMoveDelta([...delta], 0.29)).toEqual(delta.map((axis) => axis * 0.29));
+    }
+  });
+
+  it.each([
+    [0.49, 0],
+    [0.5, 1],
+    [1.25, 1],
+    [1.5, 2],
+  ])("makes a compact selection's persisted step explicit for %s", (configured, actual) => {
+    expect(effectiveMoveStep(configured, true)).toBe(actual);
+    expect(scaledMoveDelta([1, -1, 0], configured, true)).toEqual([actual, -actual, 0]);
+    expect(effectiveMoveStep(configured, false)).toBe(configured);
+  });
+
+  it("normalizes malformed, over-precise, and out-of-range steps", () => {
+    expect(normalizeMoveStep(1.005)).toBe(1.01);
+    expect(normalizeMoveStep("2.349")).toBe(2.35);
+    expect(normalizeMoveStep(0)).toBe(0.01);
+    expect(normalizeMoveStep(999)).toBe(256);
+    expect(normalizeMoveStep(Number.NaN)).toBe(1);
+    expect(moveStepLabel(3.5)).toBe("3.50");
   });
 });

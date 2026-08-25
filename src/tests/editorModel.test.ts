@@ -245,6 +245,82 @@ describe("editing", () => {
     expect([3, 4, 6].map((x) => model.occupantAt([x, 4, 4]))).toEqual([0, 1, 2]);
   });
 
+  it("requires callers to make compact step quantisation explicit", () => {
+    const model = modelOf([grid([4, 4, 4]), grid([5, 4, 4])]);
+
+    expect(model.move([0], [-0.5, 0, 0])).toBe(false);
+    expect(model.actor(0)?.transform).toEqual({ mode: 1, cell: [4, 4, 4], rotationIndex: 0 });
+
+    expect(model.move([0], [-1, 0, 0])).toBe(true);
+    expect(model.actor(0)?.transform).toEqual({ mode: 1, cell: [3, 4, 4], rotationIndex: 0 });
+    // An explicit whole-cell target is still checked against occupancy.
+    expect(model.move([0], [2, 0, 0])).toBe(false);
+    expect(model.actor(0)?.transform).toEqual({ mode: 1, cell: [3, 4, 4], rotationIndex: 0 });
+    expect(model.move([0], [1, 0, 0])).toBe(true);
+    expect(model.actor(0)?.transform).toEqual({ mode: 1, cell: [4, 4, 4], rotationIndex: 0 });
+    expect(model.occupantAt([5, 4, 4])).toBe(1);
+  });
+
+  it("keeps hundredth-cell movement exact when every selected transform is free", () => {
+    const model = modelOf([
+      { ...grid([10, 10, 1], 7), transform: { mode: 2, location: [1050, 1050, 100], scale: [1, 2, 3], rotation: [10, 20, 30] } },
+      { ...grid([20, 20, 2], 63), transform: { mode: 3, location: [2050, 2050, 200], scale: [2, 3, 4] } },
+    ]);
+
+    expect(model.move([0, 1], [0.29, -1.25, 0.01])).toBe(true);
+    expect(model.actor(0)?.transform).toEqual({
+      mode: 2,
+      location: [1079, 925, 101],
+      scale: [1, 2, 3],
+      rotation: [10, 20, 30],
+    });
+    expect(model.actor(1)?.transform).toEqual({
+      mode: 3,
+      location: [2079, 1925, 201],
+      scale: [2, 3, 4],
+    });
+  });
+
+  it("uses one persistable shared delta for a mixed compact/free selection", () => {
+    const model = modelOf([
+      { ...grid([10, 10, 1], 7), transform: { mode: 2, location: [1050, 1050, 100], scale: [1, 2, 3], rotation: [10, 20, 30] } },
+      grid([30, 30, 3]),
+    ]);
+
+    // Every sub-half-cell component quantizes to zero, so neither actor drifts.
+    expect(model.move([0, 1], [0.29, 0.01, 0.49])).toBe(false);
+    expect(model.actor(0)?.transform).toMatchObject({ location: [1050, 1050, 100] });
+    expect(model.actor(1)?.transform).toEqual({ mode: 1, cell: [30, 30, 3], rotationIndex: 0 });
+
+    expect(model.move([0, 1], [0.29, -1.25, 0.01])).toBe(false);
+    expect(model.move([0, 1], [0, -1, 0])).toBe(true);
+    expect(model.actor(0)?.transform).toMatchObject({ location: [1050, 950, 100] });
+    expect(model.actor(1)?.transform).toEqual({ mode: 1, cell: [30, 29, 3], rotationIndex: 0 });
+  });
+
+  it("uses exact free-record anchors for shared movement at map edges", () => {
+    const actorAt = (location: [number, number, number]): Omit<EditorActor, "id"> => ({
+      ...grid([0, 0, 0], 7),
+      transform: { mode: 2, location, scale: [1, 1, 1], rotation: [0, 0, 0] },
+    });
+    const legal = modelOf([
+      actorAt([12750, 50, 12700]),
+      actorAt([12650, 150, 12600]),
+    ]);
+
+    expect(legal.move([0, 1], [0.25, -0.25, 0.25])).toBe(true);
+    expect(legal.actor(0)?.transform).toMatchObject({ location: [12775, 25, 12725] });
+    expect(legal.actor(1)?.transform).toMatchObject({ location: [12675, 125, 12625] });
+
+    const clamped = modelOf([
+      actorAt([12750, 50, 12700]),
+      actorAt([12650, 150, 12600]),
+    ]);
+    expect(clamped.move([0, 1], [0.51, -0.51, 0.51])).toBe(true);
+    expect(clamped.actor(0)?.transform).toMatchObject({ location: [12799, 0, 12749] });
+    expect(clamped.actor(1)?.transform).toMatchObject({ location: [12699, 100, 12649] });
+  });
+
   it("keeps an adjacent selection rigid when it reaches the map boundary", () => {
     const model = modelOf([grid([126, 4, 4]), grid([127, 4, 4])]);
     model.select([0, 1]);
@@ -804,6 +880,32 @@ describe("saving what the model shows", () => {
     actualInteger.location.forEach((value, axis) => expect(value).toBeCloseTo(integer.location[axis], 4));
     expect(actualInteger.scale).toEqual(integer.scale);
     expect("rotation" in actualInteger).toBe(false);
+  });
+
+  it("round-trips hundredth-cell key movement for mode 2 and mode 3", () => {
+    const source = pack.build({ target: "blank", actors: [
+      { transform: { mode: 2, location: [1050, 2050, 300], scale: [1, 1, 1], rotation: [0, 0, 0] }, itemId: 7, color: null },
+      { transform: { mode: 3, location: [4050, 5050, 600], scale: [2, 3, 4] }, itemId: 63, color: null },
+    ] }).bytes;
+    const compiled = pack.compile(source, "precise movement source");
+    const model = new EditorModel(compiled.loadedScene.actors, GRID);
+
+    expect(model.move([0, 1], [0.29, -1.25, 0.01])).toBe(true);
+    const written = pack.build({ target: "edit", sourceBytes: source, plan: model.plan() });
+    const reopened = pack.compile(written.bytes, "precise movement result");
+    const transforms = [0, 1].map((index) => actorFromRecord(
+      readActorRecord(reopened.loadedScene.actors, index),
+    ).transform);
+
+    expect(transforms[0]?.mode).toBe(2);
+    expect(transforms[1]?.mode).toBe(3);
+    for (const [index, expected] of [[0, [1079, 1925, 301]], [1, [4079, 4925, 601]]] as const) {
+      const transform = transforms[index];
+      if (!transform || transform.mode === 1) throw new Error("precise movement changed persistence mode");
+      // Locations are stored as floats; centimetres survive with only the
+      // expected sub-millimetre IEEE-754 tail after a save/reopen round trip.
+      transform.location.forEach((value, axis) => expect(value).toBeCloseTo(expected[axis], 3));
+    }
   });
 
   it("saves and reopens a slope mirrored through the editor plan", () => {

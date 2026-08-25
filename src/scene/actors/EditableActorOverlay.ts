@@ -463,6 +463,19 @@ export class EditableActorOverlay {
     return !target.isEmpty();
   }
 
+  /** Physical actor bounds for placement, excluding visual effect parts. */
+  placementBoundsOf(id: number, target: Box3): boolean {
+    const entry = this.actors.get(id);
+    if (!entry) return false;
+    target.makeEmpty();
+    for (const ref of entry.slots) {
+      if (ref.page.group.surface.blocksPlacement === false) continue;
+      const slot = ref.page.slots[ref.instanceId];
+      if (slot) target.union(slot.worldBounds);
+    }
+    return !target.isEmpty();
+  }
+
   updateCulling(camera: { projectionMatrix: Matrix4; matrixWorldInverse: Matrix4 }): void {
     this.viewProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
     if (this.frustumReady && this.culledViewProjection.equals(this.viewProjection)) return;

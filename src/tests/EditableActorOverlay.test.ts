@@ -223,6 +223,39 @@ describe("editable actor overlay", () => {
     overlay.dispose();
   });
 
+  it("indexes only physical prefab parts as placement surfaces after edits", () => {
+    const body = { ...part("fan-body"), blocksPlacement: true };
+    const trail = { ...part("fan-trail"), mode: "additive" as const, blocksPlacement: false };
+    const ring = { ...part("flight-ring"), mode: "masked" as const, blocksPlacement: false };
+    const overlay = new EditableActorOverlay(
+      new Scene(),
+      resources(
+        new Map([[17, [body, trail]], [134, [ring]]]),
+        new Map([
+          ["fan-body", new BoxGeometry(1, 1, 1).translate(0, 0.5, 0)],
+          ["fan-trail", new BoxGeometry(20, 3, 3).translate(10, 1.5, 0)],
+          ["flight-ring", new BoxGeometry(10, 10, 2).translate(0, 5, 0)],
+        ]),
+        [item(17), item(134)],
+      ),
+    );
+    overlay.upsert(actor(-1, [0, 0, 0], { itemId: 17 }));
+    overlay.upsert(actor(-2, [30, 0, 0], { itemId: 134 }));
+
+    const complete = new Box3();
+    const physical = new Box3();
+    expect(overlay.boundsOf(-1, complete)).toBe(true);
+    expect(complete.max.x).toBeCloseTo(20, 6);
+    expect(overlay.placementBoundsOf(-1, physical)).toBe(true);
+    expect(physical.min.toArray()).toEqual([-0.5, 0, -0.5]);
+    expect(physical.max.toArray()).toEqual([0.5, 1, 0.5]);
+
+    expect(overlay.boundsOf(-2, complete)).toBe(true);
+    expect(overlay.placementBoundsOf(-2, physical)).toBe(false);
+    expect(physical.isEmpty()).toBe(true);
+    overlay.dispose();
+  });
+
   it("applies parameter-driven scale only to the matching component", () => {
     const body = "body";
     const ring = "ring";

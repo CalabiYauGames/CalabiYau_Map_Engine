@@ -171,6 +171,7 @@ describe("voxel eligibility", () => {
         [7, [part("valid", { unlit: true })]],
         [8, [part("valid")]],
         [9, [part("alternateUv")]],
+        [10, [part("valid", { blocksPlacement: false })]],
       ]),
     };
     const meshes: MeshLibrary = { geometryByAssetKey: geometries, triangleCount: 36 };
@@ -186,6 +187,7 @@ describe("voxel eligibility", () => {
         paramScale: { attribute: "size", attributeId: 1, ratio: 1, components: ["mesh"] },
       }),
       item(9),
+      item(10),
     ]);
 
     expect(buildVoxelEligibleItemIds(assets, meshes, items)).toEqual([1]);
