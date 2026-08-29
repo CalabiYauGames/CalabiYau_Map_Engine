@@ -24,6 +24,7 @@ import { MAP_HEIGHT_CELLS, MAP_SIZE_CELLS } from "../data/mapGrid";
 import type { PlaceBrushPolicy } from "./brush";
 import {
   fromMapLinks,
+  linkMembers,
   linkOf,
   pairPartnersOf,
   toMapLinks,
@@ -42,6 +43,7 @@ import {
   packedSnapshotByteSize,
   type EditCommandInput,
   type HistoryLimits,
+  type HistoryStateToken,
 } from "./packedHistory";
 import {
   actorRenderChange,
@@ -85,6 +87,7 @@ import {
   spinTransform,
   transformForMode,
   transformPivot,
+  transformsEqual,
   translateTransform,
   type EditorActor,
   type EditorTransform,
@@ -114,7 +117,7 @@ interface FreeCellBucket {
 export interface EditorHistoryTimelineEntry {
   /** State cursor represented by this row; zero is the oldest retained state. */
   readonly cursor: number;
-  readonly kind: "origin" | "command";
+  readonly kind: "origin" | "command" | "project";
   readonly label: string;
   readonly byteSize: number;
   readonly actorChangeCount: number;
@@ -289,6 +292,15 @@ export interface EditCounts {
   total: number;
 }
 
+export interface EditorPersistentHistoryTransition {
+  readonly label: string;
+  readonly beforeStateToken: HistoryStateToken;
+  readonly afterStateToken: HistoryStateToken;
+  readonly beforeContentRevision: string;
+  readonly afterContentRevision: string;
+  readonly applied: boolean;
+}
+
 export interface PlacementRequest {
   cell: Cell;
   itemId: number;
@@ -298,6 +310,34 @@ export interface PlacementRequest {
   color: [number, number, number] | null;
   /** The item's custom-property values; its defaults unless the caller knows better. */
   params?: readonly number[];
+}
+
+/**
+ * One actor projected from the authoring domain into the flat editor view.
+ *
+ * `stableKey` is the identity used across reconciliations. `ownerId` lets the
+ * caller find every projected actor belonging to one Object/Prefab instance;
+ * neither value is persisted by EditorModel.
+ */
+export interface ProjectedActorInput {
+  readonly stableKey: string;
+  readonly ownerId: string;
+  readonly actor: ProjectedActorSpec;
+}
+
+interface ProjectedActorSpec {
+  readonly itemId: number;
+  readonly actorId: number;
+  readonly transform: EditorTransform;
+  readonly color: readonly [number, number, number] | null;
+  readonly params: readonly number[];
+}
+
+/** A projected relationship expressed in stable keys, never editor ids. */
+export interface ProjectedLinkInput {
+  readonly kind: "pair" | "group";
+  readonly mainStableKey: string;
+  readonly childStableKeys: readonly string[];
 }
 
 /** Both halves of a 功能套件, placed together because half of one is broken. */
@@ -325,12 +365,79 @@ export interface RegionActorCursor {
   take(maxUnits: number): number[];
 }
 
+interface ProjectedActorRecord {
+  readonly stableKey: string;
+  readonly ownerId: string;
+  readonly actor: EditorActor;
+}
+
+/**
+ * Projected ids live outside both source indices and the negative added-id
+ * range. They still fit in signed 32-bit containers should a consumer cache
+ * one, but projected selections are deliberately never written to history.
+ */
+const FIRST_PROJECTED_EDITOR_ID = 0x40000000;
+
+function cloneProjectedTransform(transform: EditorTransform): EditorTransform {
+  if (transform.mode === 1) {
+    return { ...transform, cell: [...transform.cell] };
+  }
+  if (transform.mode === 2) {
+    return {
+      ...transform,
+      location: [...transform.location],
+      scale: [...transform.scale],
+      rotation: [...transform.rotation],
+    };
+  }
+  return { ...transform, location: [...transform.location], scale: [...transform.scale] };
+}
+
+function cloneProjectedActor(actor: ProjectedActorSpec, id: number): EditorActor {
+  return {
+    ...actor,
+    id,
+    transform: cloneProjectedTransform(actor.transform),
+    color: actor.color === null ? null : [...actor.color],
+    params: [...actor.params],
+  };
+}
+
+function projectedActorMatchesInput(actor: EditorActor, input: ProjectedActorSpec): boolean {
+  return actor.itemId === input.itemId
+    && actor.actorId === input.actorId
+    && colorsEqual(actor.color, input.color)
+    && paramsEqual(actor.params, input.params)
+    && transformsEqual(actor.transform, input.transform);
+}
+
+function editorLinksEqual(a: readonly EditorLink[], b: readonly EditorLink[]): boolean {
+  if (a.length !== b.length) return false;
+  return a.every((left, index) => {
+    const right = b[index];
+    if (!right || left.kind !== right.kind) return false;
+    const leftMembers = linkMembers(left);
+    const rightMembers = linkMembers(right);
+    return leftMembers.length === rightMembers.length
+      && leftMembers.every((id, memberIndex) => id === rightMembers[memberIndex]);
+  });
+}
+
 export class EditorModel {
   readonly source: SourceActors;
   /** Distinguishes deltas from models that both happen to start at revision 0. */
   readonly editSessionId = nextEditSessionId++;
   private readonly overrides = new Map<number, EditorActor | null>();
   private readonly added = new Map<number, EditorActor>();
+  /** Authoring-domain actors are visible/editable only through reconciliation. */
+  private projectedActors = new Map<number, ProjectedActorRecord>();
+  private projectedIdByStableKey = new Map<string, number>();
+  /** Stable-key tombstones let a temporarily absent projection reclaim its id. */
+  private readonly projectedIdTombstones = new Map<string, number>();
+  /** Every allocated projected id remains reserved after its actor disappears. */
+  private readonly reservedProjectedIds = new Set<number>();
+  private projectedLinkList: EditorLink[] = [];
+  private nextProjectedId = FIRST_PROJECTED_EDITOR_ID;
   /** O(1) summaries of the normalized source overrides. */
   private removedSourceCount = 0;
   private modifiedSourceCount = 0;
@@ -345,11 +452,15 @@ export class EditorModel {
   /** Mutually exclusive with `selected`, and restored by the same history commands. */
   private regionSelectionState: RegionSelection | null = null;
   private readonly history: ByteBudgetHistory<PackedEditCommand>;
+  /** Monotonic clock for history topology and traversal availability. */
+  private historyVersion = 0;
   /** Set while a gesture is collecting its edits into one undoable step. */
   private group: OpenGroup | null = null;
   private nextId = -1;
   /** Bumped by every mutation, so views can redraw on identity alone. */
   private version = 0;
+  /** Monotonic persistent actor/link/header transitions; derived projections never advance it. */
+  private persistentSequence = 0;
   private revisionState: RevisionVector = { actors: 0, selection: 0, links: 0, header: 0 };
   private pendingDelta: EditDelta | null = null;
   /**
@@ -416,9 +527,9 @@ export class EditorModel {
   get selectionRevision(): number { return this.revisionState.selection; }
   get linksRevision(): number { return this.revisionState.links; }
   get headerRevision(): number { return this.revisionState.header; }
-  get contentRevision(): string {
+  private contentRevisionFor(actorContentRevision: number): string {
     const header = this.headerPatch;
-    return `${this.currentActorContentRevision}:${JSON.stringify([
+    return `${actorContentRevision}:${JSON.stringify([
       header.gameMode ?? null,
       header.mapName ?? null,
       header.mapSize ?? null,
@@ -426,6 +537,7 @@ export class EditorModel {
       header.groundNameIndex ?? null,
     ])}`;
   }
+  get contentRevision(): string { return this.contentRevisionFor(this.currentActorContentRevision); }
   get selection(): number[] { return [...this.selected]; }
   get selectionSize(): number { return this.selected.size; }
   get regionSelection(): RegionSelection | null {
@@ -441,8 +553,36 @@ export class EditorModel {
   get undoHistoryBytes(): number { return this.history.undoBytes; }
   get redoHistoryBytes(): number { return this.history.redoBytes; }
   get historyLimits(): HistoryLimits { return { ...this.history.limits }; }
+  get historyRevision(): number { return this.historyVersion; }
   /** Current state within the complete retained undo/redo branch. */
   get historyCursor(): number { return this.history.cursor; }
+  /** Stable identity of that state; unlike the cursor it survives head eviction. */
+  get historyStateToken(): HistoryStateToken { return this.history.stateToken; }
+  /** Current presentation cursor for an opaque retained history state. */
+  historyCursorForState(token: HistoryStateToken): number | null {
+    return this.history.cursorForState(token);
+  }
+  /** Earliest state still reachable after history entry/byte-budget eviction. */
+  get retainedHistoryOriginStateToken(): HistoryStateToken {
+    return this.history.retainedOriginStateToken;
+  }
+  /** Persistent commands after a retained checkpoint, split by applied/redo state. */
+  persistentHistoryTransitionsFrom(
+    token: HistoryStateToken,
+  ): readonly EditorPersistentHistoryTransition[] | null {
+    const transitions = this.history.transitionsFrom(token);
+    if (transitions === null) return null;
+    return transitions.flatMap(({ item, beforeStateToken, afterStateToken, applied }) => (
+      item.changeCount === 0 && !item.linksChanged ? [] : [{
+        label: item.label,
+        beforeStateToken,
+        afterStateToken,
+        beforeContentRevision: this.contentRevisionFor(item.actorContentBefore),
+        afterContentRevision: this.contentRevisionFor(item.actorContentAfter),
+        applied,
+      }]
+    ));
+  }
   /** A group is a half-built history command and cannot be traversed safely. */
   get historyJumpAvailable(): boolean { return this.group === null; }
   /** Lightweight state rows for UI; packed command payloads never leave the model. */
@@ -476,11 +616,541 @@ export class EditorModel {
     this.pendingDelta = null;
     return delta;
   }
+  get persistentRevisionSequence(): number { return this.persistentSequence; }
 
   setGrid(grid: MapGrid): void { this.grid = grid; }
 
+  /**
+   * Treat the current persistent contents as this session's immutable origin.
+   *
+   * Draft editors seed their actors through the ordinary transaction path so
+   * every spatial index is built by the same code as a user edit. The seed is
+   * not itself an undoable user command, though, and linked actors created
+   * afterwards must allocate above every Ord the template already carries.
+   */
+  establishBaseline(): void {
+    this.endGroup();
+    this.historyBarrier();
+    this.nextActorId = this.savedActors().reduce(
+      (next, actor) => Math.max(next, actor.actorId + 1),
+      1,
+    );
+    this.savedContentRevision = this.contentRevision;
+  }
+
+  /** Whether an id is live projection state rather than persistent editor data. */
+  isProjectedActor(id: number): boolean { return this.projectedActors.has(id); }
+
+  /** Live projected ids, optionally restricted to one authoring-domain owner. */
+  projectedActorIds(ownerId?: string): number[] {
+    const ids: number[] = [];
+    for (const [id, record] of this.projectedActors) {
+      if (ownerId === undefined || record.ownerId === ownerId) ids.push(id);
+    }
+    return ids;
+  }
+
+  /** Resolve a stable authoring key to its current editor id. */
+  projectedActorId(stableKey: string): number | null {
+    return this.projectedIdByStableKey.get(stableKey) ?? null;
+  }
+
+  /** Resolve a live projected editor id back to its stable authoring key. */
+  projectedStableKey(id: number): string | null {
+    return this.projectedActors.get(id)?.stableKey ?? null;
+  }
+
+  /** Resolve a live projected editor id to the Object/Prefab instance that owns it. */
+  projectedOwnerId(id: number): string | null {
+    return this.projectedActors.get(id)?.ownerId ?? null;
+  }
+
+  private projectionCell(actor: EditorActor | null): Cell | null {
+    return actor !== null && actor.itemId !== MOSA_SETTINGS_ITEM_ID
+      ? actorCell(actor.transform)
+      : null;
+  }
+
+  private visibleLinks(
+    persistent: readonly EditorLink[] = this.linkList,
+    projected: readonly EditorLink[] = this.projectedLinkList,
+  ): readonly EditorLink[] {
+    if (projected.length === 0) return persistent;
+    if (persistent.length === 0) return projected;
+    return [...persistent, ...projected];
+  }
+
+  /** History snapshots and persistent operations never retain projected ids. */
+  private persistentSelection(ids: readonly number[]): number[] {
+    return ids.filter((id) => !this.reservedProjectedIds.has(id));
+  }
+
+  /** The actor view used by ordinary edit commands. */
+  private editableActor(id: number): EditorActor | null {
+    return this.reservedProjectedIds.has(id) ? null : this.actor(id);
+  }
+
+  private linksContainProjection(links: readonly EditorLink[]): boolean {
+    return links.some((link) => linkMembers(link).some((id) => this.reservedProjectedIds.has(id)));
+  }
+
+  /**
+   * Atomically replace the flat editor projection of Objects/Prefab instances.
+   *
+   * Stable keys keep their editor ids across content and owner updates. The
+   * projection participates in render, link, picking and selection indexes,
+   * but never enters source overrides, added actors, native save plans or Undo.
+   */
+  reconcileProjectedActors(
+    inputs: readonly ProjectedActorInput[],
+    links: readonly ProjectedLinkInput[] = [],
+  ): boolean {
+    const inputByStableKey = new Map<string, ProjectedActorInput>();
+    for (const input of inputs) {
+      if (typeof input.stableKey !== "string" || input.stableKey.trim().length === 0) {
+        throw new Error("Projected actor stableKey must be a non-empty string");
+      }
+      if (typeof input.ownerId !== "string" || input.ownerId.trim().length === 0) {
+        throw new Error(`Projected actor ${input.stableKey} ownerId must be a non-empty string`);
+      }
+      if (inputByStableKey.has(input.stableKey)) {
+        throw new Error(`Duplicate projected actor stableKey: ${input.stableKey}`);
+      }
+      inputByStableKey.set(input.stableKey, input);
+    }
+
+    // Validate every relationship before allocating an id or touching an
+    // index. One projected actor can belong to at most one editor link, just as
+    // one native actor can belong to at most one persistent editor link.
+    const claimedStableKeys = new Set<string>();
+    for (const [index, link] of links.entries()) {
+      if (link.kind !== "pair" && link.kind !== "group") {
+        throw new Error(`Projected link ${index} has an unsupported kind`);
+      }
+      if (!Array.isArray(link.childStableKeys)
+        || (link.kind === "pair" ? link.childStableKeys.length !== 1 : link.childStableKeys.length === 0)) {
+        throw new Error(link.kind === "pair"
+          ? `Projected pair link ${index} must have exactly one child`
+          : `Projected group link ${index} must have at least one child`);
+      }
+      const members = [link.mainStableKey, ...link.childStableKeys];
+      if (new Set(members).size !== members.length) {
+        throw new Error(`Projected link ${index} contains a duplicate actor key`);
+      }
+      for (const stableKey of members) {
+        if (!inputByStableKey.has(stableKey)) {
+          throw new Error(`Projected link ${index} references missing actor: ${stableKey}`);
+        }
+        if (claimedStableKeys.has(stableKey)) {
+          throw new Error(`Projected actor belongs to more than one link: ${stableKey}`);
+        }
+        claimedStableKeys.add(stableKey);
+      }
+    }
+
+    // Build the complete next state off to the side. The allocation cursor is
+    // committed only after every actor and link has been normalized.
+    let allocationCursor = this.nextProjectedId;
+    const nextActors = new Map<number, ProjectedActorRecord>();
+    const nextIdByStableKey = new Map<string, number>();
+    const newlyAllocatedIds: number[] = [];
+    for (const input of inputs) {
+      let id = this.projectedIdByStableKey.get(input.stableKey)
+        ?? this.projectedIdTombstones.get(input.stableKey);
+      if (id === undefined) {
+        if (allocationCursor >= 0x7fffffff) throw new Error("Projected editor id space is exhausted");
+        id = allocationCursor;
+        allocationCursor += 1;
+        newlyAllocatedIds.push(id);
+      }
+      const previous = this.projectedActors.get(id);
+      const candidate = previous && projectedActorMatchesInput(previous.actor, input.actor)
+        ? previous.actor
+        : cloneProjectedActor(input.actor, id);
+      nextActors.set(id, {
+        stableKey: input.stableKey,
+        ownerId: input.ownerId,
+        actor: candidate,
+      });
+      nextIdByStableKey.set(input.stableKey, id);
+    }
+    const nextLinks: EditorLink[] = links.map((link) => ({
+      kind: link.kind,
+      main: nextIdByStableKey.get(link.mainStableKey)!,
+      children: link.childStableKeys.map((stableKey) => nextIdByStableKey.get(stableKey)!),
+    }));
+
+    const actorChanges = [];
+    let metadataChanged = false;
+    for (const [id, previous] of this.projectedActors) {
+      const next = nextActors.get(id);
+      if (!next) {
+        const rendered = actorRenderChange(id, previous.actor, null);
+        if (rendered) actorChanges.push(rendered);
+        continue;
+      }
+      if (previous.ownerId !== next.ownerId || previous.stableKey !== next.stableKey) metadataChanged = true;
+      const rendered = actorRenderChange(id, previous.actor, next.actor);
+      if (rendered) actorChanges.push(rendered);
+    }
+    for (const [id, next] of nextActors) {
+      if (this.projectedActors.has(id)) continue;
+      const rendered = actorRenderChange(id, null, next.actor);
+      if (rendered) actorChanges.push(rendered);
+    }
+
+    const actorsChanged = actorChanges.length > 0 || metadataChanged;
+    const linksChanged = !editorLinksEqual(this.projectedLinkList, nextLinks);
+    if (!actorsChanged && !linksChanged) return false;
+
+    const selectionBefore = [...this.selected];
+    const removedIds = new Set(
+      [...this.projectedActors.keys()].filter((id) => !nextActors.has(id)),
+    );
+    const selectionAfter = selectionBefore.filter((id) => !removedIds.has(id));
+    const selectionChanged = !this.sameSelection(selectionBefore, selectionAfter);
+    const linksBefore = this.visibleLinks();
+
+    // Keep projected mode-1 actors in the multi-owner index. They remain
+    // pickable beside a persistent compact actor without claiming its one
+    // authoritative occupancy slot or changing placement collision rules.
+    for (const [id, previous] of this.projectedActors) {
+      const beforeCell = this.projectionCell(previous.actor);
+      const afterCell = this.projectionCell(nextActors.get(id)?.actor ?? null);
+      if (beforeCell !== null && (afterCell === null || !cellsEqual(beforeCell, afterCell))) {
+        this.removeFreeCell(id, beforeCell);
+      }
+    }
+    for (const [id, next] of nextActors) {
+      const beforeCell = this.projectionCell(this.projectedActors.get(id)?.actor ?? null);
+      const afterCell = this.projectionCell(next.actor);
+      if (afterCell !== null && (beforeCell === null || !cellsEqual(beforeCell, afterCell))) {
+        this.addFreeCell(id, afterCell);
+      }
+    }
+
+    for (const id of newlyAllocatedIds) this.reservedProjectedIds.add(id);
+    for (const [stableKey, id] of nextIdByStableKey) {
+      this.projectedIdTombstones.set(stableKey, id);
+    }
+    this.nextProjectedId = allocationCursor;
+    this.projectedActors = nextActors;
+    this.projectedIdByStableKey = nextIdByStableKey;
+    this.projectedLinkList = nextLinks;
+    this.selected = new Set(selectionAfter);
+
+    this.version += 1;
+    this.enqueueDelta({
+      actors: actorChanges,
+      selection: selectionChanged ? { before: selectionBefore, after: selectionAfter } : null,
+      links: linksChanged ? { before: linksBefore, after: this.visibleLinks() } : null,
+    }, {
+      actors: actorsChanged,
+      selection: selectionChanged,
+      links: linksChanged,
+    });
+    return true;
+  }
+
+  /**
+   * Atomically add one brand-new projected owner without rescanning every
+   * existing owner. Interactive Prefab placement uses this after the domain
+   * has minted a unique instance id; destructive/history paths keep using the
+   * complete reconciler above.
+   */
+  appendProjectedOwner(
+    ownerId: string,
+    inputs: readonly ProjectedActorInput[],
+    links: readonly ProjectedLinkInput[] = [],
+  ): boolean {
+    if (typeof ownerId !== "string" || ownerId.trim().length === 0) {
+      throw new Error("Projected ownerId must be a non-empty string");
+    }
+    if ([...this.projectedActors.values()].some((record) => record.ownerId === ownerId)) {
+      throw new Error(`Projected owner already exists: ${ownerId}`);
+    }
+
+    const inputByStableKey = new Map<string, ProjectedActorInput>();
+    for (const input of inputs) {
+      if (input.ownerId !== ownerId) {
+        throw new Error(`Projected actor ${input.stableKey} does not belong to owner ${ownerId}`);
+      }
+      if (typeof input.stableKey !== "string" || input.stableKey.trim().length === 0) {
+        throw new Error("Projected actor stableKey must be a non-empty string");
+      }
+      if (inputByStableKey.has(input.stableKey) || this.projectedIdByStableKey.has(input.stableKey)) {
+        throw new Error(`Duplicate projected actor stableKey: ${input.stableKey}`);
+      }
+      inputByStableKey.set(input.stableKey, input);
+    }
+
+    const claimedStableKeys = new Set<string>();
+    for (const [index, link] of links.entries()) {
+      if (link.kind !== "pair" && link.kind !== "group") {
+        throw new Error(`Projected link ${index} has an unsupported kind`);
+      }
+      if (!Array.isArray(link.childStableKeys)
+        || (link.kind === "pair" ? link.childStableKeys.length !== 1 : link.childStableKeys.length === 0)) {
+        throw new Error(link.kind === "pair"
+          ? `Projected pair link ${index} must have exactly one child`
+          : `Projected group link ${index} must have at least one child`);
+      }
+      const members = [link.mainStableKey, ...link.childStableKeys];
+      if (new Set(members).size !== members.length) {
+        throw new Error(`Projected link ${index} contains a duplicate actor key`);
+      }
+      for (const stableKey of members) {
+        if (!inputByStableKey.has(stableKey)) {
+          throw new Error(`Projected link ${index} references missing actor: ${stableKey}`);
+        }
+        if (claimedStableKeys.has(stableKey)) {
+          throw new Error(`Projected actor belongs to more than one link: ${stableKey}`);
+        }
+        claimedStableKeys.add(stableKey);
+      }
+    }
+
+    let allocationCursor = this.nextProjectedId;
+    const additions: ProjectedActorRecord[] = [];
+    const idByStableKey = new Map<string, number>();
+    for (const input of inputs) {
+      let id = this.projectedIdTombstones.get(input.stableKey);
+      if (id !== undefined && this.projectedActors.has(id)) {
+        throw new Error(`Projected actor id is already active: ${input.stableKey}`);
+      }
+      if (id === undefined) {
+        if (allocationCursor >= 0x7fffffff) throw new Error("Projected editor id space is exhausted");
+        id = allocationCursor;
+        allocationCursor += 1;
+      }
+      additions.push({
+        stableKey: input.stableKey,
+        ownerId,
+        actor: cloneProjectedActor(input.actor, id),
+      });
+      idByStableKey.set(input.stableKey, id);
+    }
+    const nextLinks: EditorLink[] = links.map((link) => ({
+      kind: link.kind,
+      main: idByStableKey.get(link.mainStableKey)!,
+      children: link.childStableKeys.map((stableKey) => idByStableKey.get(stableKey)!),
+    }));
+    if (additions.length === 0 && nextLinks.length === 0) return false;
+
+    const linksBefore = this.visibleLinks();
+    const actorChanges = additions.flatMap((record) => {
+      const rendered = actorRenderChange(record.actor.id, null, record.actor);
+      return rendered ? [rendered] : [];
+    });
+    for (const record of additions) {
+      const id = record.actor.id;
+      this.projectedActors.set(id, record);
+      this.projectedIdByStableKey.set(record.stableKey, id);
+      this.projectedIdTombstones.set(record.stableKey, id);
+      this.reservedProjectedIds.add(id);
+      const cell = this.projectionCell(record.actor);
+      if (cell !== null) this.addFreeCell(id, cell);
+    }
+    this.nextProjectedId = allocationCursor;
+    this.projectedLinkList = [...this.projectedLinkList, ...nextLinks];
+    this.version += 1;
+    this.enqueueDelta({
+      actors: actorChanges,
+      selection: null,
+      links: nextLinks.length > 0 ? { before: linksBefore, after: this.visibleLinks() } : null,
+    }, {
+      actors: actorChanges.length > 0,
+      selection: false,
+      links: nextLinks.length > 0,
+    });
+    return true;
+  }
+
+  /**
+   * Replace one projected owner without rebuilding unrelated Object/Prefab
+   * instances. Stable keys reclaim their numeric viewport ids, deleted keys
+   * keep tombstones, and only this owner's actor/link deltas are emitted.
+   */
+  reconcileProjectedOwner(
+    ownerId: string,
+    inputs: readonly ProjectedActorInput[],
+    links: readonly ProjectedLinkInput[] = [],
+  ): boolean {
+    if (typeof ownerId !== "string" || ownerId.trim().length === 0) {
+      throw new Error("Projected ownerId must be a non-empty string");
+    }
+
+    const existingIds = new Set(this.projectedActorIds(ownerId));
+    const inputByStableKey = new Map<string, ProjectedActorInput>();
+    for (const input of inputs) {
+      if (input.ownerId !== ownerId) {
+        throw new Error(`Projected actor ${input.stableKey} does not belong to owner ${ownerId}`);
+      }
+      if (typeof input.stableKey !== "string" || input.stableKey.trim().length === 0) {
+        throw new Error("Projected actor stableKey must be a non-empty string");
+      }
+      const activeId = this.projectedIdByStableKey.get(input.stableKey);
+      if (inputByStableKey.has(input.stableKey)
+        || (activeId !== undefined && !existingIds.has(activeId))) {
+        throw new Error(`Duplicate projected actor stableKey: ${input.stableKey}`);
+      }
+      inputByStableKey.set(input.stableKey, input);
+    }
+
+    const claimedStableKeys = new Set<string>();
+    for (const [index, link] of links.entries()) {
+      if (link.kind !== "pair" && link.kind !== "group") {
+        throw new Error(`Projected link ${index} has an unsupported kind`);
+      }
+      if (!Array.isArray(link.childStableKeys)
+        || (link.kind === "pair" ? link.childStableKeys.length !== 1 : link.childStableKeys.length === 0)) {
+        throw new Error(link.kind === "pair"
+          ? `Projected pair link ${index} must have exactly one child`
+          : `Projected group link ${index} must have at least one child`);
+      }
+      const members = [link.mainStableKey, ...link.childStableKeys];
+      if (new Set(members).size !== members.length) {
+        throw new Error(`Projected link ${index} contains a duplicate actor key`);
+      }
+      for (const stableKey of members) {
+        if (!inputByStableKey.has(stableKey)) {
+          throw new Error(`Projected link ${index} references missing actor: ${stableKey}`);
+        }
+        if (claimedStableKeys.has(stableKey)) {
+          throw new Error(`Projected actor belongs to more than one link: ${stableKey}`);
+        }
+        claimedStableKeys.add(stableKey);
+      }
+    }
+
+    let allocationCursor = this.nextProjectedId;
+    const nextActors = new Map<number, ProjectedActorRecord>();
+    const nextIdByStableKey = new Map<string, number>();
+    const newlyAllocatedIds: number[] = [];
+    for (const input of inputs) {
+      let id = this.projectedIdByStableKey.get(input.stableKey)
+        ?? this.projectedIdTombstones.get(input.stableKey);
+      if (id !== undefined && this.projectedActors.has(id) && !existingIds.has(id)) {
+        throw new Error(`Projected actor id is already active: ${input.stableKey}`);
+      }
+      if (id === undefined) {
+        if (allocationCursor >= 0x7fffffff) throw new Error("Projected editor id space is exhausted");
+        id = allocationCursor;
+        allocationCursor += 1;
+        newlyAllocatedIds.push(id);
+      }
+      const previous = this.projectedActors.get(id);
+      const candidate = previous && projectedActorMatchesInput(previous.actor, input.actor)
+        ? previous.actor
+        : cloneProjectedActor(input.actor, id);
+      nextActors.set(id, { stableKey: input.stableKey, ownerId, actor: candidate });
+      nextIdByStableKey.set(input.stableKey, id);
+    }
+    const nextOwnerLinks: EditorLink[] = links.map((link) => ({
+      kind: link.kind,
+      main: nextIdByStableKey.get(link.mainStableKey)!,
+      children: link.childStableKeys.map((stableKey) => nextIdByStableKey.get(stableKey)!),
+    }));
+
+    let insertedOwnerLinks = false;
+    const nextProjectedLinks: EditorLink[] = [];
+    for (const link of this.projectedLinkList) {
+      if (linkMembers(link).some((id) => existingIds.has(id))) {
+        if (!insertedOwnerLinks) {
+          nextProjectedLinks.push(...nextOwnerLinks);
+          insertedOwnerLinks = true;
+        }
+        continue;
+      }
+      nextProjectedLinks.push(link);
+    }
+    if (!insertedOwnerLinks) nextProjectedLinks.push(...nextOwnerLinks);
+
+    const actorChanges = [];
+    let metadataChanged = false;
+    for (const id of existingIds) {
+      const previous = this.projectedActors.get(id);
+      if (!previous) continue;
+      const next = nextActors.get(id);
+      if (!next) {
+        const rendered = actorRenderChange(id, previous.actor, null);
+        if (rendered) actorChanges.push(rendered);
+        continue;
+      }
+      if (previous.ownerId !== next.ownerId || previous.stableKey !== next.stableKey) metadataChanged = true;
+      const rendered = actorRenderChange(id, previous.actor, next.actor);
+      if (rendered) actorChanges.push(rendered);
+    }
+    for (const [id, next] of nextActors) {
+      if (existingIds.has(id)) continue;
+      const rendered = actorRenderChange(id, null, next.actor);
+      if (rendered) actorChanges.push(rendered);
+    }
+
+    const actorsChanged = actorChanges.length > 0 || metadataChanged;
+    const linksChanged = !editorLinksEqual(this.projectedLinkList, nextProjectedLinks);
+    if (!actorsChanged && !linksChanged) return false;
+
+    const selectionBefore = [...this.selected];
+    const removedIds = new Set([...existingIds].filter((id) => !nextActors.has(id)));
+    const selectionAfter = selectionBefore.filter((id) => !removedIds.has(id));
+    const selectionChanged = !this.sameSelection(selectionBefore, selectionAfter);
+    const linksBefore = this.visibleLinks();
+
+    for (const id of existingIds) {
+      const previous = this.projectedActors.get(id);
+      if (!previous) continue;
+      const beforeCell = this.projectionCell(previous.actor);
+      const afterCell = this.projectionCell(nextActors.get(id)?.actor ?? null);
+      if (beforeCell !== null && (afterCell === null || !cellsEqual(beforeCell, afterCell))) {
+        this.removeFreeCell(id, beforeCell);
+      }
+    }
+    for (const [id, next] of nextActors) {
+      const beforeCell = this.projectionCell(this.projectedActors.get(id)?.actor ?? null);
+      const afterCell = this.projectionCell(next.actor);
+      if (afterCell !== null && (beforeCell === null || !cellsEqual(beforeCell, afterCell))) {
+        this.addFreeCell(id, afterCell);
+      }
+    }
+
+    for (const id of existingIds) {
+      const previous = this.projectedActors.get(id);
+      if (previous) this.projectedIdByStableKey.delete(previous.stableKey);
+      this.projectedActors.delete(id);
+    }
+    for (const id of newlyAllocatedIds) this.reservedProjectedIds.add(id);
+    for (const [id, record] of nextActors) {
+      this.projectedActors.set(id, record);
+      this.projectedIdByStableKey.set(record.stableKey, id);
+      this.projectedIdTombstones.set(record.stableKey, id);
+      this.reservedProjectedIds.add(id);
+    }
+    this.nextProjectedId = allocationCursor;
+    this.projectedLinkList = nextProjectedLinks;
+    this.selected = new Set(selectionAfter);
+
+    this.version += 1;
+    this.enqueueDelta({
+      actors: actorChanges,
+      selection: selectionChanged ? { before: selectionBefore, after: selectionAfter } : null,
+      links: linksChanged ? { before: linksBefore, after: this.visibleLinks() } : null,
+    }, {
+      actors: actorsChanged,
+      selection: selectionChanged,
+      links: linksChanged,
+    });
+    return true;
+  }
+
+  removeProjectedOwner(ownerId: string): boolean {
+    return this.reconcileProjectedOwner(ownerId, [], []);
+  }
+
   /** The actor behind an id, or null when it is deleted or never existed. */
   actor(id: number): EditorActor | null {
+    const projected = this.projectedActors.get(id);
+    if (projected) return projected.actor;
     if (id < 0) return this.added.get(id) ?? null;
     if (this.overrides.has(id)) return this.overrides.get(id) as EditorActor | null;
     return id >= 0 && id < this.source.count ? this.source.at(id) : null;
@@ -494,6 +1164,7 @@ export class EditorModel {
       if (actor) actors.push(actor);
     }
     for (const actor of this.added.values()) actors.push(actor);
+    for (const projected of this.projectedActors.values()) actors.push(projected.actor);
     return actors;
   }
 
@@ -562,11 +1233,13 @@ export class EditorModel {
    * ---------------------------------------------------------------------- */
 
   private entry(id: number): Entry {
+    if (this.reservedProjectedIds.has(id)) return undefined;
     if (id < 0) return this.added.has(id) ? this.added.get(id) : undefined;
     return this.overrides.has(id) ? this.overrides.get(id) : undefined;
   }
 
   private write(id: number, value: Entry): void {
+    if (this.reservedProjectedIds.has(id)) return;
     const previous = this.actor(id);
     const previousEntry = this.entry(id);
     const normalized = id >= 0
@@ -659,8 +1332,9 @@ export class EditorModel {
       if (!snapshots.has(id)) snapshots.set(id, { id, before: this.entry(id), after: undefined });
     };
     const draft: EditDraft = {
-      get: (id) => this.actor(id),
+      get: (id) => this.editableActor(id),
       set: (id, actor) => {
+        if (this.reservedProjectedIds.has(id)) return;
         remember(id);
         this.write(id, actor === null || actor === undefined ? actor : { ...actor, id });
       },
@@ -671,7 +1345,9 @@ export class EditorModel {
         this.write(id, { ...actor, id });
         return id;
       },
-      link: (next) => { this.linkList = next; },
+      link: (next) => {
+        if (!this.linksContainProjection(next)) this.linkList = next;
+      },
       links: () => this.linkList,
       allocateActorId: () => this.allocateActorId(),
       select: (ids) => {
@@ -680,8 +1356,10 @@ export class EditorModel {
       },
     };
     const selectionBefore = [...this.selected];
+    const historySelectionBefore = this.persistentSelection(selectionBefore);
     const regionBefore = cloneRegionSelection(this.regionSelectionState);
     const linksBefore = this.linkList;
+    const visibleLinksBefore = this.visibleLinks();
     try {
       body(draft);
     } catch (error) {
@@ -703,17 +1381,22 @@ export class EditorModel {
       .filter((snapshot) => !this.sameEntry(snapshot.before, snapshot.after));
     const linksChanged = this.linkList !== linksBefore;
     const selectionAfter = [...this.selected];
+    const historySelectionAfter = this.persistentSelection(selectionAfter);
     const regionAfter = cloneRegionSelection(this.regionSelectionState);
     const selectionChanged = !this.sameSelection(selectionBefore, selectionAfter)
       || !regionSelectionsEqual(regionBefore, regionAfter);
     if (changes.length === 0 && !linksChanged && !selectionChanged) return false;
+    const historySelectionChanged = !this.sameSelection(historySelectionBefore, historySelectionAfter)
+      || !regionSelectionsEqual(regionBefore, regionAfter);
+    const affectsHistory = changes.length > 0 || linksChanged || historySelectionChanged;
     const transactionOwnsSelectionChange = selectionChanged
       && this.revisionState.selection === selectionRevisionBefore;
-    this.history.clearRedo();
+    if (affectsHistory) this.clearHistoryRedo();
     if (changes.length > 0 || linksChanged) {
       this.currentActorContentRevision = this.nextActorContentRevision;
       this.nextActorContentRevision += 1;
     }
+    this.persistentSequence += Number(changes.length > 0) + Number(linksChanged);
     this.version += 1;
     this.enqueueDelta({
       actors: changes.flatMap((change) => {
@@ -723,14 +1406,20 @@ export class EditorModel {
       selection: transactionOwnsSelectionChange
         ? { before: selectionBefore, after: selectionAfter }
         : null,
-      links: linksChanged ? { before: linksBefore, after: this.linkList } : null,
+      links: linksChanged ? { before: visibleLinksBefore, after: this.visibleLinks() } : null,
     }, {
       actors: changes.length > 0,
       selection: transactionOwnsSelectionChange,
       links: linksChanged,
     });
+    if (!affectsHistory) return true;
     if (this.group) {
-      if (!this.group.undoable) return true;
+      if (!this.group.undoable) {
+        // An oversized grouped edit has no command to carry state identity.
+        // Keep its barrier token aligned with every later chunk in the group.
+        this.historyBarrier();
+        return true;
+      }
       // Merged rather than pushed: the earliest `before` and the latest `after`
       // of each actor together are exactly the inverse of the whole gesture,
       // however many transactions it took to get there.
@@ -748,7 +1437,7 @@ export class EditorModel {
       const commandBytes = this.group.changeBytes + packedCommandFixedByteSize(
         this.group.label,
         this.group.selectionBefore,
-        selectionAfter,
+        historySelectionAfter,
         this.group.linksBefore,
         this.linkList,
         this.group.regionBefore,
@@ -758,15 +1447,15 @@ export class EditorModel {
         this.group.changes.clear();
         this.group.changeBytes = 0;
         this.group.undoable = false;
-        this.history.barrier();
+        this.historyBarrier();
       }
       return true;
     }
     this.remember({
       label,
       changes,
-      selectionBefore,
-      selectionAfter,
+      selectionBefore: historySelectionBefore,
+      selectionAfter: historySelectionAfter,
       regionBefore,
       regionAfter,
       actorContentBefore,
@@ -792,6 +1481,18 @@ export class EditorModel {
   private remember(command: EditCommandInput): void {
     const byteSize = packedEditCommandByteSize(command);
     this.history.recordLazy(byteSize, () => new PackedEditCommand(command));
+    this.historyVersion += 1;
+  }
+
+  private clearHistoryRedo(): void {
+    if (!this.history.canRedo) return;
+    this.history.clearRedo();
+    this.historyVersion += 1;
+  }
+
+  private historyBarrier(): void {
+    this.history.barrier();
+    this.historyVersion += 1;
   }
 
   /**
@@ -809,20 +1510,22 @@ export class EditorModel {
       changes: new Map(),
       changeBytes: 0,
       undoable: true,
-      selectionBefore: [...this.selected],
+      selectionBefore: this.persistentSelection([...this.selected]),
       regionBefore: cloneRegionSelection(this.regionSelectionState),
       linksBefore: this.linkList,
       actorContentBefore: this.currentActorContentRevision,
     };
+    this.historyVersion += 1;
   }
 
   endGroup(): void {
     const group = this.group;
     this.group = null;
     if (!group) return;
+    this.historyVersion += 1;
     if (!group.undoable) return;
     const changes = [...group.changes.values()].filter((change) => !this.sameEntry(change.before, change.after));
-    const selectionAfter = [...this.selected];
+    const selectionAfter = this.persistentSelection([...this.selected]);
     const regionAfter = cloneRegionSelection(this.regionSelectionState);
     const contentChanged = changes.length > 0 || group.linksBefore !== this.linkList;
     if (!contentChanged) this.currentActorContentRevision = group.actorContentBefore;
@@ -854,13 +1557,18 @@ export class EditorModel {
       actorEntriesBefore.set(id, this.entry(id));
     }
     const linksBefore = this.linkList;
+    const visibleLinksBefore = this.visibleLinks();
     const selectionBefore = [...this.selected];
+    const selectedProjections = selectionBefore.filter((id) => this.isProjectedActor(id));
     const regionBefore = cloneRegionSelection(this.regionSelectionState);
     for (let index = 0; index < command.changeCount; index += 1) {
       this.write(command.changeId(index), command.entry(index, direction));
     }
     this.linkList = direction === "before" ? command.linksBefore : command.linksAfter;
-    this.selected = new Set(direction === "before" ? command.selectionBefore : command.selectionAfter);
+    this.selected = new Set([
+      ...(direction === "before" ? command.selectionBefore : command.selectionAfter),
+      ...selectedProjections,
+    ]);
     this.regionSelectionState = direction === "before" ? command.regionBefore : command.regionAfter;
     this.currentActorContentRevision = direction === "before" ? command.actorContentBefore : command.actorContentAfter;
     this.version += 1;
@@ -874,10 +1582,11 @@ export class EditorModel {
     const linksChanged = linksBefore !== this.linkList;
     const selectionChanged = !this.sameSelection(selectionBefore, selectionAfter)
       || !regionSelectionsEqual(regionBefore, this.regionSelectionState);
+    this.persistentSequence += Number(command.changeCount > 0) + Number(linksChanged);
     this.enqueueDelta({
       actors: actorChanges,
       selection: selectionChanged ? { before: selectionBefore, after: selectionAfter } : null,
-      links: linksChanged ? { before: linksBefore, after: this.linkList } : null,
+      links: linksChanged ? { before: visibleLinksBefore, after: this.visibleLinks() } : null,
     }, {
       actors: actorChanges.length > 0,
       selection: selectionChanged,
@@ -891,6 +1600,7 @@ export class EditorModel {
     this.endGroup();
     const command = this.history.takeUndo();
     if (!command) return false;
+    this.historyVersion += 1;
     this.replay(command, "before");
     return true;
   }
@@ -899,14 +1609,36 @@ export class EditorModel {
     this.endGroup();
     const command = this.history.takeRedo();
     if (!command) return false;
+    this.historyVersion += 1;
     this.replay(command, "after");
     return true;
+  }
+
+  /** Drop a failed cross-model action's replay branch without changing content. */
+  discardRedo(): void {
+    this.clearHistoryRedo();
   }
 
   /** Jump along the existing branch; unlike a transaction this never records. */
   jumpHistory(cursor: number): boolean {
     if (this.group !== null) return false;
-    return this.history.jumpTo(cursor, (command, direction) => this.replay(command, direction));
+    const moved = this.history.jumpTo(cursor, (command, direction) => this.replay(command, direction));
+    if (moved) this.historyVersion += 1;
+    return moved;
+  }
+
+  /** Whether an opaque checkpoint is still retained on this branch. */
+  hasHistoryState(token: HistoryStateToken): boolean {
+    return this.group === null && this.history.hasState(token);
+  }
+
+  /** Jump to an exact retained checkpoint even if its display cursor shifted. */
+  jumpHistoryState(token: HistoryStateToken): boolean {
+    if (this.group !== null) return false;
+    const before = this.history.stateToken;
+    const reached = this.history.jumpToState(token, (command, direction) => this.replay(command, direction));
+    if (reached && this.history.stateToken !== before) this.historyVersion += 1;
+    return reached;
   }
 
   /* ---------------------------------------------------------------------- *
@@ -915,6 +1647,7 @@ export class EditorModel {
 
   select(ids: readonly number[], mode: "replace" | "add" | "toggle" = "replace"): void {
     const before = [...this.selected];
+    const historyBefore = this.persistentSelection(before);
     const regionBefore = cloneRegionSelection(this.regionSelectionState);
     const next = mode === "replace" ? new Set<number>() : new Set(this.selected);
     for (const id of ids) {
@@ -928,11 +1661,14 @@ export class EditorModel {
       && regionSelectionsEqual(regionBefore, regionAfter)) return;
     this.selected = next;
     this.regionSelectionState = regionAfter;
-    this.history.clearRedo();
+    const after = [...next];
+    const historyAfter = this.persistentSelection(after);
+    const affectsHistory = !this.sameSelection(historyBefore, historyAfter)
+      || !regionSelectionsEqual(regionBefore, regionAfter);
+    if (affectsHistory) this.clearHistoryRedo();
     this.version += 1;
-    this.enqueueDelta({ selection: { before, after: [...next] } }, { selection: true });
-    if (!this.group) {
-      const after = [...next];
+    this.enqueueDelta({ selection: { before, after } }, { selection: true });
+    if (!this.group && affectsHistory) {
       const label = after.length === 0
         ? "清除选择"
         : mode === "add"
@@ -943,8 +1679,8 @@ export class EditorModel {
       this.remember({
         label,
         changes: [],
-        selectionBefore: before,
-        selectionAfter: after,
+        selectionBefore: historyBefore,
+        selectionAfter: historyAfter,
         regionBefore,
         regionAfter,
         actorContentBefore: this.currentActorContentRevision,
@@ -958,18 +1694,20 @@ export class EditorModel {
   /** Clear either selection shape as one undoable operation. */
   clearSelection(): void {
     const before = [...this.selected];
+    const historyBefore = this.persistentSelection(before);
     const regionBefore = cloneRegionSelection(this.regionSelectionState);
     if (before.length === 0 && regionBefore === null) return;
     this.selected.clear();
     this.regionSelectionState = null;
-    this.history.clearRedo();
+    const affectsHistory = historyBefore.length > 0 || regionBefore !== null;
+    if (affectsHistory) this.clearHistoryRedo();
     this.version += 1;
     this.enqueueDelta({ selection: { before, after: [] } }, { selection: true });
-    if (!this.group) {
+    if (!this.group && affectsHistory) {
       this.remember({
         label: regionBefore === null ? "清除选择" : "清除区域选择",
         changes: [],
-        selectionBefore: before,
+        selectionBefore: historyBefore,
         selectionAfter: [],
         regionBefore,
         regionAfter: null,
@@ -992,7 +1730,7 @@ export class EditorModel {
 
     this.selected = new Set(selectionAfter);
     this.regionSelectionState = regionAfter;
-    this.history.clearRedo();
+    this.clearHistoryRedo();
     this.version += 1;
     this.enqueueDelta({ selection: { before: selectionBefore, after: selectionAfter } }, { selection: true });
     if (!this.group) {
@@ -1001,8 +1739,8 @@ export class EditorModel {
           ? "清除区域选择"
           : regionBefore === null ? "创建区域选择" : "调整区域选择"),
         changes: [],
-        selectionBefore,
-        selectionAfter,
+        selectionBefore: this.persistentSelection(selectionBefore),
+        selectionAfter: this.persistentSelection(selectionAfter),
         regionBefore,
         regionAfter,
         actorContentBefore: this.currentActorContentRevision,
@@ -1150,10 +1888,10 @@ export class EditorModel {
 
   /** What an id is attached to, or null. */
   linkFor(id: number): EditorLink | null {
-    return linkOf(this.linkList, id);
+    return linkOf(this.visibleLinks(), id);
   }
 
-  get links(): readonly EditorLink[] { return this.linkList; }
+  get links(): readonly EditorLink[] { return this.visibleLinks(); }
 
   /**
    * The ids that have to be deleted or copied alongside `ids`.
@@ -1163,7 +1901,7 @@ export class EditorModel {
    * an ordinary item and stays where it is.
    */
   pairPartners(ids: Iterable<number>): number[] {
-    return pairPartnersOf(this.linkList, ids);
+    return pairPartnersOf(this.visibleLinks(), ids);
   }
 
   /**
@@ -1624,7 +2362,7 @@ export class EditorModel {
     for (const id of ids) {
       if (seen.has(id)) continue;
       seen.add(id);
-      const actor = this.actor(id);
+      const actor = this.editableActor(id);
       if (!actor) continue;
       const transform = this.persistentTransformOf(actor);
       actors.push({ id, actor, transform, cell: actorCell(transform) });
@@ -1714,7 +2452,7 @@ export class EditorModel {
   }
 
   moveTo(id: number, cell: Cell): boolean {
-    const actor = this.actor(id);
+    const actor = this.editableActor(id);
     if (!actor) return false;
     const current = actorCell(this.persistentTransformOf(actor));
     return this.move([id], [cell[0] - current[0], cell[1] - current[1], cell[2] - current[2]]);
@@ -1722,14 +2460,15 @@ export class EditorModel {
 
   /** Turn a selection about its own footprint centre, a quarter at a time. */
   rotate(ids: number[], quarterTurns: number): boolean {
-    if (ids.some((id) => {
-      const actor = this.actor(id);
+    const editableIds = ids.filter((id) => !this.reservedProjectedIds.has(id));
+    if (editableIds.some((id) => {
+      const actor = this.editableActor(id);
       return actor !== null && this.transformModeOf(actor) === 3;
     })) return false;
-    const pivot = this.pivotOf(ids);
+    const pivot = this.pivotOf(editableIds);
     if (!pivot) return false;
-    return this.transaction(ids.length > 1 ? `旋转 ${ids.length} 个` : "旋转", (draft) => {
-      for (const id of ids) {
+    return this.transaction(editableIds.length > 1 ? `旋转 ${editableIds.length} 个` : "旋转", (draft) => {
+      for (const id of editableIds) {
         const actor = draft.get(id);
         if (actor) draft.set(id, { ...actor, transform: clampToGrid(rotateTransform(this.persistentTransformOf(actor), quarterTurns, pivot), this.grid) });
       }
@@ -1739,7 +2478,7 @@ export class EditorModel {
   /** Reflect the selected actors' cell layout inside its own bounding box. */
   flip(ids: number[], axis: TransformAxis): boolean {
     const valid = ids.flatMap((id) => {
-      const actor = this.actor(id);
+      const actor = this.editableActor(id);
       if (!actor) return [];
       const transform = this.persistentTransformOf(actor);
       return [{ id, transform, cell: actorCell(transform) }];
@@ -1778,7 +2517,7 @@ export class EditorModel {
   mirrorSlopeHorizontal(ids: number[]): boolean {
     if (ids.length !== 1) return false;
     const id = ids[0];
-    const actor = this.actor(id);
+    const actor = this.editableActor(id);
     if (
       !actor
       || actor.itemId !== HORIZONTALLY_MIRRORABLE_SLOPE_ITEM_ID
@@ -1837,14 +2576,15 @@ export class EditorModel {
    * ring handle produces; `spinTransform` is where it meets the file's degrees.
    */
   spin(ids: number[], rotation: Quaternion): boolean {
-    if (ids.some((id) => {
-      const actor = this.actor(id);
+    const editableIds = ids.filter((id) => !this.reservedProjectedIds.has(id));
+    if (editableIds.some((id) => {
+      const actor = this.editableActor(id);
       return actor !== null && this.transformModeOf(actor) === 3;
     })) return false;
-    const pivot = this.pivotLocationOf(ids);
+    const pivot = this.pivotLocationOf(editableIds);
     if (!pivot) return false;
-    return this.transaction(ids.length > 1 ? `旋转 ${ids.length} 个` : "旋转", (draft) => {
-      for (const id of ids) {
+    return this.transaction(editableIds.length > 1 ? `旋转 ${editableIds.length} 个` : "旋转", (draft) => {
+      for (const id of editableIds) {
         const actor = draft.get(id);
         if (actor) draft.set(id, { ...actor, transform: clampToGrid(spinTransform(this.persistentTransformOf(actor), rotation, pivot), this.grid) });
       }
@@ -1853,15 +2593,16 @@ export class EditorModel {
 
   /** Scale a selection about its own centre, by a factor per Unreal axis. */
   rescale(ids: number[], factor: Vector3): boolean {
-    if (ids.some((id) => {
-      const actor = this.actor(id);
+    const editableIds = ids.filter((id) => !this.reservedProjectedIds.has(id));
+    if (editableIds.some((id) => {
+      const actor = this.editableActor(id);
       return actor !== null && this.transformModeOf(actor) === 1;
     })) return false;
-    const pivot = this.pivotLocationOf(ids);
+    const pivot = this.pivotLocationOf(editableIds);
     if (!pivot) return false;
     if (factor.every((axis) => axis === 1)) return false;
-    return this.transaction(ids.length > 1 ? `缩放 ${ids.length} 个` : "缩放", (draft) => {
-      for (const id of ids) {
+    return this.transaction(editableIds.length > 1 ? `缩放 ${editableIds.length} 个` : "缩放", (draft) => {
+      for (const id of editableIds) {
         const actor = draft.get(id);
         if (actor) draft.set(id, { ...actor, transform: clampToGrid(scaleTransformAbout(this.persistentTransformOf(actor), factor, pivot), this.grid) });
       }
@@ -1880,7 +2621,7 @@ export class EditorModel {
     const whole = [...ids, ...this.pairPartners(ids)];
     const sources: EditorActor[] = [];
     for (const id of whole) {
-      const actor = this.actor(id);
+      const actor = this.editableActor(id);
       if (actor) sources.push(actor);
     }
     const indexById = new Map(sources.map((actor, index) => [actor.id, index]));
@@ -1953,6 +2694,7 @@ export class EditorModel {
     const fields = ["gameMode", "mapName", "mapSize", "skyLevelNameIndex", "groundNameIndex"] as const;
     if (fields.every((field) => this.headerPatch[field] === patch[field])) return;
     this.headerPatch = { ...patch };
+    this.persistentSequence += 1;
     this.version += 1;
     this.enqueueDelta({ headerChanged: true }, { header: true });
   }
@@ -1993,6 +2735,9 @@ export class EditorModel {
     }
     for (const value of this.added.values()) {
       if (value.itemId !== MOSA_SETTINGS_ITEM_ID) actors.push(value);
+    }
+    for (const { actor } of this.projectedActors.values()) {
+      if (actor.itemId !== MOSA_SETTINGS_ITEM_ID) actors.push(actor);
     }
     return actors;
   }
@@ -2051,11 +2796,18 @@ export class EditorModel {
    * compile while the item catalog loads once, asynchronously, and may still be
    * on its way when a map opens; reading it at save time is the only moment
    * both are certain to exist.
+   *
+   * `excludedActorIds` names actors that exist only to project another authoring
+   * domain into the editor viewport. They are omitted from every part of the
+   * plan so the caller can persist that domain separately without exporting the
+   * projected actors twice. The IDs are editor IDs (source indices or negative
+   * IDs returned by placement), not the positive `Ord` values stored in links.
    */
-  plan(itemParams?: ItemParamTable): EditPlan {
+  plan(itemParams?: ItemParamTable, excludedActorIds?: ReadonlySet<number>): EditPlan {
     const deleted: number[] = [];
     const edited: ActorEditSpec[] = [];
     for (const [id, value] of this.overrides) {
+      if (excludedActorIds?.has(id)) continue;
       if (value === null) {
         deleted.push(id);
         continue;
@@ -2066,11 +2818,13 @@ export class EditorModel {
     const plan: EditPlan = {
       deleted: deleted.sort((a, b) => a - b),
       edited,
-      added: [...this.added.values()].map((actor) => actorSpec(actor, itemParams?.[actor.itemId])),
+      added: [...this.added.values()]
+        .filter((actor) => !excludedActorIds?.has(actor.id))
+        .map((actor) => actorSpec(actor, itemParams?.[actor.itemId])),
       // Always, not only when something is connected: a deletion can have taken
       // an endpoint with it, and "keep the source's maps" would then write a
       // link to an actor that is no longer in the file.
-      links: toMapLinks(this.linkList, (id) => this.actor(id)?.actorId),
+      links: toMapLinks(this.linkList, (id) => excludedActorIds?.has(id) ? undefined : this.actor(id)?.actorId),
     };
     if (Object.keys(this.headerPatch).length > 0) plan.header = { ...this.headerPatch };
     return plan;

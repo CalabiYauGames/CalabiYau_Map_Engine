@@ -422,6 +422,101 @@ describe("EditorModel history budgets", () => {
     expect(model.drainDelta()).not.toBeNull();
   });
 
+  it("describes applied and redo transitions after an opaque checkpoint", () => {
+    const historyItem = (name: string, byteSize: number) => ({ name, byteSize });
+    const history = new ByteBudgetHistory<{ name: string; byteSize: number }>({
+      totalBytes: 100,
+      commandBytes: 100,
+      maxEntries: 200,
+    });
+    const base = history.stateToken;
+    history.record(historyItem("first", 4));
+    const afterFirst = history.stateToken;
+    history.record(historyItem("second", 5));
+    const afterSecond = history.stateToken;
+    history.takeUndo();
+
+    expect(history.transitionsFrom(base)).toEqual([
+      {
+        item: historyItem("first", 4),
+        beforeStateToken: base,
+        afterStateToken: afterFirst,
+        applied: true,
+      },
+      {
+        item: historyItem("second", 5),
+        beforeStateToken: afterFirst,
+        afterStateToken: afterSecond,
+        applied: false,
+      },
+    ]);
+    expect(history.transitionsFrom(afterFirst)?.map(({ item: entry }) => entry.name)).toEqual(["second"]);
+  });
+
+  it("keeps an opaque state checkpoint reachable when maxEntries evicts the head", () => {
+    const model = modelOf([
+      gridActor([0, 0, 0]),
+      gridActor([1, 0, 0]),
+      gridActor([2, 0, 0]),
+    ], { maxEntries: 2, totalBytes: 10_000, commandBytes: 2_000 });
+    model.erase([0], "first delete");
+    model.erase([1], "second delete");
+    const beforeThird = model.historyStateToken;
+    const beforeThirdContent = model.contentRevision;
+    const cursorAtCapacity = model.historyCursor;
+
+    model.erase([2], "third delete");
+    const afterThird = model.historyStateToken;
+
+    // The display cursor did not move: adding the third command evicted the
+    // first. The state tokens still distinguish both sides of this transaction.
+    expect(model.historyCursor).toBe(cursorAtCapacity);
+    expect(afterThird).not.toBe(beforeThird);
+    expect(model.hasHistoryState(beforeThird)).toBe(true);
+    expect(model.jumpHistoryState(beforeThird)).toBe(true);
+    expect(model.historyStateToken).toBe(beforeThird);
+    expect(model.contentRevision).toBe(beforeThirdContent);
+    expect([0, 1, 2].map((id) => model.actor(id) !== null)).toEqual([false, false, true]);
+
+    expect(model.jumpHistoryState(afterThird)).toBe(true);
+    expect(model.actor(2)).toBeNull();
+  });
+
+  it("exposes the earliest retained state after the materialization base is evicted", () => {
+    const model = modelOf([
+      gridActor([0, 0, 0]),
+      gridActor([1, 0, 0]),
+    ], { maxEntries: 1, totalBytes: 10_000, commandBytes: 2_000 });
+    const materializationBase = model.historyStateToken;
+    model.erase([0], "evicted content edit");
+    const afterEvictedEdit = model.historyStateToken;
+    model.erase([1], "retained content edit");
+
+    expect(model.hasHistoryState(materializationBase)).toBe(false);
+    expect(model.retainedHistoryOriginStateToken).toBe(afterEvictedEdit);
+    expect(model.persistentHistoryTransitionsFrom(model.retainedHistoryOriginStateToken)
+      ?.map(({ label, applied }) => [label, applied])).toEqual([
+      ["retained content edit", true],
+    ]);
+  });
+
+  it("exposes every persistent Editor transition since a materialization base", () => {
+    const model = modelOf([gridActor([0, 0, 0]), gridActor([1, 0, 0])]);
+    const base = model.historyStateToken;
+    model.erase([0], "first content edit");
+    model.select([1]);
+    model.erase([1], "second content edit");
+    expect(model.undo()).toBe(true);
+
+    const transitions = model.persistentHistoryTransitionsFrom(base);
+    expect(transitions?.map(({ label, applied }) => [label, applied])).toEqual([
+      ["first content edit", true],
+      ["second content edit", false],
+    ]);
+    expect(transitions?.[0].beforeStateToken).toBe(base);
+    expect(transitions?.[0].beforeContentRevision).not.toBe(transitions?.[0].afterContentRevision);
+  });
+
   it("refuses to jump while a grouped stroke or edit job command is incomplete", () => {
     const model = modelOf([gridActor([0, 0, 0])], { totalBytes: 1_000, commandBytes: 500 });
     model.beginGroup("active stroke");

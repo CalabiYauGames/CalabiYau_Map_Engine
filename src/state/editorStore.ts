@@ -148,6 +148,8 @@ interface EditorState {
   model: EditorModel | null;
   /** Mirrors `model.revision`; the model is mutable, so views watch this. */
   revision: number;
+  /** Mirrors history-only changes that do not alter the rendered model. */
+  historyRevision: number;
   /** Independent model clocks used to validate incremental render patches. */
   revisions: RevisionVector;
   /** Moves only when actor, selection, or link rendering may have changed. */
@@ -196,6 +198,8 @@ interface EditorState {
     paintableItemIds?: readonly number[] | null,
     transformModes?: ReadonlyMap<number, PersistentTransformMode> | null,
   ): EditorModel;
+  /** Park the current model and publish another already-built editing session. */
+  activateSession(model: EditorModel): void;
   endSession(): void;
   /** Run a mutation and republish, so every view re-reads exactly once. */
   mutate(run: (model: EditorModel) => unknown): void;
@@ -308,6 +312,7 @@ export const useEditorStore = create<EditorState>()(
       recentItemIds: [],
       model: null,
       revision: 0,
+      historyRevision: 0,
       revisions: { actors: 0, selection: 0, links: 0, header: 0 },
       renderToken: 0,
       checkpointRevision: 0,
@@ -326,6 +331,7 @@ export const useEditorStore = create<EditorState>()(
         set({
           model,
           revision: 0,
+          historyRevision: model.historyRevision,
           revisions: model.revisions,
           renderToken: 0,
           checkpointRevision: 0,
@@ -339,6 +345,29 @@ export const useEditorStore = create<EditorState>()(
         });
         return model;
       },
+      activateSession: (model) => {
+        activeEditJobModel = null;
+        pendingRenderDelta = null;
+        // The renderer will establish the activated model from a full snapshot.
+        // Discard any seed/parked delta so the first real edit can stay
+        // contiguous with that snapshot instead of forcing another reset.
+        model.drainDelta();
+        set({
+          model,
+          revision: model.revision,
+          historyRevision: model.historyRevision,
+          revisions: model.revisions,
+          renderToken: 0,
+          checkpointRevision: 0,
+          editJobActive: false,
+          hover: null,
+          drag: null,
+          regionBox: model.regionSelection?.box ?? null,
+          regionFace: model.regionSelection?.face ?? null,
+          pendingPair: null,
+          connecting: null,
+        });
+      },
       endSession: () => {
         activeEditJobModel = null;
         pendingRenderDelta = null;
@@ -346,6 +375,7 @@ export const useEditorStore = create<EditorState>()(
           enabled: false,
           model: null,
           revision: 0,
+          historyRevision: 0,
           revisions: { actors: 0, selection: 0, links: 0, header: 0 },
           renderToken: 0,
           checkpointRevision: 0,
@@ -368,9 +398,10 @@ export const useEditorStore = create<EditorState>()(
         // The model's own counter, not an increment of ours: an operation that
         // changed nothing leaves it alone. Region selection is owned by the
         // model as well, so history traversal republishes the same snapshot.
-        if (model.revision !== state.revision) {
+        if (model.revision !== state.revision || model.historyRevision !== state.historyRevision) {
           set({
             revision: model.revision,
+            historyRevision: model.historyRevision,
             revisions: model.revisions,
             ...(renderChanged ? { renderToken: state.renderToken + 1 } : {}),
             regionBox: region?.box ?? null,
@@ -410,6 +441,7 @@ export const useEditorStore = create<EditorState>()(
         set({
           editJobActive: false,
           revision: model.revision,
+          historyRevision: model.historyRevision,
           revisions: model.revisions,
           ...(renderChanged ? { renderToken: state.renderToken + 1 } : {}),
           regionBox: region?.box ?? null,
@@ -444,6 +476,7 @@ export const useEditorStore = create<EditorState>()(
           : {
             enabled,
             revision: model?.revision ?? state.revision,
+            historyRevision: model?.historyRevision ?? state.historyRevision,
             revisions: model?.revisions ?? state.revisions,
             ...(renderChanged ? { renderToken: state.renderToken + 1 } : {}),
             hover: null,
@@ -510,6 +543,7 @@ export const useEditorStore = create<EditorState>()(
         const region = model.regionSelection;
         set({
           revision: model.revision,
+          historyRevision: model.historyRevision,
           revisions: model.revisions,
           ...(renderChanged ? { renderToken: state.renderToken + 1 } : {}),
           regionBox: region?.box ?? null,
@@ -565,6 +599,7 @@ export const useEditorStore = create<EditorState>()(
           model: null,
           enabled: false,
           revision: 0,
+          historyRevision: 0,
           revisions: { actors: 0, selection: 0, links: 0, header: 0 },
           renderToken: 0,
           checkpointRevision: 0,

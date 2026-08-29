@@ -72,6 +72,57 @@ describe("finished region gestures", () => {
   });
 });
 
+describe("history publication", () => {
+  it("publishes a grouped command when closing it changes only history metadata", () => {
+    const { buffer } = encodeOverlay([]);
+    const editor = useEditorStore.getState();
+    const model = editor.beginSession(buffer, { x: 16, y: 16, z: 16 });
+
+    editor.mutate((current) => current.beginGroup("放置"));
+    editor.mutate((current) => current.place({
+      cell: [0, 0, 0],
+      itemId: 1,
+      rotationIndex: 0,
+      color: null,
+    }));
+    const contentRevision = useEditorStore.getState().revision;
+    const openHistoryRevision = useEditorStore.getState().historyRevision;
+    expect(model.historyTimeline).toHaveLength(1);
+
+    editor.mutate((current) => current.endGroup());
+
+    const closed = useEditorStore.getState();
+    expect(closed.revision).toBe(contentRevision);
+    expect(closed.historyRevision).toBeGreaterThan(openHistoryRevision);
+    expect(closed.historyRevision).toBe(model.historyRevision);
+    expect(model.historyTimeline.map((entry) => entry.label)).toEqual(["历史起点", "放置"]);
+  });
+
+  it("publishes redo-branch removal without changing rendered content", () => {
+    const { buffer } = encodeOverlay([{
+      id: 0,
+      actorId: 0,
+      itemId: 1,
+      color: null,
+      params: [],
+      transform: { mode: 1 as const, cell: [0, 0, 0] as const, rotationIndex: 0 },
+    }]);
+    const editor = useEditorStore.getState();
+    const model = editor.beginSession(buffer, { x: 16, y: 16, z: 16 });
+    editor.mutate((current) => current.move([0], [1, 0, 0]));
+    editor.mutate((current) => current.undo());
+    const contentRevision = useEditorStore.getState().revision;
+    const historyRevision = useEditorStore.getState().historyRevision;
+
+    editor.mutate((current) => current.discardRedo());
+
+    const discarded = useEditorStore.getState();
+    expect(discarded.revision).toBe(contentRevision);
+    expect(discarded.historyRevision).toBeGreaterThan(historyRevision);
+    expect(model.canRedo).toBe(false);
+  });
+});
+
 describe("one selection concept", () => {
   it("keeps an actor selection and a region box mutually exclusive", () => {
     const { buffer } = encodeOverlay([{

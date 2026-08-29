@@ -26,6 +26,24 @@ export interface ByteSized {
   readonly byteSize: number;
 }
 
+declare const HISTORY_STATE_TOKEN: unique symbol;
+
+/**
+ * Identity of one retained history state.
+ *
+ * Cursors are presentation offsets and move when the byte/entry budget evicts
+ * the oldest command.  This opaque token follows the state instead, so a
+ * cross-model transaction can prove that its exact checkpoint is still
+ * retained before moving either side of the transaction.
+ */
+export interface HistoryStateToken {
+  readonly [HISTORY_STATE_TOKEN]: true;
+}
+
+function createHistoryStateToken(): HistoryStateToken {
+  return Object.freeze({}) as HistoryStateToken;
+}
+
 export type HistoryRecordResult = "recorded" | "oversized";
 
 export type HistoryDirection = "before" | "after";
@@ -38,10 +56,22 @@ export interface ByteBudgetTimelineEntry<T extends ByteSized> {
   readonly item: T;
 }
 
+export interface ByteBudgetStateTransition<T extends ByteSized> {
+  readonly item: T;
+  readonly beforeStateToken: HistoryStateToken;
+  readonly afterStateToken: HistoryStateToken;
+  readonly applied: boolean;
+}
+
 /** Owns the undo/redo stacks and keeps their combined payload under budget. */
 export class ByteBudgetHistory<T extends ByteSized> {
   private readonly undoItems: T[] = [];
   private readonly redoItems: T[] = [];
+  /** State immediately after the correspondingly indexed command. */
+  private readonly undoStateTokens: HistoryStateToken[] = [];
+  private readonly redoStateTokens: HistoryStateToken[] = [];
+  /** State before the first retained command. Advances when the head is evicted. */
+  private originStateToken = createHistoryStateToken();
   private undoPayloadBytes = 0;
   private redoPayloadBytes = 0;
   readonly limits: HistoryLimits;
@@ -63,15 +93,45 @@ export class ByteBudgetHistory<T extends ByteSized> {
   get totalBytes(): number { return this.undoPayloadBytes + this.redoPayloadBytes; }
   get undoTop(): T | null { return this.undoItems[this.undoItems.length - 1] ?? null; }
   get redoTop(): T | null { return this.redoItems[this.redoItems.length - 1] ?? null; }
+  get stateToken(): HistoryStateToken {
+    return this.undoStateTokens[this.undoStateTokens.length - 1] ?? this.originStateToken;
+  }
+  /** Earliest state that can still be reached on the retained branch. */
+  get retainedOriginStateToken(): HistoryStateToken { return this.originStateToken; }
   /** Number of retained commands currently applied. State zero is the retained origin. */
   get cursor(): number { return this.undoItems.length; }
   get length(): number { return this.undoItems.length + this.redoItems.length; }
+  /** Presentation cursor for one retained state, or null once that state was evicted. */
+  cursorForState(token: HistoryStateToken): number | null {
+    return this.cursorOfState(token);
+  }
   /** Past and redo future as one chronological, shallow-reference timeline. */
   get timeline(): readonly ByteBudgetTimelineEntry<T>[] {
     return [
       ...this.undoItems,
       ...this.redoItems.slice().reverse(),
     ].map((item, index) => ({ cursor: index + 1, byteSize: item.byteSize, item }));
+  }
+
+  /** Chronological commands after one retained state, including redo future. */
+  transitionsFrom(token: HistoryStateToken): readonly ByteBudgetStateTransition<T>[] | null {
+    const start = this.cursorOfState(token);
+    if (start === null) return null;
+    const items = [...this.undoItems, ...this.redoItems.slice().reverse()];
+    const states = [
+      this.originStateToken,
+      ...this.undoStateTokens,
+      ...this.redoStateTokens.slice().reverse(),
+    ];
+    return items.slice(start).map((item, offset) => {
+      const index = start + offset;
+      return {
+        item,
+        beforeStateToken: states[index],
+        afterStateToken: states[index + 1],
+        applied: index < this.cursor,
+      };
+    });
   }
 
   /**
@@ -87,11 +147,15 @@ export class ByteBudgetHistory<T extends ByteSized> {
     this.clearRedo();
     if (byteSize > this.limits.commandBytes) {
       this.clearUndo();
+      // The unrecorded command already changed the owner model. Establish a
+      // fresh origin so no retained token can be mistaken for that new state.
+      this.originStateToken = createHistoryStateToken();
       return "oversized";
     }
 
     const command = create();
     this.undoItems.push(command);
+    this.undoStateTokens.push(createHistoryStateToken());
     this.undoPayloadBytes += command.byteSize;
     while (
       this.undoItems.length > this.limits.maxEntries
@@ -99,6 +163,10 @@ export class ByteBudgetHistory<T extends ByteSized> {
     ) {
       const evicted = this.undoItems.shift();
       if (!evicted) break;
+      const evictedStateToken = this.undoStateTokens.shift();
+      if (!evictedStateToken) throw new Error("History state token is missing for an evicted command.");
+      // The state after the evicted command is now the retained origin.
+      this.originStateToken = evictedStateToken;
       this.undoPayloadBytes -= evicted.byteSize;
     }
     return "recorded";
@@ -107,11 +175,13 @@ export class ByteBudgetHistory<T extends ByteSized> {
   /** Establish an explicit boundary after an edit whose inverse was discarded. */
   barrier(): void {
     this.clear();
+    this.originStateToken = createHistoryStateToken();
   }
 
   /** A successful edit invalidates the alternate future immediately. */
   clearRedo(): void {
     this.redoItems.length = 0;
+    this.redoStateTokens.length = 0;
     this.redoPayloadBytes = 0;
   }
 
@@ -123,8 +193,11 @@ export class ByteBudgetHistory<T extends ByteSized> {
   takeUndo(): T | null {
     const command = this.undoItems.pop();
     if (!command) return null;
+    const stateToken = this.undoStateTokens.pop();
+    if (!stateToken) throw new Error("History state token is missing for undo.");
     this.undoPayloadBytes -= command.byteSize;
     this.redoItems.push(command);
+    this.redoStateTokens.push(stateToken);
     this.redoPayloadBytes += command.byteSize;
     return command;
   }
@@ -132,8 +205,11 @@ export class ByteBudgetHistory<T extends ByteSized> {
   takeRedo(): T | null {
     const command = this.redoItems.pop();
     if (!command) return null;
+    const stateToken = this.redoStateTokens.pop();
+    if (!stateToken) throw new Error("History state token is missing for redo.");
     this.redoPayloadBytes -= command.byteSize;
     this.undoItems.push(command);
+    this.undoStateTokens.push(stateToken);
     this.undoPayloadBytes += command.byteSize;
     return command;
   }
@@ -161,8 +237,38 @@ export class ByteBudgetHistory<T extends ByteSized> {
     return true;
   }
 
+  /** Whether an exact state remains on the current retained branch. */
+  hasState(token: HistoryStateToken): boolean {
+    return this.cursorOfState(token) !== null;
+  }
+
+  /**
+   * Reach an exact retained state even when head eviction changed its cursor.
+   * Returns true when the token was retained, including when already current.
+   */
+  jumpToState(
+    token: HistoryStateToken,
+    replay: (item: T, direction: HistoryDirection) => void,
+  ): boolean {
+    const cursor = this.cursorOfState(token);
+    if (cursor === null) return false;
+    if (cursor === this.cursor) return this.stateToken === token;
+    return this.jumpTo(cursor, replay) && this.stateToken === token;
+  }
+
+  private cursorOfState(token: HistoryStateToken): number | null {
+    if (token === this.originStateToken) return 0;
+    const chronological = [
+      ...this.undoStateTokens,
+      ...this.redoStateTokens.slice().reverse(),
+    ];
+    const index = chronological.indexOf(token);
+    return index < 0 ? null : index + 1;
+  }
+
   private clearUndo(): void {
     this.undoItems.length = 0;
+    this.undoStateTokens.length = 0;
     this.undoPayloadBytes = 0;
   }
 }

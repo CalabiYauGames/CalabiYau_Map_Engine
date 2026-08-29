@@ -147,6 +147,34 @@ describe("editing", () => {
     expect(model.counts()).toEqual({ added: 0, removed: 1, modified: 0, total: 0 });
   });
 
+  it("omits authoring projections consistently from every part of a plan", () => {
+    const model = modelOf([grid([0, 0, 0]), grid([1, 0, 0])]);
+    model.paint([0], [10, 20, 30]);
+    model.erase([1]);
+    const pair = model.placePair({
+      main: { cell: [2, 0, 0], itemId: 112, rotationIndex: 0, color: null },
+      partner: { cell: [3, 0, 0], itemId: 113, rotationIndex: 0, color: null },
+    });
+    if (!pair) throw new Error("the projected pair was not placed");
+    const ordinary = model.place({ cell: [4, 0, 0], itemId: 1, rotationIndex: 0, color: null });
+    if (ordinary === null) throw new Error("the ordinary actor was not placed");
+
+    const unfiltered = model.plan();
+    expect(unfiltered.deleted).toEqual([1]);
+    expect(unfiltered.edited).toEqual([{ index: 0, color: [10, 20, 30] }]);
+    expect(unfiltered.added).toHaveLength(3);
+    expect(unfiltered.links?.pairs).toHaveLength(1);
+
+    const filtered = model.plan(undefined, new Set([0, 1, pair.main]));
+    expect(filtered.deleted).toEqual([]);
+    expect(filtered.edited).toEqual([]);
+    expect(filtered.added?.map((actor) => actor.actorId)).toEqual([
+      model.actor(pair.partner)?.actorId,
+      model.actor(ordinary)?.actorId,
+    ]);
+    expect(filtered.links).toEqual(NO_LINKS);
+  });
+
   it("names only what changed when it edits a source actor", () => {
     const model = modelOf([grid([0, 0, 0], 1, [255, 255, 255]), grid([1, 0, 0])]);
     model.paint([0], [10, 20, 30]);
@@ -598,6 +626,31 @@ describe("undo", () => {
     model.undo();
     model.paint([0], [1, 1, 1]);
     expect(model.canRedo).toBe(false);
+  });
+
+  it("discards only the alternate redo branch without moving current content", () => {
+    const model = modelOf([grid([0, 0, 0])]);
+    model.move([0], [1, 0, 0]);
+    model.move([0], [1, 0, 0]);
+    expect(model.undo()).toBe(true);
+    expect(model.actor(0)?.transform).toEqual({ mode: 1, cell: [1, 0, 0], rotationIndex: 0 });
+    expect(model.historyCursor).toBe(1);
+    expect(model.historyTimeline).toHaveLength(3);
+    expect(model.canUndo).toBe(true);
+    expect(model.canRedo).toBe(true);
+
+    const revision = model.revision;
+    const contentRevision = model.contentRevision;
+    model.discardRedo();
+
+    expect(model.actor(0)?.transform).toEqual({ mode: 1, cell: [1, 0, 0], rotationIndex: 0 });
+    expect(model.revision).toBe(revision);
+    expect(model.contentRevision).toBe(contentRevision);
+    expect(model.historyCursor).toBe(1);
+    expect(model.historyTimeline).toHaveLength(2);
+    expect(model.canUndo).toBe(true);
+    expect(model.canRedo).toBe(false);
+    expect(model.redo()).toBe(false);
   });
 
   it("keeps the cell index right across an undo", () => {
