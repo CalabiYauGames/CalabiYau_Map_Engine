@@ -59,6 +59,8 @@ export interface BoxBatch {
   rotation: [number, number, number];
 }
 
+export type ArchiveEnvelopeKind = "cugc" | "ugcp";
+
 /**
  * Freely placed actors that each carry a complete free transform.
  *
@@ -205,13 +207,14 @@ export interface BlankMapOptions {
 export type ItemParamTable = Record<number, number[]>;
 
 interface WorkerReply {
-  type: "compiled" | "built" | "error";
+  type: "compiled" | "built" | "archive-bytes" | "error";
   id: number;
   message?: string;
   importedMap?: ImportedMap;
   loadedScene?: { manifestUrl: string; manifest: SceneManifest; actors: ArrayBuffer; navmesh: ArrayBuffer | null };
   sourceBytes?: Uint8Array;
   written?: BuiltMap;
+  archiveBytes?: Uint8Array;
 }
 
 let worker: Worker | null = null;
@@ -364,6 +367,41 @@ export function buildMapFromActors(
     [],
     (reply) => reply.written!,
     "地图写入失败",
+    signal,
+  );
+}
+
+function ownedArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+  return Uint8Array.from(bytes).buffer;
+}
+
+export function sealArchiveEnvelopeInWorker(
+  kind: ArchiveEnvelopeKind,
+  zip: Uint8Array,
+  signal?: AbortSignal,
+): Promise<Uint8Array<ArrayBuffer>> {
+  const bytes = ownedArrayBuffer(zip);
+  return request(
+    { type: "seal-archive", kind, bytes },
+    [bytes],
+    (reply) => Uint8Array.from(reply.archiveBytes!),
+    `${kind.toUpperCase()} 文件加密失败`,
+    signal,
+  );
+}
+
+export function openArchiveEnvelopeInWorker(
+  kind: ArchiveEnvelopeKind,
+  envelope: Uint8Array,
+  signal?: AbortSignal,
+): Promise<Uint8Array<ArrayBuffer>> {
+  // Public decoders retain ownership of their input; transfer only this copy.
+  const bytes = ownedArrayBuffer(envelope);
+  return request(
+    { type: "open-archive", kind, bytes },
+    [bytes],
+    (reply) => Uint8Array.from(reply.archiveBytes!),
+    `${kind.toUpperCase()} 文件解密失败`,
     signal,
   );
 }

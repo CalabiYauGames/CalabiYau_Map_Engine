@@ -1,3 +1,4 @@
+mod archive_envelope;
 mod binary;
 mod crypto;
 mod map;
@@ -54,7 +55,7 @@ pub unsafe extern "C" fn f(pointer: u32, size: u32) {
     unsafe { dealloc(pointer as *mut u8, layout) };
 }
 
-/// Runs one coarse compile/build operation.
+/// Runs one coarse compile/build/archive operation.
 ///
 /// The low 32 bits of the return value are the response pointer and the high
 /// 32 bits are its length. Ordinary failures are returned as numeric error

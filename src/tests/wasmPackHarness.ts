@@ -1,11 +1,14 @@
 import { readFileSync } from "node:fs";
 import { assembleKey } from "../generated/packKey";
-import type { BuiltMap, CompiledMap } from "../data/compileInWorker";
+import type { ArchiveEnvelopeKind, BuiltMap, CompiledMap } from "../data/compileInWorker";
 import {
+  decodeBlobResponse,
   decodeBuildResponse,
   decodeCompileResponse,
   encodeBuildRequest,
   encodeCompileRequest,
+  encodeOpenArchiveRequest,
+  encodeSealArchiveRequest,
   type WasmBuildRequest,
 } from "../data/ugc/wasmProtocol";
 
@@ -22,6 +25,8 @@ export interface WasmPack {
   run(request: Uint8Array): Uint8Array;
   compile(sourceBytes: Uint8Array, displayName: string): CompiledMap;
   build(request: WasmBuildRequest): BuiltMap;
+  sealArchive(kind: ArchiveEnvelopeKind, zip: Uint8Array): Uint8Array<ArrayBuffer>;
+  openArchive(kind: ArchiveEnvelopeKind, envelope: Uint8Array): Uint8Array<ArrayBuffer>;
 }
 
 function checkedRange(memory: WebAssembly.Memory, pointer: number, size: number, label: string): void {
@@ -91,6 +96,12 @@ export async function loadWasmPack(packPath: string): Promise<WasmPack> {
     },
     build(request) {
       return decodeBuildResponse(run(encodeBuildRequest(request)));
+    },
+    sealArchive(kind, zip) {
+      return decodeBlobResponse(run(encodeSealArchiveRequest(kind, zip)));
+    },
+    openArchive(kind, envelope) {
+      return decodeBlobResponse(run(encodeOpenArchiveRequest(kind, envelope)));
     },
   };
 }

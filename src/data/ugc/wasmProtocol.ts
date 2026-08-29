@@ -1,5 +1,6 @@
 import type { Bounds, MapLinks, SceneManifest } from "../../api/contracts";
 import type {
+  ArchiveEnvelopeKind,
   ActorBatch,
   ActorEditSpec,
   ActorSpec,
@@ -23,7 +24,7 @@ import type {
 
 const FRAME_MAGIC = Uint8Array.of(0x55, 0x47, 0x43, 0x57); // "UGCW"
 const FRAME_HEADER_SIZE = 12;
-const FRAME_VERSION = 2;
+const FRAME_VERSION = 3;
 const WRITER_PAGE_SIZE = 64 * 1024;
 
 export const WASM_PROTOCOL_VERSION = FRAME_VERSION;
@@ -34,8 +35,11 @@ export const enum WasmFrameKind {
   BlankActorsRequest = 0x03,
   AppendRequest = 0x04,
   EditRequest = 0x05,
+  SealArchiveRequest = 0x06,
+  OpenArchiveRequest = 0x07,
   CompileResponse = 0x81,
   BuildResponse = 0x82,
+  BlobResponse = 0x83,
   ErrorResponse = 0xff,
 }
 
@@ -349,6 +353,35 @@ export function encodeCompileRequest(sourceBytes: Uint8Array | ArrayBuffer, disp
     writer.writeStringUtf16(displayName);
     writer.writeBytes(sourceView(sourceBytes));
   });
+}
+
+function archiveKindCode(kind: ArchiveEnvelopeKind): number {
+  return kind === "cugc" ? 1 : 2;
+}
+
+function encodeArchiveRequest(
+  frameKind: WasmFrameKind.SealArchiveRequest | WasmFrameKind.OpenArchiveRequest,
+  kind: ArchiveEnvelopeKind,
+  bytes: Uint8Array | ArrayBuffer,
+): Uint8Array {
+  return writeFrame(frameKind, (writer) => {
+    writer.writeU8(archiveKindCode(kind));
+    writer.writeBytes(sourceView(bytes));
+  });
+}
+
+export function encodeSealArchiveRequest(
+  kind: ArchiveEnvelopeKind,
+  zip: Uint8Array | ArrayBuffer,
+): Uint8Array {
+  return encodeArchiveRequest(WasmFrameKind.SealArchiveRequest, kind, zip);
+}
+
+export function encodeOpenArchiveRequest(
+  kind: ArchiveEnvelopeKind,
+  envelope: Uint8Array | ArrayBuffer,
+): Uint8Array {
+  return encodeArchiveRequest(WasmFrameKind.OpenArchiveRequest, kind, envelope);
 }
 
 export function encodeBuildRequest(request: WasmBuildRequest): Uint8Array {
@@ -834,4 +867,11 @@ export function decodeBuildResponse(frame: Uint8Array | ArrayBuffer): BuiltMap {
     ...(pairCount === undefined ? {} : { pairCount }),
     ...(groupCount === undefined ? {} : { groupCount }),
   };
+}
+
+export function decodeBlobResponse(frame: Uint8Array | ArrayBuffer): Uint8Array<ArrayBuffer> {
+  const reader = requireResponse(frame, WasmFrameKind.BlobResponse);
+  const bytes = reader.readBytes("archive envelope result").slice();
+  reader.finish("archive envelope response");
+  return bytes;
 }

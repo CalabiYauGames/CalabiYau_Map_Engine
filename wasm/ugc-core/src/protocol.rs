@@ -1,3 +1,4 @@
+use crate::archive_envelope::{self, ArchiveKind};
 use crate::binary::{Error, ErrorCode, Reader, Result, Writer};
 use crate::map::{Group as MapGroup, Limits, Links as MapLinks};
 use crate::scene::{Bounds, CompileOutput, CustomParamValues};
@@ -8,15 +9,18 @@ use crate::writer::{
 };
 
 const MAGIC: &[u8; 4] = b"UGCW";
-const VERSION: u16 = 2;
+const VERSION: u16 = 3;
 const HEADER_SIZE: usize = 12;
 const COMPILE_REQUEST: u8 = 0x01;
 const BLANK_BATCH_REQUEST: u8 = 0x02;
 const BLANK_ACTORS_REQUEST: u8 = 0x03;
 const APPEND_REQUEST: u8 = 0x04;
 const EDIT_REQUEST: u8 = 0x05;
+const SEAL_ARCHIVE_REQUEST: u8 = 0x06;
+const OPEN_ARCHIVE_REQUEST: u8 = 0x07;
 const COMPILE_RESPONSE: u8 = 0x81;
 const BUILD_RESPONSE: u8 = 0x82;
+const BLOB_RESPONSE: u8 = 0x83;
 const ERROR_RESPONSE: u8 = 0xff;
 const MAX_PROTOCOL_ENTRIES: usize = 1_000_000;
 const MAX_ACTOR_SPECS: usize = 2_000_000;
@@ -686,6 +690,27 @@ fn build_response(output: BuildOutput) -> core::result::Result<Vec<u8>, Boundary
     finish_frame(response)
 }
 
+fn blob_response(bytes: &[u8]) -> core::result::Result<Vec<u8>, BoundaryError> {
+    let mut response = frame_writer(BLOB_RESPONSE, bytes.len().saturating_add(4))?;
+    write_blob(&mut response, bytes).map_err(|error| map_binary_error(error, false))?;
+    finish_frame(response)
+}
+
+fn read_archive_request<'a>(
+    reader: &mut Reader<'a>,
+) -> core::result::Result<(ArchiveKind, &'a [u8]), BoundaryError> {
+    let kind = ArchiveKind::read(
+        reader
+            .read_u8()
+            .map_err(|error| decode_error(error, false))?,
+    )
+    .map_err(|error| decode_error(error, false))?;
+    let bytes =
+        read_blob(reader, kind.max_file_bytes()).map_err(|error| decode_error(error, false))?;
+    finish(reader).map_err(|error| decode_error(error, false))?;
+    Ok((kind, bytes))
+}
+
 fn dispatch(kind: u8, payload: &[u8]) -> core::result::Result<Vec<u8>, BoundaryError> {
     let mut reader = Reader::new(payload);
     let limits = Limits::default();
@@ -741,6 +766,18 @@ fn dispatch(kind: u8, payload: &[u8]) -> core::result::Result<Vec<u8>, BoundaryE
             let output = writer::apply_edits(source, &plan, &limits)
                 .map_err(|error| map_binary_error(error, true))?;
             build_response(output)
+        }
+        SEAL_ARCHIVE_REQUEST => {
+            let (kind, zip) = read_archive_request(&mut reader)?;
+            let output = archive_envelope::seal_archive(kind, zip)
+                .map_err(|error| map_binary_error(error, false))?;
+            blob_response(&output)
+        }
+        OPEN_ARCHIVE_REQUEST => {
+            let (kind, envelope) = read_archive_request(&mut reader)?;
+            let output = archive_envelope::open_archive(kind, envelope)
+                .map_err(|error| map_binary_error(error, false))?;
+            blob_response(&output)
         }
         _ => Err(BoundaryError::new(
             BoundaryCode::UnsupportedOperation,

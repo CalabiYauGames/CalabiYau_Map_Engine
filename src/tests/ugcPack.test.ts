@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { createHash } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { basename, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { beforeAll, describe, expect, it } from "vitest";
 import { readActorHeader, readActorRecord } from "../data/ActorRecordReader";
@@ -23,6 +23,7 @@ import { loadWasmPack, type WasmPack } from "./wasmPackHarness";
 const here = dirname(fileURLToPath(import.meta.url));
 const TEST_MAPS = resolve(here, "../../../Test_Maps");
 const PACK = resolve(here, "../generated/ugc.pack");
+const FIXED_SAMPLE_SHA256 = "1695b4357a98f0526f3e4e870efb44583347460f1016ed53729862e3e064feb0";
 const OPTIONS = {
   gameMode: 13,
   mapSize: 2,
@@ -123,9 +124,23 @@ function axisAligned(
 }
 
 function sampleData(): { name: string; bytes: Uint8Array } {
-  const entry = readdirSync(TEST_MAPS).find((file) => file.toLowerCase().endsWith(".data"));
-  if (!entry) throw new Error(`no .data sample found under ${TEST_MAPS}`);
-  return { name: entry.replace(/\.data$/i, ""), bytes: new Uint8Array(readFileSync(resolve(TEST_MAPS, entry))) };
+  const pending = [TEST_MAPS];
+  while (pending.length > 0) {
+    const directory = pending.pop()!;
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      const path = resolve(directory, entry.name);
+      if (entry.isDirectory()) {
+        pending.push(path);
+        continue;
+      }
+      if (!entry.isFile() || !entry.name.toLowerCase().endsWith(".data")) continue;
+      const bytes = new Uint8Array(readFileSync(path));
+      if (sha256(bytes) === FIXED_SAMPLE_SHA256) {
+        return { name: basename(entry.name, ".data"), bytes };
+      }
+    }
+  }
+  throw new Error(`fixed .data sample ${FIXED_SAMPLE_SHA256} not found under ${TEST_MAPS}`);
 }
 
 function sha256(bytes: ArrayBuffer | Uint8Array): string {
@@ -173,6 +188,35 @@ describe("protected UGC WASM pack", () => {
     const response = pack.run(unknown);
     expect(response[6]).toBe(0xff);
     expect(new DataView(response.buffer, response.byteOffset).getUint16(12, true)).toBe(3);
+  });
+
+  it("seals and opens CUGC and UGCP archives across AES block boundaries deterministically", () => {
+    const prefix = Uint8Array.of(0x50, 0x4b, 0x03, 0x04);
+    for (const kind of ["cugc", "ugcp"] as const) {
+      const expectedHeader = new TextEncoder().encode(kind === "cugc" ? "CUGC1" : "UGCP1");
+      for (const zipLength of [4, 15, 16, 17, 31, 32, 33]) {
+        const zip = new Uint8Array(zipLength);
+        zip.set(prefix);
+        zip.fill(0x5a, prefix.length);
+
+        const sealed = pack.sealArchive(kind, zip);
+        expect(sealed.subarray(0, expectedHeader.length)).toEqual(expectedHeader);
+        expect(sealed.subarray(0, 2)).not.toEqual(Uint8Array.of(0x50, 0x4b));
+        expect(pack.sealArchive(kind, zip)).toEqual(sealed);
+        expect(pack.openArchive(kind, sealed)).toEqual(zip);
+      }
+    }
+  });
+
+  it("rejects archive kind mismatches and ciphertext tampering", () => {
+    const zip = Uint8Array.of(0x50, 0x4b, 0x03, 0x04, 0x61, 0x62, 0x63);
+    const sealed = pack.sealArchive("cugc", zip);
+
+    expect(() => pack.openArchive("ugcp", sealed)).toThrow(/code 4/);
+
+    const tampered = sealed.slice();
+    tampered[tampered.length - 1] ^= 1;
+    expect(() => pack.openArchive("cugc", tampered)).toThrow(/code 6/);
   });
 
   it("compiles the real sample to its fixed scene summary and valid artifacts", () => {

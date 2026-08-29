@@ -10,6 +10,7 @@
 
 import type { MapLinks } from "../api/contracts";
 import type {
+  ArchiveEnvelopeKind,
   ActorBatch,
   ActorSpec,
   BlankMapOptions,
@@ -18,10 +19,13 @@ import type {
 } from "../data/compileInWorker";
 import { decryptAesGcm } from "../data/ugc/aesGcm";
 import {
+  decodeBlobResponse,
   decodeBuildResponse,
   decodeCompileResponse,
   encodeBuildRequest,
   encodeCompileRequest,
+  encodeOpenArchiveRequest,
+  encodeSealArchiveRequest,
   type WasmBuildRequest,
 } from "../data/ugc/wasmProtocol";
 
@@ -54,7 +58,13 @@ interface BuildRequest extends PackRequestBase {
   links?: MapLinks;
 }
 
-type PackRequest = CompileRequest | BuildRequest;
+interface ArchiveRequest extends PackRequestBase {
+  type: "seal-archive" | "open-archive";
+  kind: ArchiveEnvelopeKind;
+  bytes: ArrayBuffer;
+}
+
+type PackRequest = CompileRequest | BuildRequest | ArchiveRequest;
 
 interface UgcWasmExports extends WebAssembly.Exports {
   /** Linear memory. */
@@ -202,11 +212,23 @@ async function runBuild(request: BuildRequest): Promise<void> {
   self.postMessage({ type: "built", id: request.id, written }, [written.bytes.buffer]);
 }
 
+async function runArchive(request: ArchiveRequest): Promise<void> {
+  const api = await requirePack(request.key, request.packUrl);
+  const source = new Uint8Array(request.bytes);
+  const frame = request.type === "seal-archive"
+    ? encodeSealArchiveRequest(request.kind, source)
+    : encodeOpenArchiveRequest(request.kind, source);
+  const bytes = decodeBlobResponse(runFrame(api, frame));
+  self.postMessage({ type: "archive-bytes", id: request.id, archiveBytes: bytes }, [bytes.buffer]);
+}
+
 self.onmessage = async (event: MessageEvent<PackRequest>) => {
   const request = event.data;
   try {
-    if (request.type === "build") await runBuild(request);
-    else await runCompile(request);
+    if (request.type === "compile") await runCompile(request);
+    else if (request.type === "build") await runBuild(request);
+    else if (request.type === "seal-archive" || request.type === "open-archive") await runArchive(request);
+    else throw new Error("unsupported UGC worker request");
   } catch (error) {
     self.postMessage({ type: "error", id: request.id, message: error instanceof Error ? error.message : String(error) });
   }
