@@ -343,6 +343,15 @@ describe("placement colour control", () => {
 });
 
 describe("mode-specific context controls", () => {
+  it("can replace block clipboard controls with authoring-entity operations", () => {
+    const holder = mountEditMenu("erase", {
+      details: createElement("div", null, "预制件整体操作"),
+      showClipboard: false,
+    });
+    expect(holder.textContent).toContain("预制件整体操作");
+    expect(holder.textContent).not.toContain("剪贴板");
+  });
+
   it("shows placement controls only for placement", () => {
     const holder = mountEditMenu("place");
     expect(holder.textContent).toContain("笔刷");

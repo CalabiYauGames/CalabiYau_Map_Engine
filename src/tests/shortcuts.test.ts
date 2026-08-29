@@ -21,10 +21,12 @@ const base: ShortcutContext = {
   awaitingRegionPoint: false,
   pasting: false,
   hasClipboard: false,
+  prefabPlacement: false,
   pendingPair: false,
   connecting: false,
   canUndo: false,
   canRedo: false,
+  objectDrillAvailable: false,
   canOpenSelectionParameters: false,
   canOpenTowerModuleSettings: false,
 };
@@ -69,8 +71,13 @@ describe("complete shortcut reference", () => {
     for (const id of [
       "help", "fullscreen", "close-overlay", "edit-mode", "home", "viewer-focus", "editor-undo", "editor-redo", "editor-save",
       "editor-copy", "editor-cut", "editor-paste", "editor-delete", "region-draw", "region-resize",
-      "region-apply", "selection-parameters", "tower-module-settings", "transform-snap", "tree-open", "tree-rename", "tree-delete", "tree-all",
+      "region-apply", "selection-drill", "selection-parameters", "tower-module-settings", "transform-snap", "tree-open", "tree-rename", "tree-delete", "tree-all",
     ]) expect(ids.has(id), id).toBe(true);
+    expect(SHORTCUT_SECTIONS.flatMap((section) => section.entries).find((entry) => entry.id === "selection-drill")).toMatchObject({
+      command: "selection-drill",
+      keys: ["C+左键"],
+      action: "钻取对象成员",
+    });
   });
 });
 
@@ -89,6 +96,9 @@ describe("contextual shortcut hints", () => {
   });
 
   it("lets transient editor operations replace generic hints", () => {
+    expect(ids({ prefabPlacement: true, pasting: true, pendingPair: true, connecting: true })).toEqual([
+      "prefab-place", "prefab-rotate", "editor-cancel",
+    ]);
     expect(ids({ pasting: true, pendingPair: true, connecting: true })).toEqual([
       "paste-place", "paste-rotate", "editor-cancel",
     ]);
@@ -96,9 +106,26 @@ describe("contextual shortcut hints", () => {
     expect(ids({ connecting: true })).toEqual(["connect-pick", "editor-cancel"]);
   });
 
+  it("keeps prefab placement instructions appropriate to the active input interface", () => {
+    const desktop = contextualShortcuts(context({ prefabPlacement: true }), DEFAULT_SHORTCUT_BINDINGS, "desktop");
+    expect(desktop).toMatchObject([
+      { id: "prefab-place", keys: ["左键"] },
+      { id: "prefab-rotate" },
+      { id: "editor-cancel" },
+    ]);
+    expect(desktop[0]?.action).toContain("Shift");
+
+    const touch = contextualShortcuts(context({ prefabPlacement: true }), DEFAULT_SHORTCUT_BINDINGS, "touch");
+    expect(touch).toMatchObject([
+      { id: "prefab-place", keys: ["单指轻触"] },
+      { id: "prefab-cancel", keys: ["再次轻触预制件按钮"] },
+    ]);
+    expect(touch.every((entry) => entry.command === undefined)).toBe(true);
+  });
+
   it("shows the controls that can act on a standing or dragged region", () => {
     expect(ids({ hasRegion: true })).toEqual([
-      "region-apply", "region-resize", "editor-copy", "editor-cancel",
+      "region-apply", "region-resize", "editor-delete", "editor-cancel",
     ]);
     expect(ids({ hasRegion: true, dragKind: "region" })).toEqual(["live-arrow-nudge", "region-drag-height"]);
     expect(ids({ hasRegion: true, dragKind: "face" })).toEqual(["live-arrow-nudge", "region-drag-height"]);
@@ -168,6 +195,24 @@ describe("contextual shortcut hints", () => {
     ]);
   });
 
+  it("shows a configurable object-member drill hint only when available", () => {
+    expect(ids()).not.toContain("selection-drill");
+    const hints = contextualShortcuts(context({ objectDrillAvailable: true }));
+    expect(hints[0]).toMatchObject({
+      id: "selection-drill",
+      command: "selection-drill",
+      keys: ["C+左键"],
+      action: "钻取对象成员",
+    });
+
+    const rebound: ShortcutBindings = {
+      ...DEFAULT_SHORTCUT_BINDINGS,
+      "selection-drill": [{ code: "KeyB", primary: false, alt: false, shift: false }],
+    };
+    expect(contextualShortcuts(context({ objectDrillAvailable: true }), rebound)[0]?.keys).toEqual(["B+左键"]);
+    expect(ids({ tool: "paint", objectDrillAvailable: true })).not.toContain("selection-drill");
+  });
+
   it.each(EDIT_TOOLS.map((tool) => tool.id))("offers a primary action for the %s tool", (tool) => {
     const hints = contextualShortcuts(context({ tool: tool as EditTool }));
     expect(hints[0]?.id).toBe("tool-primary");
@@ -186,6 +231,7 @@ describe("contextual shortcut hints", () => {
   it("keeps every contextual set compact enough for the viewport corner", () => {
     const variants: Partial<ShortcutContext>[] = [
       { editing: false, viewerSelection: true },
+      { prefabPlacement: true },
       { pasting: true },
       { pendingPair: true },
       { connecting: true },
@@ -194,6 +240,7 @@ describe("contextual shortcut hints", () => {
       { tool: "transform", selectionCount: 1 },
       { selectionCount: 1 },
       { selectionCount: 1, canOpenSelectionParameters: true, canOpenTowerModuleSettings: true },
+      { objectDrillAvailable: true },
       { hasClipboard: true, canUndo: true },
     ];
     for (const variant of variants) expect(ids(variant).length, JSON.stringify(variant)).toBeLessThanOrEqual(4);

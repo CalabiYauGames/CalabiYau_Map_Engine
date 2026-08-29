@@ -1,7 +1,7 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { SourceListResponse } from "../api/contracts";
+import type { SourceDirectoryListing, SourceListResponse } from "../api/contracts";
 import { listMaps } from "../api/listMaps";
 import { DEFAULT_SETTINGS } from "../state/settingsStore";
 import { OpenMapDialog } from "../ui/OpenMapDialog";
@@ -109,8 +109,9 @@ describe("system map file picker UI", () => {
 
     expect(input).not.toBeNull();
     expect(input?.multiple).toBe(true);
-    expect(input?.accept).toContain(".data");
-    expect(holder.textContent).toContain("一次选择一个或多个 .data");
+    expect(input?.accept).toBe(".cugc,.data");
+    expect(holder.textContent).toContain("打开 .cugc 会直接加载项目");
+    expect(holder.textContent).toContain("打开 .data 会基于地图内容创建一个未保存项目");
     expect(holder.textContent).toContain("不能覆盖原文件");
     expect(holder.textContent).toContain("不会对该文件自动保存");
     expect(holder.textContent).not.toContain("新增目录");
@@ -150,6 +151,39 @@ describe("system map file picker UI", () => {
 });
 
 describe("picker and directory surfaces stay separate", () => {
+  it("keeps UGCP packages in the persistent tree instead of the open-project dialog", () => {
+    installCapabilities({ anyFinePointer: true, anyHover: true });
+    const currentDirectory = {
+      directoryId: "R::",
+      rootId: "R",
+      name: "Maps",
+      relativePath: "",
+      parentDirectoryId: null,
+      isRoot: true,
+    } as const;
+    const listing: SourceDirectoryListing = {
+      directory: "Maps",
+      truncated: false,
+      sources: [{
+        sourceId: "R::bridge.ugcp",
+        name: "bridge.ugcp",
+        fileKind: "ugcp",
+        relativePath: "bridge.ugcp",
+        directoryId: "R::",
+        size: 4,
+        modifiedAt: "2026-08-27T00:00:00.000Z",
+      }],
+      directories: [],
+      breadcrumbs: [currentDirectory],
+      summary: { directoryCount: 0, sourceCount: 1 },
+      currentDirectory,
+    };
+    const holder = mount(openDialog({ listing, currentDirectoryId: "R::" }));
+
+    expect(holder.textContent).not.toContain("bridge.ugcp");
+    expect(holder.textContent).toContain("该目录中没有文件夹、.cugc 项目或 .data 地图文件");
+  });
+
   it("does not load or render the directory tree in picker mode", async () => {
     installCapabilities({ coarsePointer: true, noHover: true });
     vi.mocked(listMaps).mockResolvedValue({
@@ -163,7 +197,7 @@ describe("picker and directory surfaces stay separate", () => {
       root.render(createElement(WorkspacePanel, {
         entries: [], activeSceneKey: null, expandedPaths: [], width: 280, busy: false, rootsRevision: 0,
         onToggleExpanded: vi.fn(), onWidthChange: vi.fn(), onActivate: vi.fn(), onClose: vi.fn(),
-        onImportSource: vi.fn(), onOpenDialog: vi.fn(), onError: vi.fn(), onPathsChanged: vi.fn(),
+        onImportSource: vi.fn(), onPreviewPrefabPackage: vi.fn(), onOpenDialog: vi.fn(), onError: vi.fn(), onPathsChanged: vi.fn(),
         onPathsRemoved: vi.fn(), onOpenProject: vi.fn(),
       }));
       await Promise.resolve();
@@ -191,8 +225,8 @@ describe("picker and directory surfaces stay separate", () => {
       }),
     ));
     const titles = [...holder.querySelectorAll<HTMLElement>(".top-toolbar [title]")].map((item) => item.title);
-    expect(titles).toContain("选择地图文件");
-    expect(titles).toContain("另存或下载修改");
+    expect(titles).toContain("打开项目");
+    expect(titles.some((title) => title.includes("另存或下载 .cugc 项目副本"))).toBe(true);
     expect(titles).not.toContain("刷新目录");
     expect([...holder.querySelectorAll(".settings-nav button")].map((button) => button.textContent)).not.toContain("地图目录");
   });

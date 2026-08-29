@@ -24,15 +24,20 @@ describe("mobile file App flow", () => {
     expect(activation).toContain("adoptOrigin(writableSource(entry.origin))");
   });
 
-  it("checkpoints a successful picker download without acquiring overwrite access", () => {
+  it("downloads a picker project copy without acknowledging or acquiring overwrite access", () => {
     const save = bodyFrom("const saveEdits = useCallback", "const saveEditsRef = useRef");
-    expect(save).toContain("if (!origin && sessionCurrent())");
-    expect(save).toContain("markSaved(model, contentRevision)");
-    expect(save).not.toContain("adoptOrigin(");
+    expect(save).toContain('if (mode !== "recovery" && (mode === "copy" || !session.target))');
+    expect(save).toContain("session.coordinator.downloadCopy");
+    const copyBranch = save.slice(
+      save.indexOf('if (mode !== "recovery" && (mode === "copy" || !session.target))'),
+      save.indexOf("const result = await session.coordinator.save"),
+    );
+    expect(copyBranch).not.toContain("markSaved(model, contentRevision)");
+    expect(copyBranch).not.toContain("adoptOrigin(");
   });
 
   it("releases replaced same-content picker files and every unclaimed multi-select file", () => {
-    const importing = bodyFrom("const importSource = useCallback", "const openNewProject = useCallback");
+    const importing = bodyFrom("const importSource = useCallback", "const createNewProject = useCallback");
     expect(importing).toContain('replaced?.origin.kind === "mobile"');
     expect(importing).toContain("releaseMobileMapFile(replaced.origin.sourceId)");
     expect(importing).toContain("sources.slice(completed)");

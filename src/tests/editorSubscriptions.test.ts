@@ -50,4 +50,19 @@ describe("streamed editor subscriptions", () => {
     expect(integration).toContain("unsubscribe();");
     expect(integration).toContain("cancelAnimationFrame(frame)");
   });
+
+  it("subscribes history-only revisions and publishes stroke group boundaries", () => {
+    const source = readFileSync(resolve(process.cwd(), "src/App.tsx"), "utf8");
+    const historyStart = source.indexOf("const visibleHistory = useMemo");
+    const historyEnd = source.indexOf("// Preferences are durable", historyStart);
+    const visibleHistory = source.slice(historyStart, historyEnd);
+    const dragStart = source.indexOf("const handleEditDrag = useCallback");
+    const dragEnd = source.indexOf("One click, interpreted by whichever tool", dragStart);
+    const drag = source.slice(dragStart, dragEnd);
+
+    expect(source).toContain("const editHistoryRevision = useEditorStore((state) => state.historyRevision);");
+    expect(visibleHistory).toContain("editHistoryRevision");
+    expect(drag).toContain("editor.mutate((model) => model.beginGroup(label));");
+    expect(drag).toContain("editor.mutate((model) => model.endGroup());");
+  });
 });

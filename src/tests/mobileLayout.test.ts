@@ -34,6 +34,12 @@ describe("mobile workspace layout", () => {
     expect(cssRule(compact, ".viewport-wrap")).toContain("grid-column: 2");
   });
 
+  it("keeps the tabbed world-editor views internally scrollable", () => {
+    expect(cssRule(CSS, ".editor-body > .project-previews")).toContain("flex: 1 1 auto");
+    expect(cssRule(CSS, ".project-placement-view")).toContain("overflow: hidden");
+    expect(cssRule(CSS, ".project-placement-view > .item-palette > .palette-list")).toContain("max-height: none");
+  });
+
   it("gives major dialogs an internally scrollable full-height phone surface", () => {
     const phone = CSS.slice(CSS.indexOf("@media (max-width: 640px)"));
     expect(phone).toContain(".map-settings-dialog,");
@@ -51,6 +57,17 @@ describe("mobile workspace layout", () => {
     expect(cssRule(narrow, ".mosa-card-toolbar")).toContain("position: static");
     expect(cssRule(narrow, ".mosa-number-control > .mosa-recommended-range")).toContain("white-space: normal");
     expect(cssRule(narrow, ".mosa-card-row")).toContain('grid-template-areas: "icon toggle rarity"');
+  });
+
+  it("keeps the Prefab stage identity and commands within a phone viewport", () => {
+    const phone = CSS.slice(CSS.indexOf("@media (max-width: 520px)"));
+    const extreme = CSS.slice(CSS.indexOf("@media (max-width: 360px)"));
+
+    expect(cssRule(phone, ".prefab-stage-identity")).toContain("flex: 1 1 auto");
+    expect(cssRule(phone, ".prefab-stage-identity")).toContain("overflow: hidden");
+    expect(cssRule(phone, ".prefab-stage-actions .primary-command, .prefab-stage-actions .secondary-command"))
+      .toContain("width: auto");
+    expect(cssRule(extreme, ".prefab-stage-actions button span")).toContain("display: none");
   });
 
   it("fills desktop map-optimization choice bars while stacking them on phones", () => {

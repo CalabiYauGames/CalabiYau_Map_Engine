@@ -52,6 +52,22 @@ describe("App streamed region action integration", () => {
     expect(APP_SOURCE).toContain('import { runRegionActionJob, type RegionActionRequest } from "./editor/regionAction";');
   });
 
+  it("routes Delete to a standing region without queuing repeated scans", () => {
+    const keyboard = sourceBetween("The editor's keyboard.", "const openEditMenu = useCallback");
+    const start = keyboard.indexOf('if (matches("editor-delete"))');
+    const end = keyboard.indexOf("// A box does nothing", start);
+    expect(start).toBeGreaterThanOrEqual(0);
+    expect(end).toBeGreaterThan(start);
+    const deletion = keyboard.slice(start, end);
+
+    expect(deletion).toContain("if (!selection.length && !editor.regionBox) return;");
+    expect(deletion).toContain("event.preventDefault();");
+    expect(deletion).toContain("if (editor.regionBox)");
+    expect(deletion).toContain('if (!event.repeat) applyRegion("erase");');
+    expect(deletion.indexOf("if (editor.regionBox)"))
+      .toBeLessThan(deletion.indexOf("deleteProjectPrefabInstance(prefabInstanceId)"));
+  });
+
   it("rejects save and ordinary editor commands while a region job owns the model", () => {
     const save = sourceBetween("const saveEdits = useCallback", "/** The latest `saveEdits`");
 

@@ -58,7 +58,9 @@ describe("custom shortcut bindings", () => {
       bindings: { ...legacy.bindings, help: [{ code: "F3", primary: false, alt: false, shift: false }] },
     };
     expect(migrateShortcutState(custom, 1)).toBe(custom);
-    expect(migrateShortcutState(legacy, 2)).toBe(legacy);
+    const migratedV2 = migrateShortcutState(legacy, 2) as typeof legacy;
+    expect(migratedV2.bindings["selection-drill"]).toEqual(DEFAULT_SHORTCUT_BINDINGS["selection-drill"]);
+    expect(migrateShortcutState(legacy, 3)).toBe(legacy);
   });
 
   it("keeps legacy custom F1, G, and V bindings ahead of newly introduced defaults", () => {
@@ -104,6 +106,7 @@ describe("custom shortcut bindings", () => {
   });
 
   it("provides separate defaults for selection attributes and tower modules", () => {
+    expect(DEFAULT_SHORTCUT_BINDINGS["selection-drill"][0]?.code).toBe("KeyC");
     expect(DEFAULT_SHORTCUT_BINDINGS["selection-parameters"][0]?.code).toBe("KeyG");
     expect(DEFAULT_SHORTCUT_BINDINGS["tower-module-settings"][0]?.code).toBe("KeyV");
     expect(DEFAULT_SHORTCUT_BINDINGS.help[0]?.code).toBe("F1");
@@ -118,6 +121,23 @@ describe("custom shortcut bindings", () => {
     expect(shortcutBindingFromEvent(key("F11"), "help")).toBeNull();
     expect(shortcutBindingFromEvent(key("ShiftLeft", { shiftKey: true }), "editor-save")).toBeNull();
     expect(shortcutBindingFromEvent(key("ControlLeft", { ctrlKey: true }), "camera-forward")).toBeNull();
+    expect(shortcutBindingFromEvent(key("KeyB", { ctrlKey: true, altKey: true, shiftKey: true }), "selection-drill")).toEqual({
+      code: "KeyB", primary: false, alt: false, shift: false,
+    });
+  });
+
+  it("does not claim the new drill default when a legacy custom binding already uses C", () => {
+    const legacy = {
+      bindings: {
+        ...Object.fromEntries(Object.entries(DEFAULT_SHORTCUT_BINDINGS).filter(([id]) => id !== "selection-drill")),
+        "viewer-focus": [{ code: "KeyC", primary: false, alt: false, shift: false }],
+      },
+    };
+    const migrated = migrateShortcutState(legacy, 2) as { bindings: Record<string, unknown> };
+    expect(migrated.bindings["selection-drill"]).toEqual([]);
+    const sanitized = sanitizeShortcutBindings(migrated.bindings);
+    expect(sanitized["viewer-focus"]).toEqual([{ code: "KeyC", primary: false, alt: false, shift: false }]);
+    expect(sanitized["selection-drill"]).toEqual([]);
   });
 
   it("finds edited chord conflicts but keeps intentional default context reuse", () => {

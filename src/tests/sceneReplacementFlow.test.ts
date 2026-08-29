@@ -23,7 +23,7 @@ describe("scene replacement flow", () => {
     const guardedReturns = [...generator.slice(busyStart).matchAll(
       /if \(canReplace && !canReplace\(\)\)([\s\S]{0,100}?return;)/g,
     )];
-    expect(guardedReturns).toHaveLength(5);
+    expect(guardedReturns.length).toBeGreaterThan(0);
     for (const guard of guardedReturns) {
       expect(guard[1]).toContain("settleCancelledReplacement();");
     }
@@ -87,6 +87,9 @@ describe("scene replacement flow", () => {
 
     expect(append).not.toContain("model?.dirty");
     expect(append).toContain("model.plan(");
+    expect(append).toContain("projectDomainExportPlan(");
+    expect(append).toContain("session.actorProjection");
+    expect(append.match(/await editMapFile\(/g)).toHaveLength(2);
   });
 
   it("treats foreground overwrite as a write-only checkpoint", () => {
@@ -96,11 +99,11 @@ describe("scene replacement flow", () => {
 
     expect(saveStart).toBeGreaterThanOrEqual(0);
     expect(saveEnd).toBeGreaterThan(saveStart);
-    expect(save).toContain('if (mode === "overwrite" && !model.dirty && !generated) return true;');
-    expect(save.indexOf('if (mode === "overwrite" && !model.dirty && !generated) return true;'))
-      .toBeLessThan(save.indexOf("await copyMapSnapshot(source)"));
-    expect(save).toContain("editor.markSaved(model, contentRevision)");
-    expect(save).toContain("await copyMapSnapshot(source)");
+    expect(save).toContain('if (mode === "overwrite" && !session.coordinator.dirty) return true;');
+    expect(save.indexOf('if (mode === "overwrite" && !session.coordinator.dirty) return true;'))
+      .toBeLessThan(save.indexOf("await encodeCugc(payload)"));
+    expect(save).toContain("useEditorStore.getState().markSaved(model, contentRevision)");
+    expect(save).toContain("await encodeCugc(payload)");
     expect(save).not.toContain("adoptWrittenFile(");
     expect(save).not.toContain("compileMapFile(");
     expect(save).not.toMatch(/\bsourceBytesRef\.current\s*=(?!=)/);

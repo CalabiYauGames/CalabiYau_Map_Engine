@@ -95,10 +95,12 @@ const shortcutContext: ShortcutContext = {
   awaitingRegionPoint: false,
   pasting: false,
   hasClipboard: false,
+  prefabPlacement: false,
   pendingPair: false,
   connecting: false,
   canUndo: false,
   canRedo: false,
+  objectDrillAvailable: false,
   canOpenSelectionParameters: false,
   canOpenTowerModuleSettings: false,
 };
