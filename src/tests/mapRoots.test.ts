@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { DEFAULT_CUGC_LIMITS } from "../project/cugc";
 
 // The FS provider resolves handles from IndexedDB, which does not exist off the
 // browser; mock that layer so the enumeration/id/breadcrumb logic is testable.
@@ -20,11 +21,19 @@ import {
   parentDirectoryId,
   readMapFile,
   renameEntry,
+  saveMapFile,
   transferEntries,
   writeAllowed,
 } from "../fs/mapRoots";
 
-type Entry = { kind: "file" | "directory"; name: string; bytes?: Uint8Array; children?: Map<string, Entry> };
+type Entry = {
+  kind: "file" | "directory";
+  name: string;
+  bytes?: Uint8Array;
+  children?: Map<string, Entry>;
+  reportedSize?: number;
+  arrayBufferReads?: number;
+};
 
 function fileEntry(name: string, bytes: Uint8Array): Entry {
   return { kind: "file", name, bytes };
@@ -65,9 +74,12 @@ function makeHandle(entry: Entry, withMove: boolean, parent?: Entry): FileSystem
       queryPermission: async () => "granted",
       requestPermission: async () => "granted",
       getFile: async () => ({
-        size: entry.bytes!.length,
+        size: entry.reportedSize ?? entry.bytes!.length,
         lastModified: 0,
-        arrayBuffer: async () => entry.bytes!.buffer.slice(0),
+        arrayBuffer: async () => {
+          entry.arrayBufferReads = (entry.arrayBufferReads ?? 0) + 1;
+          return entry.bytes!.buffer.slice(0);
+        },
       }),
       createWritable: async () => ({
         write: async (chunk: Uint8Array) => { entry.bytes = new Uint8Array(chunk); },
@@ -154,6 +166,19 @@ describe("file system map provider", () => {
     expect(top.breadcrumbs.map((b) => b.directoryId)).toEqual(["R::"]);
   });
 
+  it("enumerates projects and UGCP packages beside native import files", async () => {
+    const root = seedRoot();
+    root.children!.set("castle.cugc", fileEntry("castle.cugc", new Uint8Array([0x50, 0x4b])));
+    root.children!.set("bridge.UGCP", fileEntry("bridge.UGCP", new Uint8Array([0x50, 0x4b, 0x03, 0x04])));
+    const top = await listDirectory("R::");
+    expect(top.sources.map((source) => source.name)).toEqual(["alpha.data", "castle.cugc", "bridge.UGCP"]);
+    expect(top.sources.find((source) => source.name === "castle.cugc")?.fileKind).toBe("cugc");
+    expect(top.sources.find((source) => source.name === "bridge.UGCP")?.fileKind).toBe("ugcp");
+    expect(top.sources.find((source) => source.name === "alpha.data")?.fileKind).toBeUndefined();
+    expect((await readMapFile("R::castle.cugc")).name).toBe("castle");
+    expect((await readMapFile("R::bridge.UGCP")).name).toBe("bridge");
+  });
+
   it("descends into a subdirectory with correct breadcrumbs (case-insensitive .data)", async () => {
     seedRoot();
     const sub = await listDirectory("R::sub");
@@ -167,6 +192,16 @@ describe("file system map provider", () => {
     const file = await readMapFile("R::sub/beta.DATA");
     expect(new Uint8Array(file.bytes)).toEqual(new Uint8Array([9, 9]));
     expect(file.name).toBe("beta");
+  });
+
+  it("rejects an oversized directory file before calling arrayBuffer", async () => {
+    const root = seedRoot();
+    const oversized = fileEntry("oversized.cugc", Uint8Array.of(1));
+    oversized.reportedSize = DEFAULT_CUGC_LIMITS.maxInputBytes + 1;
+    root.children!.set(oversized.name, oversized);
+
+    await expect(readMapFile("R::oversized.cugc")).rejects.toMatchObject({ code: "FILE_TOO_LARGE" });
+    expect(oversized.arrayBufferReads ?? 0).toBe(0);
   });
 });
 
@@ -184,6 +219,57 @@ describe("creating entries", () => {
     expect(created).toMatchObject({ sourceId: "R::13_2026.08.11-09.14.02_新图.data", size: 4 });
     expect(root.children!.get("13_2026.08.11-09.14.02_新图.data")!.bytes).toEqual(new Uint8Array([7, 7, 7, 7]));
   });
+
+  it.each(["write", "close", "getFile"] as const)(
+    "removes the newly-created leaf when %s fails",
+    async (failureStage) => {
+      const root = directoryEntry("Root");
+      const originalError = new Error(`${failureStage} failed`);
+      const abort = vi.fn(async () => undefined);
+      const removeEntry = vi.fn(async (name: string) => {
+        if (!root.children!.delete(name)) throw new Error("no entry");
+      });
+      const rootHandle = {
+        kind: "directory",
+        name: "Root",
+        queryPermission: async () => "granted",
+        requestPermission: async () => "granted",
+        keys: async function* () {},
+        getFileHandle: async (name: string, options?: { create?: boolean }) => {
+          if (!options?.create) throw new Error("create required");
+          const entry = fileEntry(name, new Uint8Array());
+          root.children!.set(name, entry);
+          return {
+            kind: "file",
+            name,
+            createWritable: async () => ({
+              write: async (chunk: Uint8Array) => {
+                if (failureStage === "write") throw originalError;
+                entry.bytes = Uint8Array.from(chunk);
+              },
+              close: async () => {
+                if (failureStage === "close") throw originalError;
+              },
+              abort,
+            }),
+            getFile: async () => {
+              if (failureStage === "getFile") throw originalError;
+              return { size: entry.bytes!.length, lastModified: 0 };
+            },
+          } as unknown as FileSystemFileHandle;
+        },
+        removeEntry,
+      } as unknown as FileSystemDirectoryHandle;
+      store.clear();
+      store.set("R", { rootId: "R", name: "Root", handle: rootHandle, addedAt: 1, isDefault: true });
+
+      await expect(createMapFile("R::", "new.cugc", Uint8Array.of(1, 2, 3))).rejects.toBe(originalError);
+      expect(removeEntry).toHaveBeenCalledOnce();
+      expect(removeEntry).toHaveBeenCalledWith("new.cugc");
+      expect(root.children!.has("new.cugc")).toBe(false);
+      expect(abort).toHaveBeenCalledTimes(failureStage === "getFile" ? 0 : 1);
+    },
+  );
 
   it("refuses a name the folder already holds, whatever its case", async () => {
     seedRoot();
@@ -269,6 +355,14 @@ describe("renaming and moving", () => {
     expect((await duplicateMapFile("R::alpha.data")).name).toBe("alpha 副本 2.data");
     expect(root.children!.get("alpha 副本.data")!.bytes).toEqual(new Uint8Array([1, 2, 3]));
   });
+
+  it("duplicates a UGCP package without losing its type or bytes", async () => {
+    const root = seedRoot();
+    root.children!.set("bridge.ugcp", fileEntry("bridge.ugcp", new Uint8Array([9, 8, 7])));
+    const duplicate = await duplicateMapFile("R::bridge.ugcp");
+    expect(duplicate).toMatchObject({ name: "bridge 副本.ugcp", fileKind: "ugcp" });
+    expect(root.children!.get("bridge 副本.ugcp")!.bytes).toEqual(new Uint8Array([9, 8, 7]));
+  });
 });
 
 describe("deleting", () => {
@@ -352,4 +446,67 @@ describe("directory permissions", () => {
     seedGrantingRoot([], "denied");
     await expect(readMapFile("R::alpha.data")).rejects.toThrow(/未获授权/);
   });
+});
+
+describe("save picker file types", () => {
+  it.each([
+    ["world.data", "UGC map", "application/x-calabiyau-ugc-map", ".data"],
+    ["world.cugc", "CUGC project", "application/x-calabiyau-cugc-project", ".cugc"],
+    ["bridge.ugcp", "UGCP Prefab package", "application/x-calabiyau-ugcp-prefab", ".ugcp"],
+  ] as const)("offers only the intended file type for %s", async (suggestedName, description, mimeType, extension) => {
+    let written = new Uint8Array(0);
+    const handle = {
+      createWritable: async () => ({
+        write: async (chunk: Uint8Array) => { written = Uint8Array.from(chunk); },
+        close: async () => undefined,
+      }),
+    } as unknown as FileSystemFileHandle;
+    const picker = vi.fn(async (_options?: SaveFilePickerOptions) => handle);
+    const previous = window.showSaveFilePicker;
+    Object.defineProperty(window, "showSaveFilePicker", { configurable: true, writable: true, value: picker });
+    try {
+      await expect(saveMapFile(Uint8Array.of(0x50, 0x4b), suggestedName)).resolves.toBe(true);
+      expect(picker).toHaveBeenCalledOnce();
+      expect(picker.mock.calls[0][0]).toEqual({
+        suggestedName,
+        types: [{
+          description,
+          accept: { [mimeType]: [extension] },
+        }],
+      });
+      expect([...written]).toEqual([0x50, 0x4b]);
+    } finally {
+      Object.defineProperty(window, "showSaveFilePicker", { configurable: true, writable: true, value: previous });
+    }
+  });
+
+  it.each(["write", "close"] as const)(
+    "aborts the picker stream and preserves the original %s error",
+    async (failureStage) => {
+      const originalError = new Error(`${failureStage} failed`);
+      const abort = vi.fn(async () => {
+        throw new Error("abort failed");
+      });
+      const handle = {
+        createWritable: async () => ({
+          write: async () => {
+            if (failureStage === "write") throw originalError;
+          },
+          close: async () => {
+            if (failureStage === "close") throw originalError;
+          },
+          abort,
+        }),
+      } as unknown as FileSystemFileHandle;
+      const picker = vi.fn(async () => handle);
+      const previous = window.showSaveFilePicker;
+      Object.defineProperty(window, "showSaveFilePicker", { configurable: true, writable: true, value: picker });
+      try {
+        await expect(saveMapFile(Uint8Array.of(1, 2, 3), "map.cugc")).rejects.toBe(originalError);
+        expect(abort).toHaveBeenCalledOnce();
+      } finally {
+        Object.defineProperty(window, "showSaveFilePicker", { configurable: true, writable: true, value: previous });
+      }
+    },
+  );
 });

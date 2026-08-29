@@ -41,10 +41,20 @@ describe("mobile map File sources", () => {
     for (const source of sources) releaseMobileMapFile(source.sourceId);
   });
 
+  it("accepts CUGC authoring projects without treating UGCP exchange packages as projects", async () => {
+    const project = fakeFile("castle.CUGC", new Uint8Array([0x50, 0x4b]));
+    const [source] = registerMobileMapFiles([project]);
+    expect(source.fileKind).toBe("cugc");
+    expect((await readMapFile(source.sourceId)).name).toBe("castle");
+    releaseMobileMapFile(source.sourceId);
+    expect(() => registerMobileMapFiles([fakeFile("lamp.ugcp", new Uint8Array([1]))]))
+      .toThrow(/\.cugc.*\.data/);
+  });
+
   it("rejects a mixed invalid selection before reading or registering any file", async () => {
     const valid = fakeFile("valid.data", new Uint8Array([1]));
     const invalid = fakeFile("notes.txt", new Uint8Array([2]));
-    expect(() => registerMobileMapFiles([valid, invalid])).toThrow(/仅支持 \.data/);
+    expect(() => registerMobileMapFiles([valid, invalid])).toThrow(/\.cugc.*\.data/);
     expect(valid.arrayBuffer).not.toHaveBeenCalled();
     expect(invalid.arrayBuffer).not.toHaveBeenCalled();
   });
@@ -114,12 +124,19 @@ describe("map file access policy", () => {
     expect(resolveMapFileAccessMode("desktop", true)).toBe("directory");
   });
 
-  it("keeps picker origins readable in-session but never writable", () => {
+  it("keeps picker origins readable in-session and reserves overwrite binding for mounted CUGC projects", () => {
     const mobile: WorkspaceMapOrigin = { kind: "mobile", sourceId: "mobile-file:one", fileName: "one.data" };
-    const directory: WorkspaceMapOrigin = { kind: "source", sourceId: "R::one.data", relativePath: "one.data" };
+    const native: WorkspaceMapOrigin = { kind: "source", sourceId: "R::one.data", relativePath: "one.data" };
+    const project: WorkspaceMapOrigin = {
+      kind: "source",
+      sourceId: "R::one.cugc",
+      relativePath: "one.cugc",
+      fileKind: "cugc",
+    };
     expect(readableSourceId(mobile)).toBe("mobile-file:one");
     expect(writableSource(mobile)).toBeNull();
-    expect(readableSourceId(directory)).toBe("R::one.data");
-    expect(writableSource(directory)).toEqual({ sourceId: "R::one.data", relativePath: "one.data" });
+    expect(readableSourceId(native)).toBe("R::one.data");
+    expect(writableSource(native)).toBeNull();
+    expect(writableSource(project)).toEqual({ sourceId: "R::one.cugc", relativePath: "one.cugc" });
   });
 });

@@ -7,12 +7,22 @@
  * itself, but with a `TypeError` that names nothing a user could act on. So the
  * check lives here, where the message can point at the offending character.
  *
- * Map files keep their `.data` extension through every operation. The tree
- * lists nothing else, so a rename that dropped it would look exactly like a
- * delete -- the file would simply stop being there.
+ * Authoring files keep their typed extension through every operation. The tree
+ * only lists recognised extensions, so a rename that dropped one would look
+ * exactly like a delete -- the file would simply stop being there.
  */
 
 export const MAP_EXTENSION = ".data";
+export const PROJECT_EXTENSION = ".cugc";
+export const PREFAB_PACKAGE_EXTENSION = ".ugcp";
+
+export type AuthoringFileKind = "data" | "project" | "prefab-package";
+
+const EXTENSION_BY_FILE_KIND: Readonly<Record<AuthoringFileKind, string>> = Object.freeze({
+  data: MAP_EXTENSION,
+  project: PROJECT_EXTENSION,
+  "prefab-package": PREFAB_PACKAGE_EXTENSION,
+});
 
 /**
  * The most a name may run to.
@@ -48,7 +58,11 @@ export type EntryKind = "file" | "directory";
  * empty rather than a name made of spaces, which is a thing Windows will not
  * store anyway.
  */
-export function entryNameError(name: string, kind: EntryKind): string | null {
+export function entryNameError(
+  name: string,
+  kind: EntryKind,
+  fileKind: AuthoringFileKind = "data",
+): string | null {
   if (!name) return "名称不能为空";
   if (name.length > ENTRY_NAME_MAX_LENGTH) return `名称不能超过 ${ENTRY_NAME_MAX_LENGTH} 个字符`;
   if (name === "." || name === "..") return "名称不能是「.」或「..」";
@@ -59,8 +73,9 @@ export function entryNameError(name: string, kind: EntryKind): string | null {
   if (name.endsWith(" ") || name.endsWith(".")) return "名称不能以空格或点结尾";
   if (RESERVED_DEVICE.test(name)) return `「${name}」是 Windows 保留的设备名`;
   if (kind !== "file") return null;
-  if (!hasMapExtension(name)) return `地图文件名需要以 ${MAP_EXTENSION} 结尾`;
-  if (name.length === MAP_EXTENSION.length) return "地图文件名不能只有扩展名";
+  const extension = EXTENSION_BY_FILE_KIND[fileKind];
+  if (!name.toLowerCase().endsWith(extension)) return `文件名需要以 ${extension} 结尾`;
+  if (name.length === extension.length) return "文件名不能只有扩展名";
   return null;
 }
 
@@ -68,9 +83,37 @@ export function hasMapExtension(name: string): boolean {
   return name.toLowerCase().endsWith(MAP_EXTENSION);
 }
 
+export function hasProjectExtension(name: string): boolean {
+  return name.toLowerCase().endsWith(PROJECT_EXTENSION);
+}
+
+export function hasPrefabPackageExtension(name: string): boolean {
+  return name.toLowerCase().endsWith(PREFAB_PACKAGE_EXTENSION);
+}
+
+export function authoringFileKind(name: string): AuthoringFileKind | null {
+  if (hasProjectExtension(name)) return "project";
+  if (hasMapExtension(name)) return "data";
+  if (hasPrefabPackageExtension(name)) return "prefab-package";
+  return null;
+}
+
+/** Every authoring file the directory UI knows how to route belongs in the tree. */
+export function isFileDirectoryEntry(name: string): boolean {
+  return authoringFileKind(name) !== null;
+}
+
 /** The name with `.data` on it, for a user who typed the stem alone. */
 export function withMapExtension(name: string): string {
   return hasMapExtension(name) ? name : `${name}${MAP_EXTENSION}`;
+}
+
+export function withProjectExtension(name: string): string {
+  return hasProjectExtension(name) ? name : `${name}${PROJECT_EXTENSION}`;
+}
+
+export function withPrefabPackageExtension(name: string): string {
+  return hasPrefabPackageExtension(name) ? name : `${name}${PREFAB_PACKAGE_EXTENSION}`;
 }
 
 /** A file name split where a suffix has to go: before the extension. */

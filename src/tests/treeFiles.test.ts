@@ -1,11 +1,17 @@
 import { describe, expect, it } from "vitest";
 import type { ImportedMap, MapSource, SourceDirectory, SourceRoot } from "../api/contracts";
 import {
+  authoringFileKind,
   copyEntryName,
   entryNameError,
   freeEntryName,
+  hasPrefabPackageExtension,
+  hasProjectExtension,
+  isFileDirectoryEntry,
   splitFileName,
+  withPrefabPackageExtension,
   withMapExtension,
+  withProjectExtension,
 } from "../fs/entryNames";
 import type { PathChange } from "../fs/mapRoots";
 import {
@@ -89,6 +95,22 @@ describe("entry names", () => {
     expect(entryNameError("我的地图.DATA", "file")).toBeNull();
     expect(withMapExtension("我的地图")).toBe("我的地图.data");
     expect(withMapExtension("我的地图.DATA")).toBe("我的地图.DATA");
+  });
+
+  it("keeps project, native export and Prefab package extensions distinct", () => {
+    expect(entryNameError("project.cugc", "file", "project")).toBeNull();
+    expect(entryNameError("project.data", "file", "project")).toContain(".cugc");
+    expect(entryNameError("object.ugcp", "file", "prefab-package")).toBeNull();
+    expect(withProjectExtension("project")).toBe("project.cugc");
+    expect(withPrefabPackageExtension("object")).toBe("object.ugcp");
+    expect(hasProjectExtension("A.CUGC")).toBe(true);
+    expect(hasPrefabPackageExtension("A.UGCP")).toBe(true);
+    expect(authoringFileKind("map.data")).toBe("data");
+    expect(authoringFileKind("map.cugc")).toBe("project");
+    expect(authoringFileKind("prefab.ugcp")).toBe("prefab-package");
+    expect(isFileDirectoryEntry("map.cugc")).toBe(true);
+    expect(isFileDirectoryEntry("map.data")).toBe(true);
+    expect(isFileDirectoryEntry("prefab.ugcp")).toBe(true);
   });
 
   it("splits a name where a suffix has to go", () => {
@@ -219,8 +241,8 @@ describe("following renamed paths", () => {
   it("points open maps at the file's new name or folder", () => {
     const entries = [opened("one", "a.data"), opened("two", "sub/b.data"), opened("three", "other.data")];
     const moved = remapWorkspacePaths(entries, [renamedFile, renamedFolder]);
-    expect(moved[0].origin).toEqual({ kind: "source", sourceId: "R::第一张.data", relativePath: "第一张.data" });
-    expect(moved[1].origin).toEqual({ kind: "source", sourceId: "R::关卡/b.data", relativePath: "关卡/b.data" });
+    expect(moved[0].origin).toEqual({ kind: "source", sourceId: "R::第一张.data", relativePath: "第一张.data", fileKind: "data" });
+    expect(moved[1].origin).toEqual({ kind: "source", sourceId: "R::关卡/b.data", relativePath: "关卡/b.data", fileKind: "data" });
     expect(moved[2]).toBe(entries[2]);
   });
 

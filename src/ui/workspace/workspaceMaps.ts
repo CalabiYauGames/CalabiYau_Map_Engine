@@ -3,27 +3,53 @@ import { splitEntryId, type PathChange } from "../../fs/mapRoots";
 import { isUnderId, remapIdThrough } from "./treeSelection";
 
 export type WorkspaceMapOrigin =
-  | { kind: "source"; sourceId: string; relativePath: string }
+  | { kind: "source"; sourceId: string; relativePath: string; fileKind?: "data" | "cugc" }
   /**
    * A system-picker `File` held for this page session only. It can be reopened
    * while the page stays alive, but never written back or restored after reload.
    */
-  | { kind: "mobile"; sourceId: string; fileName: string }
+  | { kind: "mobile"; sourceId: string; fileName: string; fileKind?: "data" | "cugc" }
+  /**
+   * An unsaved project with a preferred mounted-directory save location.
+   * `projectId` was added after V0.0.2 shipped, so it remains optional for
+   * persisted legacy drafts; only a validated value may be used for recovery.
+   */
+  | { kind: "draft"; directoryId: string | null; fileName: string; fileKind: "cugc"; projectId?: string }
   /**
    * A map added by the browser uploader that no longer exists. Kept so a
    * workspace persisted before its removal still restores; such an entry can be
    * shown and closed, but never re-imported.
    */
-  | { kind: "upload"; fileName: string };
+  | { kind: "upload"; fileName: string; fileKind?: "data" | "cugc" };
+
+/** Resolve persisted V1 origins by extension without ever guessing `.data` is a project. */
+export function workspaceOriginFileKind(origin: WorkspaceMapOrigin): "data" | "cugc" {
+  if (origin.fileKind) return origin.fileKind;
+  const name = origin.kind === "source" ? origin.relativePath : origin.fileName;
+  return /\.cugc$/i.test(name) ? "cugc" : "data";
+}
+
+/** A bounded stable id that may scope exact-slot draft recovery, if present. */
+export function workspaceDraftProjectId(origin: WorkspaceMapOrigin): string | null {
+  if (origin.kind !== "draft") return null;
+  const projectId = (origin as { projectId?: unknown }).projectId;
+  return typeof projectId === "string"
+    && projectId.length > 0
+    && projectId.length <= 4_096
+    && !projectId.includes("\0")
+    && projectId === projectId.normalize("NFC")
+    ? projectId
+    : null;
+}
 
 /** The readable source id an origin has in this session, if it has one. */
 export function readableSourceId(origin: WorkspaceMapOrigin): string | null {
   return origin.kind === "source" || origin.kind === "mobile" ? origin.sourceId : null;
 }
 
-/** Only mounted-directory sources own a handle that can ever be written back. */
+/** Only mounted `.cugc` sources are project save targets; `.data` is export-only. */
 export function writableSource(origin: WorkspaceMapOrigin): { sourceId: string; relativePath: string } | null {
-  return origin.kind === "source"
+  return origin.kind === "source" && workspaceOriginFileKind(origin) === "cugc"
     ? { sourceId: origin.sourceId, relativePath: origin.relativePath }
     : null;
 }
@@ -109,7 +135,15 @@ export function remapWorkspacePaths(
     if (entry.origin.kind !== "source") return entry;
     const sourceId = remapIdThrough(entry.origin.sourceId, changes);
     if (sourceId === entry.origin.sourceId) return entry;
-    return { ...entry, origin: { kind: "source", sourceId, relativePath: splitEntryId(sourceId).relativePath } };
+    return {
+      ...entry,
+      origin: {
+        kind: "source",
+        sourceId,
+        relativePath: splitEntryId(sourceId).relativePath,
+        fileKind: workspaceOriginFileKind(entry.origin),
+      },
+    };
   });
 }
 

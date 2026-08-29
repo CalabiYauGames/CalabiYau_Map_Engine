@@ -16,7 +16,7 @@ export function getConfig(_signal?: AbortSignal): Promise<ServerConfig> {
     maxUploadBytes: 512 * 1024 * 1024,
     maxExportBytes: 512 * 1024 * 1024,
     exportTtlSeconds: 0,
-    acceptedExtensions: [".data"],
+    acceptedExtensions: [".cugc", ".data", ".ugcp"],
   });
 }
 

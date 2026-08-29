@@ -23,14 +23,43 @@ import type {
   SourceListResponse,
   SourceRoot,
 } from "../api/contracts";
-import { copyEntryName, type EntryKind } from "./entryNames";
+import {
+  authoringFileKind,
+  copyEntryName,
+  isFileDirectoryEntry,
+  type EntryKind,
+} from "./entryNames";
 import { deleteRoot, getRoot, listStoredRoots, putRoot, type StoredRoot } from "./idb";
+import { DEFAULT_CUGC_LIMITS } from "../project/cugc";
 
 const ID_SEPARATOR = "::";
 const MOBILE_SOURCE_PREFIX = "mobile-file:";
 export const MOBILE_MAP_FILE_MAX_BYTES = 512 * 1024 * 1024;
 const mobileMapFiles = new Map<string, File>();
 let mobileSourceSequence = 0;
+
+const SAVE_FILE_TYPES = Object.freeze({
+  data: Object.freeze({ description: "UGC map", mimeType: "application/x-calabiyau-ugc-map" }),
+  cugc: Object.freeze({ description: "CUGC project", mimeType: "application/x-calabiyau-cugc-project" }),
+  ugcp: Object.freeze({ description: "UGCP Prefab package", mimeType: "application/x-calabiyau-ugcp-prefab" }),
+});
+
+function explicitSourceFileKind(name: string): MapSource["fileKind"] {
+  const kind = authoringFileKind(name);
+  if (kind === "project") return "cugc";
+  if (kind === "prefab-package") return "ugcp";
+  return undefined;
+}
+
+function supportedProjectSource(name: string): boolean {
+  const kind = authoringFileKind(name);
+  return kind === "project" || kind === "data";
+}
+
+function fileSizeLabel(bytes: number): string {
+  const mebibytes = bytes / (1024 * 1024);
+  return `${Number.isInteger(mebibytes) ? mebibytes : mebibytes.toFixed(1)} MB`;
+}
 
 export class FileSystemSourceError extends Error {
   constructor(message: string, readonly code: string) {
@@ -66,10 +95,10 @@ function mobileSourceId(): string {
  * import when a picker returns a mixed selection despite its `accept` filter.
  */
 export function registerMobileMapFiles(files: readonly File[]): MapSource[] {
-  const invalid = files.filter((file) => !/\.data$/i.test(file.name));
+  const invalid = files.filter((file) => !supportedProjectSource(file.name));
   if (invalid.length) {
     const names = invalid.map((file) => `「${file.name || "未命名文件"}」`).join("、");
-    throw new FileSystemSourceError(`仅支持 .data 地图文件，无法读取 ${names}。`, "UNSUPPORTED_FILE");
+    throw new FileSystemSourceError(`仅支持 .cugc 项目或 .data 地图文件，无法读取 ${names}。`, "UNSUPPORTED_FILE");
   }
   const empty = files.find((file) => file.size <= 0);
   if (empty) throw new FileSystemSourceError(`地图文件「${empty.name}」为空，无法读取。`, "FILE_READ_FAILED");
@@ -77,6 +106,7 @@ export function registerMobileMapFiles(files: readonly File[]): MapSource[] {
   if (oversized) throw new FileSystemSourceError(`地图文件「${oversized.name}」超过 512 MB，无法在当前设备读取。`, "FILE_TOO_LARGE");
   return files.map((file) => {
     const sourceId = mobileSourceId();
+    const fileKind = explicitSourceFileKind(file.name);
     mobileMapFiles.set(sourceId, file);
     const modifiedAt = Number.isFinite(file.lastModified) && file.lastModified > 0
       ? new Date(file.lastModified)
@@ -84,6 +114,7 @@ export function registerMobileMapFiles(files: readonly File[]): MapSource[] {
     return {
       sourceId,
       name: file.name,
+      ...(fileKind ? { fileKind } : {}),
       relativePath: file.name,
       size: file.size,
       modifiedAt: modifiedAt.toISOString(),
@@ -295,11 +326,13 @@ export async function listDirectory(directoryId: string, signal?: AbortSignal): 
         parentDirectoryId: directoryId,
         isRoot: false,
       });
-    } else if (name.toLowerCase().endsWith(".data")) {
+    } else if (isFileDirectoryEntry(name)) {
       const file = await (handle as FileSystemFileHandle).getFile();
+      const fileKind = explicitSourceFileKind(name);
       sources.push({
         sourceId: makeId(rootId, childRelative),
         name,
+        ...(fileKind ? { fileKind } : {}),
         relativePath: childRelative,
         directoryId,
         size: file.size,
@@ -320,26 +353,29 @@ export async function listDirectory(directoryId: string, signal?: AbortSignal): 
   };
 }
 
-/** Read a map file's bytes for compilation. */
-export async function readMapFile(sourceId: string): Promise<{ bytes: ArrayBuffer; name: string; relativePath: string }> {
+/** Read a listed authoring file without exceeding the caller's in-memory limit. */
+export async function readMapFile(
+  sourceId: string,
+  maxBytes = DEFAULT_CUGC_LIMITS.maxInputBytes,
+): Promise<{ bytes: ArrayBuffer; name: string; relativePath: string }> {
   if (isMobileMapSource(sourceId)) {
     const file = mobileMapFiles.get(sourceId);
     if (!file) {
-      throw new FileSystemSourceError("系统选择的地图文件仅在当前页面会话有效，请重新选择该 .data 文件。", "FILE_SELECTION_EXPIRED");
+      throw new FileSystemSourceError("系统选择的文件仅在当前页面会话有效，请重新选择该 .cugc 或 .data 文件。", "FILE_SELECTION_EXPIRED");
     }
     if (file.size <= 0) throw new FileSystemSourceError(`地图文件「${file.name}」为空，无法读取。`, "FILE_READ_FAILED");
-    if (file.size > MOBILE_MAP_FILE_MAX_BYTES) {
-      throw new FileSystemSourceError(`地图文件「${file.name}」超过 512 MB，无法在当前设备读取。`, "FILE_TOO_LARGE");
+    if (file.size > maxBytes) {
+      throw new FileSystemSourceError(`文件「${file.name}」超过 ${fileSizeLabel(maxBytes)}，无法在当前设备读取。`, "FILE_TOO_LARGE");
     }
     try {
       return {
         bytes: await file.arrayBuffer(),
-        name: file.name.replace(/\.data$/i, ""),
+        name: file.name.replace(/\.(?:data|cugc|ugcp)$/i, ""),
         relativePath: file.name,
       };
     } catch (error) {
       const reason = error instanceof Error && error.message ? `：${error.message}` : "";
-      throw new FileSystemSourceError(`无法读取地图文件「${file.name}」${reason}`, "FILE_READ_FAILED");
+      throw new FileSystemSourceError(`无法读取文件「${file.name}」${reason}`, "FILE_READ_FAILED");
     }
   }
   const { rootId, relativePath } = parseId(sourceId);
@@ -352,10 +388,17 @@ export async function readMapFile(sourceId: string): Promise<{ bytes: ArrayBuffe
   try {
     fileHandle = await directoryHandle.getFileHandle(fileName);
   } catch {
-    throw new FileSystemSourceError("地图文件不存在或已移动。", "DIRECTORY_CHANGED");
+    throw new FileSystemSourceError("文件不存在或已移动。", "DIRECTORY_CHANGED");
   }
   const file = await fileHandle.getFile();
-  return { bytes: await file.arrayBuffer(), name: fileName.replace(/\.data$/i, ""), relativePath };
+  if (file.size > maxBytes) {
+    throw new FileSystemSourceError(`文件「${fileName}」超过 ${fileSizeLabel(maxBytes)}，无法读取。`, "FILE_TOO_LARGE");
+  }
+  const bytes = await file.arrayBuffer();
+  if (bytes.byteLength > maxBytes) {
+    throw new FileSystemSourceError(`文件「${fileName}」超过 ${fileSizeLabel(maxBytes)}，无法读取。`, "FILE_TOO_LARGE");
+  }
+  return { bytes, name: fileName.replace(/\.(?:data|cugc|ugcp)$/i, ""), relativePath };
 }
 
 /**
@@ -483,15 +526,26 @@ export async function saveMapFile(bytes: Uint8Array, suggestedName: string): Pro
   if (window.showSaveFilePicker) {
     let handle: FileSystemFileHandle;
     try {
-      handle = await window.showSaveFilePicker({ suggestedName, types: [{ description: "UGC map", accept: { "application/octet-stream": [".data"] } }] });
+      const kind = /\.ugcp$/i.test(suggestedName)
+        ? "ugcp"
+        : /\.cugc$/i.test(suggestedName) ? "cugc" : "data";
+      const fileType = SAVE_FILE_TYPES[kind];
+      handle = await window.showSaveFilePicker({
+        suggestedName,
+        types: [{
+          description: fileType.description,
+          // application/octet-stream makes Windows append .com/.exe/.bin.
+          accept: { [fileType.mimeType]: [`.${kind}`] },
+        }],
+      });
     } catch (error) {
       if (error instanceof DOMException && error.name === "AbortError") return false;
       throw error;
     }
-    const writable = await handle.createWritable();
-    // Copy into a plain ArrayBuffer view the writer accepts without retaining the source.
-    await writable.write(bytes.slice());
-    await writable.close();
+    // Keep the picker write transactional as far as the File System Access API
+    // allows: writeBytes aborts an opened stream after either write or close
+    // fails, while preserving the operation's original error.
+    await writeBytes(handle, bytes.slice());
     return true;
   }
   const anchor = document.createElement("a");
@@ -691,17 +745,27 @@ export async function createMapFile(parentDirectoryId: string, fileName: string,
   const parent = await resolveDirectory(stored.handle, relativePath);
   await requireFreeName(parent, fileName);
   const fileHandle = await parent.getFileHandle(fileName, { create: true });
-  await writeBytes(fileHandle, bytes);
-  const childRelative = joinRelative(relativePath, fileName);
-  const file = await fileHandle.getFile();
-  return {
-    sourceId: makeId(rootId, childRelative),
-    name: fileName,
-    relativePath: childRelative,
-    directoryId: parentDirectoryId,
-    size: file.size,
-    modifiedAt: new Date(file.lastModified).toISOString(),
-  };
+  try {
+    await writeBytes(fileHandle, bytes);
+    const childRelative = joinRelative(relativePath, fileName);
+    const file = await fileHandle.getFile();
+    const fileKind = explicitSourceFileKind(fileName);
+    return {
+      sourceId: makeId(rootId, childRelative),
+      name: fileName,
+      ...(fileKind ? { fileKind } : {}),
+      relativePath: childRelative,
+      directoryId: parentDirectoryId,
+      size: file.size,
+      modifiedAt: new Date(file.lastModified).toISOString(),
+    };
+  } catch (error) {
+    // requireFreeName established that this leaf did not exist before this
+    // create call. Never leave its empty/partial artifact behind, and never let
+    // a cleanup failure hide the write/close/getFile error the caller needs.
+    await parent.removeEntry(fileName).catch(() => undefined);
+    throw error;
+  }
 }
 
 /** Rename one entry in place. */
@@ -758,16 +822,18 @@ export async function transferEntries(
   return changes;
 }
 
-/** Copy a map file beside itself, under the first free 副本 name. */
+/** Copy a listed authoring file beside itself, under the first free 副本 name. */
 export async function duplicateMapFile(sourceId: string): Promise<MapSource> {
   const { rootId, parentPath, parent, name } = await locate(sourceId);
   const copyName = copyEntryName(await namesIn(parent), name);
   await copyFileInto(await childHandle(parent, "file", name) as FileSystemFileHandle, parent, copyName);
   const childRelative = joinRelative(parentPath, copyName);
   const file = await (await parent.getFileHandle(copyName)).getFile();
+  const fileKind = explicitSourceFileKind(copyName);
   return {
     sourceId: makeId(rootId, childRelative),
     name: copyName,
+    ...(fileKind ? { fileKind } : {}),
     relativePath: childRelative,
     directoryId: makeId(rootId, parentPath),
     size: file.size,
@@ -779,9 +845,9 @@ export async function duplicateMapFile(sourceId: string): Promise<MapSource> {
  * Delete entries, folders and all.
  *
  * Recursive for a folder, because the alternative -- refusing anything not
- * empty -- would mean emptying a tree by hand through a panel that shows only
- * `.data` files, so the user could not even see what was left. The caller
- * confirms first; this reports which ids are now gone.
+ * empty -- would mean emptying a tree by hand through a panel that intentionally
+ * hides unrelated files, so the user could not even see what was left. The
+ * caller confirms first; this reports which ids are now gone.
  */
 export async function deleteEntries(refs: readonly EntryRef[]): Promise<string[]> {
   const removed: string[] = [];

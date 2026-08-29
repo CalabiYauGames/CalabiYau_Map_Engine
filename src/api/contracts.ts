@@ -44,6 +44,8 @@ export interface ServerConfig {
 export interface MapSource {
   sourceId: string;
   name: string;
+  /** Absent is the legacy/native `.data` source kind. */
+  fileKind?: "data" | "cugc" | "ugcp";
   relativePath?: string;
   directoryId?: string;
   size: number;
