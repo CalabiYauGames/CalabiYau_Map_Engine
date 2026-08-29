@@ -1,0 +1,119 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://calabiyau-map-engine.invalid/schema/cugc-manifest-1.0.0.json",
+  "title": "CUGC container manifest",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "format",
+    "containerVersion",
+    "schemaVersion",
+    "projectId",
+    "persistedRevision",
+    "commitId",
+    "createdBy",
+    "nativeBase",
+    "requiredFeatures",
+    "entries"
+  ],
+  "properties": {
+    "format": { "const": "cugc" },
+    "containerVersion": { "const": 1 },
+    "schemaVersion": { "const": "1.0.0" },
+    "projectId": { "$ref": "#/$defs/uuid" },
+    "persistedRevision": { "type": "integer", "minimum": 0 },
+    "commitId": { "$ref": "#/$defs/uuid" },
+    "createdBy": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["app", "packageVersion", "commit"],
+      "properties": {
+        "app": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "packageVersion": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "commit": { "type": "string", "minLength": 1, "maxLength": 256 }
+      }
+    },
+    "nativeBase": { "$ref": "#/$defs/nativeBase" },
+    "requiredFeatures": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128,
+        "pattern": "^[a-z0-9][a-z0-9.-]*$"
+      }
+    },
+    "entries": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 4095,
+      "items": { "$ref": "#/$defs/entry" }
+    }
+  },
+  "$defs": {
+    "uuid": {
+      "type": "string",
+      "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$"
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$",
+      "description": "Unkeyed digest for byte equality and accidental-corruption detection only."
+    },
+    "nativeBase": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": [
+        "source",
+        "profileId",
+        "profileRevision",
+        "gameBuildId",
+        "dataFileVersion",
+        "baseGameMode",
+        "path",
+        "byteLength",
+        "sha256",
+        "writerBuildId",
+        "parserBuildId"
+      ],
+      "properties": {
+        "source": { "enum": ["generated", "imported", "template"] },
+        "profileId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "profileRevision": { "type": "integer", "minimum": 1 },
+        "gameBuildId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "dataFileVersion": { "type": "integer", "minimum": 1 },
+        "baseGameMode": { "type": "integer", "minimum": 0, "maximum": 255 },
+        "path": { "const": "native/base.data" },
+        "byteLength": { "type": "integer", "minimum": 0 },
+        "sha256": { "$ref": "#/$defs/sha256" },
+        "writerBuildId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "parserBuildId": { "type": "string", "minLength": 1, "maxLength": 128 }
+      }
+    },
+    "entry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "kind", "bytes", "sha256"],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "^(project/project\\.json|native/base\\.data|prefabs/definitions\\.json|actors/chunk-[0-9]{6}\\.bin|assets/.+|meta/.+)$"
+        },
+        "kind": { "enum": ["project", "actors", "prefabs", "native", "asset", "meta"] },
+        "bytes": { "type": "integer", "minimum": 0 },
+        "sha256": { "$ref": "#/$defs/sha256" },
+        "actorCount": { "type": "integer", "minimum": 0 }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "kind": { "const": "actors" } }, "required": ["kind"] },
+          "then": { "required": ["actorCount"] },
+          "else": { "not": { "required": ["actorCount"] } }
+        }
+      ]
+    }
+  }
+}
