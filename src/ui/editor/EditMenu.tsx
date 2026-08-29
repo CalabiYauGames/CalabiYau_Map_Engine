@@ -50,6 +50,8 @@ interface EditorMenuProps extends MenuBaseProps {
   /** The open map's footprint, which the box is clamped to. */
   grid: MapGrid;
   selectionCount: number;
+  /** Hide block clipboard tools when the selected authoring entity owns its own commands. */
+  showClipboard?: boolean;
   /** What is on the clipboard, which outlives the open map. */
   stamp: Stamp | null;
   /** Whether the stamp is following the pointer, waiting to be dropped. */
@@ -172,7 +174,7 @@ export function EditMenu(props: EditMenuProps) {
       />
     </section> : null}
 
-    <section className="workspace-section">
+    {props.showClipboard !== false ? <section className="workspace-section">
       <h3>剪贴板 {props.stamp ? <span className="edit-menu-count">{props.stamp.actors.length} 个</span> : null}</h3>
       <div className="editor-actions">
         <button
@@ -226,7 +228,7 @@ export function EditMenu(props: EditMenuProps) {
           onClick={props.onClearClipboard}
         ><ClipboardX size={14} />清空剪贴板</button>
       </div> : null}
-    </section>
+    </section> : null}
 
     {props.tool === "place" || props.tool === "paint" ? <section className="workspace-section">
       <h3>参数</h3>

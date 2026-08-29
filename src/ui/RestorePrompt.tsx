@@ -5,6 +5,7 @@ interface RestorePromptProps {
   name: string;
   detail: string;
   busy: boolean;
+  kind?: "source" | "recovery";
   onRestore(): void;
   onDismiss(): void;
 }
@@ -20,16 +21,19 @@ interface RestorePromptProps {
  * click. So the click is offered, next to the empty viewport it explains,
  * rather than left for the user to guess at.
  */
-export function RestorePrompt({ name, detail, busy, onRestore, onDismiss }: RestorePromptProps) {
+export function RestorePrompt({ name, detail, busy, kind = "source", onRestore, onDismiss }: RestorePromptProps) {
+  const recovery = kind === "recovery";
   return <div className="restore-prompt" role="status">
     <span className="restore-icon" aria-hidden="true"><FolderOpen size={18} /></span>
     <span className="restore-copy">
       <strong title={name}>{name}</strong>
       <small title={detail}>{detail}</small>
-      <span>刷新后需要重新授权本地目录才能读取地图文件，浏览器只接受由点击发起的授权。</span>
+      <span>{recovery
+        ? "发现该未保存项目的本地 Recovery。恢复后项目仍为 Dirty，需手动保存 .cugc 才会标记为 Clean。"
+        : "刷新后需要重新授权本地目录才能读取地图文件，浏览器只接受由点击发起的授权。"}</span>
     </span>
     <button className="primary-command" type="button" disabled={busy} onClick={onRestore}>
-      <RotateCcw size={15} />继续编辑
+      <RotateCcw size={15} />{recovery ? "恢复未保存项目" : "继续编辑"}
     </button>
     <button className="icon-button" type="button" title="不再提示" aria-label="不再提示" onClick={onDismiss}><X size={16} /></button>
   </div>;

@@ -4,7 +4,7 @@ import {
   ChevronRight,
   ClipboardPaste,
   Copy,
-  File,
+  FileBox,
   FileInput,
   FilePlus2,
   Folder,
@@ -12,16 +12,25 @@ import {
   FolderPlus,
   HardDrive,
   Ellipsis,
+  Map as MapIcon,
+  PackageOpen,
   Pencil,
   RefreshCw,
   Scissors,
   Trash2,
-  X,
 } from "lucide-react";
 import { listMapDirectory, listMaps } from "../api/listMaps";
 import { isAbortError, messageFor } from "../api/errorMessage";
 import type { MapSource, SourceRoot } from "../api/contracts";
-import { entryNameError, splitFileName, withMapExtension } from "../fs/entryNames";
+import {
+  authoringFileKind,
+  entryNameError,
+  splitFileName,
+  withMapExtension,
+  withPrefabPackageExtension,
+  withProjectExtension,
+  type AuthoringFileKind,
+} from "../fs/entryNames";
 import {
   createDirectory,
   deleteEntries,
@@ -31,16 +40,13 @@ import {
   transferEntries,
   type PathChange,
 } from "../fs/mapRoots";
-import { useMapSettingsStore } from "../state/mapSettingsStore";
 import { askConfirm } from "../state/confirmStore";
 import { shortcutLabel, shortcutMatches, useShortcutStore } from "../state/shortcutStore";
-import { mapNameError, settingsSummary } from "../tools/mapSettings";
 import { PanelResizer } from "./PanelResizer";
 import { useInputInterfaceMode } from "./inputInterface";
 import { useMapFileAccessMode } from "./mapFileAccessMode";
 import { requiresRootRefresh } from "./sourceBrowser";
 import { NameDialog } from "./workspace/NameDialog";
-import { createBlankProject } from "./workspace/newProject";
 import { TreeContextMenu, type TreeMenuItem } from "./workspace/TreeContextMenu";
 import {
   autoExpandTargets,
@@ -79,14 +85,20 @@ interface WorkspacePanelProps {
   onActivate(entry: WorkspaceMapEntry): void;
   onClose(entry: WorkspaceMapEntry): void;
   onImportSource(source: MapSource): void;
+  /** Open a listed `.ugcp` package as an isolated draft that can save back to its source. */
+  onPreviewPrefabPackage(source: MapSource): void;
+  /** Import a listed `.ugcp` package into the active authoring project. */
+  onImportPrefabPackage?(source: MapSource): void;
   onOpenDialog(): void;
   onError(message: string): void;
   /** Files that have just been renamed or moved, so open maps can follow them. */
   onPathsChanged(changes: readonly PathChange[]): void;
   /** Files that have just been deleted, folders included. */
   onPathsRemoved(removedIds: readonly string[]): void;
-  /** A blank map was written: open it and start editing. */
-  onOpenProject(source: MapSource): void;
+  /** Open the shared location-first creation flow with this directory preselected. */
+  onCreateProject?(directoryId: string): void;
+  /** @deprecated Compatibility-only prop; new-project creation no longer writes `.data`. */
+  onOpenProject?(source: MapSource): void;
 }
 
 interface TreeNode extends TreeChildren {
@@ -116,7 +128,6 @@ interface TreeView {
 /** Which one-field dialog is up, and what it will act on. */
 type DialogState =
   | { kind: "new-folder"; directoryId: string }
-  | { kind: "new-project"; directoryId: string }
   | { kind: "rename"; node: TreeNodeRef };
 
 const EMPTY_NODE: TreeNode = { status: "loading", directories: [], sources: [] };
@@ -125,13 +136,30 @@ function indent(depth: number): React.CSSProperties {
   return { paddingLeft: 10 + depth * 13 };
 }
 
-function originLabel(entry: WorkspaceMapEntry): string {
-  if (entry.unavailable) return entry.origin.kind === "mobile"
-    ? "系统文件授权已失效，请重新选择"
-    : "产物已失效，点击重新导入";
-  if (entry.origin.kind === "source") return entry.origin.relativePath;
-  if (entry.origin.kind === "mobile") return `系统文件 · ${entry.origin.fileName}`;
-  return entry.origin.fileName;
+interface FilePresentation {
+  kind: AuthoringFileKind;
+  iconName: "file-box" | "map" | "package-open";
+  typeLabel: string;
+  actionLabel: string;
+  icon: React.ReactNode;
+}
+
+function filePresentation(name: string, size = 15): FilePresentation {
+  const kind = authoringFileKind(name) ?? "data";
+  if (kind === "project") {
+    return { kind, iconName: "file-box", typeLabel: "CUGC 项目", actionLabel: "打开项目", icon: <FileBox size={size} /> };
+  }
+  if (kind === "prefab-package") {
+    return { kind, iconName: "package-open", typeLabel: "UGCP 预制件包", actionLabel: "独立预览与编辑", icon: <PackageOpen size={size} /> };
+  }
+  return { kind, iconName: "map", typeLabel: "DATA 地图", actionLabel: "打开地图", icon: <MapIcon size={size} /> };
+}
+
+function fileRenameHint(name: string): string {
+  const kind = authoringFileKind(name);
+  if (kind === "project") return "项目按文件名显示，请保留 .cugc 扩展名。";
+  if (kind === "prefab-package") return "预制件包按文件名显示，请保留 .ugcp 扩展名。";
+  return "游戏按文件名显示地图，请保留 .data 扩展名。";
 }
 
 /**
@@ -230,6 +258,7 @@ function DirectoryBranch({ node, detail, depth, tree }: {
         tree={tree}
       />)}
       {treeNode?.sources.map((source) => {
+        const presentation = filePresentation(source.name);
         const leaf: TreeNodeRef = {
           kind: "file",
           id: source.sourceId,
@@ -242,14 +271,19 @@ function DirectoryBranch({ node, detail, depth, tree }: {
         return <li className="tree-item" role="treeitem" aria-selected={tree.selected.has(leaf.id)} key={source.sourceId}>
           <div className="tree-row-wrap">
             <button
-              className={rowClasses(leaf, tree, "tree-row--file")}
+              className={rowClasses(leaf, tree, `tree-row--file tree-row--${presentation.kind}`)}
               type="button"
               style={indent(depth + 1)}
-              title={`${source.relativePath ?? source.name}（双击打开）`}
+              title={`${source.relativePath ?? source.name} · ${presentation.typeLabel}（双击${presentation.actionLabel}）`}
               {...rowHandlers(leaf, tree)}
             >
               <span className="tree-twisty" aria-hidden="true" />
-              <span className="tree-icon" aria-hidden="true"><File size={14} /></span>
+              <span
+                className={`tree-icon tree-file-icon is-${presentation.kind}`}
+                data-file-kind={presentation.kind}
+                data-file-icon={presentation.iconName}
+                aria-hidden="true"
+              >{presentation.icon}</span>
               <span className="tree-label">{source.name}</span>
             </button>
             <RowMoreButton node={leaf} tree={tree} />
@@ -277,8 +311,19 @@ function DirectoryBranch({ node, detail, depth, tree }: {
  * opens; the commands act on the selection.
  */
 export function WorkspacePanel(props: WorkspacePanelProps) {
-  const { busy, expandedPaths, onError, onImportSource, onOpenProject, onPathsChanged, onPathsRemoved, onToggleExpanded, onWidthChange } = props;
-  const mapSettings = useMapSettingsStore((state) => state.settings);
+  const {
+    busy,
+    expandedPaths,
+    onCreateProject,
+    onError,
+    onImportPrefabPackage,
+    onImportSource,
+    onPreviewPrefabPackage,
+    onPathsChanged,
+    onPathsRemoved,
+    onToggleExpanded,
+    onWidthChange,
+  } = props;
   const shortcutBindings = useShortcutStore((state) => state.bindings);
   const inputMode = useInputInterfaceMode();
   const fileAccessMode = useMapFileAccessMode();
@@ -438,8 +483,13 @@ export function WorkspacePanel(props: WorkspacePanelProps) {
   const openNode = useCallback((node: TreeNodeRef) => {
     if (node.kind !== "file" || busy) return;
     const source = sourceById.get(node.id);
-    if (source) onImportSource(source);
-  }, [busy, onImportSource, sourceById]);
+    if (!source) return;
+    if (authoringFileKind(source.name) === "prefab-package") {
+      onPreviewPrefabPackage(source);
+      return;
+    }
+    onImportSource(source);
+  }, [busy, onImportSource, onPreviewPrefabPackage, sourceById]);
 
   const createFolder = useCallback((directoryId: string, name: string) => run("新建文件夹", async () => {
     const created = await createDirectory(directoryId, name);
@@ -448,18 +498,16 @@ export function WorkspacePanel(props: WorkspacePanelProps) {
     setSelection({ ids: [created.directoryId], anchorId: created.directoryId });
   }), [onToggleExpanded, refreshDirectories, run]);
 
-  const createProject = useCallback((directoryId: string, mapName: string) => run("新建项目", async () => {
-    const settings = { ...useMapSettingsStore.getState().settings, mapName };
-    const created = await createBlankProject(directoryId, settings, new Date());
-    onToggleExpanded(pathKeyForEntryId(directoryId), true);
-    await refreshDirectories([directoryId]);
-    setSelection({ ids: [created.sourceId], anchorId: created.sourceId });
-    onOpenProject(created);
-  }), [onOpenProject, onToggleExpanded, refreshDirectories, run]);
+  const renamedFileName = useCallback((node: TreeNodeRef, nextName: string): string => {
+    const kind = authoringFileKind(node.name);
+    if (kind === "project") return withProjectExtension(nextName);
+    if (kind === "prefab-package") return withPrefabPackageExtension(nextName);
+    return withMapExtension(nextName);
+  }, []);
 
   const renameNode = useCallback((node: TreeNodeRef, nextName: string) => run("重命名", async () => {
     const wasExpanded = expandedRef.current.includes(pathKeyForEntryId(node.id));
-    const change = await renameEntry(toEntryRef(node), node.kind === "file" ? withMapExtension(nextName) : nextName);
+    const change = await renameEntry(toEntryRef(node), node.kind === "file" ? renamedFileName(node, nextName) : nextName);
     onPathsChanged([change]);
     await refreshDirectories([node.parentDirectoryId]);
     // The unfolded key holds the old path, so the folder would fold itself the
@@ -469,7 +517,7 @@ export function WorkspacePanel(props: WorkspacePanelProps) {
       await loadDirectory(pathKeyForEntryId(change.to), change.to);
     }
     setSelection({ ids: [change.to], anchorId: change.to });
-  }), [loadDirectory, onPathsChanged, onToggleExpanded, refreshDirectories, run]);
+  }), [loadDirectory, onPathsChanged, onToggleExpanded, refreshDirectories, renamedFileName, run]);
 
   const duplicateNode = useCallback((node: TreeNodeRef) => run("创建副本", async () => {
     const created = await duplicateMapFile(node.id);
@@ -642,21 +690,34 @@ export function WorkspacePanel(props: WorkspacePanelProps) {
     const single = selectedNodes.length === 1 ? selectedNodes[0] : null;
     const movable = selectedNodes.filter((node) => !node.isRoot);
     const disabled = working || busy;
+    const openPresentation = single?.kind === "file" ? filePresentation(single.name, 14) : null;
+    const prefabImportUnavailable = openPresentation?.kind === "prefab-package" && !onImportPrefabPackage;
     return [
       {
         id: "open",
-        label: "打开地图",
-        icon: <FileInput size={14} />,
+        label: openPresentation?.actionLabel ?? "打开",
+        icon: openPresentation?.icon ?? <FileInput size={14} />,
         disabled: disabled || single?.kind !== "file",
         run: () => single && openNode(single),
       },
+      ...(openPresentation?.kind === "prefab-package" ? [{
+        id: "import-prefab-package",
+        label: prefabImportUnavailable ? "导入预制件包（请先打开可编辑项目）" : "导入预制件包",
+        icon: <FileInput size={14} />,
+        disabled: disabled || !single || prefabImportUnavailable,
+        run: () => {
+          if (!single || !onImportPrefabPackage) return;
+          const source = sourceById.get(single.id);
+          if (source) onImportPrefabPackage(source);
+        },
+      } satisfies TreeMenuItem] : []),
       {
         id: "new-project",
         label: "新建项目",
         icon: <FilePlus2 size={14} />,
         separated: true,
-        disabled: disabled || !commandTarget,
-        run: () => commandTarget && setDialog({ kind: "new-project", directoryId: commandTarget }),
+        disabled: disabled || !commandTarget || !onCreateProject,
+        run: () => commandTarget && onCreateProject?.(commandTarget),
       },
       {
         id: "new-folder",
@@ -724,7 +785,7 @@ export function WorkspacePanel(props: WorkspacePanelProps) {
         run: () => void deleteNodes(movable),
       },
     ];
-  }, [clipboard, commandTarget, deleteNodes, duplicateNode, busy, inputMode, openNode, paste, refreshDirectories, selectedNodes, shortcutBindings, working]);
+  }, [clipboard, commandTarget, deleteNodes, duplicateNode, busy, inputMode, onCreateProject, onImportPrefabPackage, openNode, paste, refreshDirectories, selectedNodes, shortcutBindings, sourceById, working]);
 
   const tree: TreeView = {
     nodes,
@@ -748,59 +809,34 @@ export function WorkspacePanel(props: WorkspacePanelProps) {
     onDragEnd: () => { dragRef.current = []; setDropTargetId(null); },
   };
 
-  return <aside className="workspace-panel" style={{ width: props.width }} ref={panelRef} aria-label="工作区">
-    <header>
-      <h2>工作区</h2>
-      {fileAccessMode === "directory" ? <button className="icon-button" type="button" title="刷新地图目录" aria-label="刷新地图目录" onClick={() => void loadRoots()}><RefreshCw size={16} /></button> : null}
-    </header>
-
-    <section className="workspace-section">
-      <h3>已打开 ({props.entries.length})</h3>
-      {props.entries.length === 0
-        ? <div className="workspace-empty">
-          <p>{fileAccessMode === "picker"
-            ? "工作区还没有地图。请从系统文件选择器读取一个 .data 文件。"
-            : "工作区还没有地图。请从下方的地图目录中选择一个 .data 文件。"}</p>
-          <div>
-            <button className="secondary-command" type="button" disabled={busy} onClick={props.onOpenDialog}>{fileAccessMode === "picker" ? <FileInput size={15} /> : <FolderPlus size={15} />}打开地图</button>
-          </div>
-        </div>
-        : <ul className="workspace-list">
-          {props.entries.map((entry) => {
-            const active = entry.map.sceneKey === props.activeSceneKey;
-            return <li key={entry.map.sceneKey} className={`workspace-entry${active ? " is-active" : ""}${entry.unavailable ? " is-unavailable" : ""}`}>
-              <button className="workspace-entry-button" type="button" disabled={busy} aria-current={active ? "true" : undefined} onClick={() => props.onActivate(entry)}>
-                <span className="workspace-entry-dot" aria-hidden="true" />
-                <span className="workspace-entry-copy">
-                  <strong title={entry.map.name}>{entry.map.name}</strong>
-                  <small title={originLabel(entry)}>{originLabel(entry)}</small>
-                </span>
-              </button>
-              <button className="icon-button workspace-entry-close" type="button" title="从工作区移除" aria-label={`从工作区移除 ${entry.map.name}`} onClick={() => props.onClose(entry)}><X size={14} /></button>
-            </li>;
-          })}
-        </ul>}
-    </section>
-
+  return <aside className="workspace-panel workspace-panel--maps" style={{ width: props.width }} ref={panelRef} aria-label="工作区">
     {fileAccessMode === "picker" ? <section className="workspace-section workspace-section--mobile-files">
       <h3>系统文件</h3>
       <div className="workspace-mobile-files">
         <FileInput size={24} aria-hidden="true" />
-        <p>通过系统文件选择器读取 .data；支持一次选择多个文件。</p>
-        <button className="primary-command" type="button" disabled={busy} onClick={props.onOpenDialog}><FileInput size={15} />选择地图文件</button>
+        <p>通过系统文件选择器打开 .cugc 或 .data；支持一次选择多个文件。</p>
+        <button className="primary-command" type="button" disabled={busy} onClick={props.onOpenDialog}><FileInput size={15} />打开项目</button>
         <small>所选文件只在本次页面会话中可读。保存会另存或下载副本，不会覆盖原文件或自动保存。</small>
       </div>
     </section> : <section className="workspace-section workspace-section--tree">
       <div className="workspace-section-head">
-        <h3>地图目录</h3>
+        <h3>文件目录</h3>
         <div className="tree-actions">
+          <button
+            className="icon-button"
+            type="button"
+            title="刷新文件目录"
+            aria-label="刷新文件目录"
+            disabled={working || busy}
+            onClick={() => void loadRoots()}
+          ><RefreshCw size={14} /></button>
           <button
             className="icon-button"
             type="button"
             title="在选中的文件夹中新建项目"
             aria-label="新建项目"
-            disabled={working || busy || !commandTarget}
-            onClick={() => commandTarget && setDialog({ kind: "new-project", directoryId: commandTarget })}
+            disabled={working || busy || !commandTarget || !onCreateProject}
+            onClick={() => commandTarget && onCreateProject?.(commandTarget)}
           ><FilePlus2 size={14} /></button>
           <button
             className="icon-button"
@@ -825,9 +861,9 @@ export function WorkspacePanel(props: WorkspacePanelProps) {
         onKeyDown={onTreeKeyDown}
         onClick={(event) => { if (event.target === event.currentTarget) setSelection(EMPTY_SELECTION); }}
       >
-        {roots === null ? <p className="tree-hint" style={indent(0)}>正在读取地图目录...</p> : null}
-        {roots?.length === 0 ? <p className="tree-hint" style={indent(0)}>未发现可用的地图目录。</p> : null}
-        {roots?.length ? <ul className="tree-group" role="tree" aria-label="地图目录" aria-multiselectable="true">
+        {roots === null ? <p className="tree-hint" style={indent(0)}>正在读取文件目录...</p> : null}
+        {roots?.length === 0 ? <p className="tree-hint" style={indent(0)}>未发现可用的文件目录。</p> : null}
+        {roots?.length ? <ul className="tree-group" role="tree" aria-label="文件目录" aria-multiselectable="true">
           {roots.map((root) => root.available && root.directoryId
             ? <DirectoryBranch key={root.rootId} node={nodeForRoot(root)} detail={root.directory} depth={0} tree={tree} />
             : <li className="tree-item" role="treeitem" key={root.rootId}>
@@ -861,18 +897,6 @@ export function WorkspacePanel(props: WorkspacePanelProps) {
       onClose={() => setDialog(null)}
     /> : null}
 
-    {dialog?.kind === "new-project" ? <NameDialog
-      title="新建项目"
-      label="地图名称"
-      initialValue={mapSettings.mapName}
-      confirmLabel="创建并打开"
-      busy={working}
-      hint={<>将按游戏的命名写入空白地图：{settingsSummary(mapSettings)}。其余设置来自「地图设置」。</>}
-      validate={mapNameError}
-      onSubmit={(value) => { setDialog(null); void createProject(dialog.directoryId, value); }}
-      onClose={() => setDialog(null)}
-    /> : null}
-
     {dialog?.kind === "rename" ? <NameDialog
       title="重命名"
       label={dialog.node.kind === "file" ? "文件名" : "文件夹名称"}
@@ -880,8 +904,12 @@ export function WorkspacePanel(props: WorkspacePanelProps) {
       selectionEnd={dialog.node.kind === "file" ? splitFileName(dialog.node.name).stem.length : undefined}
       confirmLabel="重命名"
       busy={working}
-      hint={dialog.node.kind === "file" ? "游戏按文件名显示地图，请保留 .data 扩展名。" : undefined}
-      validate={(value) => entryNameError(dialog.node.kind === "file" ? withMapExtension(value) : value, dialog.node.kind)}
+      hint={dialog.node.kind === "file" ? fileRenameHint(dialog.node.name) : undefined}
+      validate={(value) => entryNameError(
+        dialog.node.kind === "file" ? renamedFileName(dialog.node, value) : value,
+        dialog.node.kind,
+        dialog.node.kind === "file" ? authoringFileKind(dialog.node.name) ?? "data" : "data",
+      )}
       onSubmit={(value) => { setDialog(null); void renameNode(dialog.node, value); }}
       onClose={() => setDialog(null)}
     /> : null}

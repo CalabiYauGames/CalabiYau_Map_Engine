@@ -18,7 +18,8 @@ import { isAbortError, messageFor } from "../api/errorMessage";
 import { listMaps } from "../api/listMaps";
 import { removeMapRoot } from "../api/removeMapRoot";
 import type { SourceListResponse, SourceRoot } from "../api/contracts";
-import { gpuReport } from "../scene/gpuSupport";
+import { buildVersionManifest } from "../project/versionRegistry";
+import { gpuPreferenceOptions, gpuReport, type GpuPreference, type GpuReport } from "../scene/gpuSupport";
 import {
   IMAGE_QUALITY_ORDER,
   IMAGE_QUALITY_PRESETS,
@@ -33,7 +34,6 @@ import {
 import { sortRoots } from "./workspace/sourceTree";
 import { keyboardLockSupported } from "./keyboardGuards";
 import { isPrimaryButton } from "./pointerGuards";
-import { shortcutLabels, useShortcutStore, type ShortcutCommandId } from "../state/shortcutStore";
 import { useInputInterfaceMode } from "./inputInterface";
 import { useMapFileAccessMode } from "./mapFileAccessMode";
 
@@ -47,6 +47,29 @@ const IMAGE_QUALITY_LABELS: Record<ImageQuality, string> = {
   ultra: "极高",
 };
 
+const GPU_PREFERENCE_LABELS: Record<GpuPreference, string> = {
+  default: "系统自动",
+  "high-performance": "高性能优先",
+  "low-power": "节能优先",
+};
+
+/** Keep native select options readable while the full ANGLE string stays below. */
+function gpuChoiceAdapterName(adapter: string): string {
+  const angle = /^ANGLE \((.*)\)$/.exec(adapter.trim());
+  if (!angle) return adapter;
+  const vendorEnd = angle[1].indexOf(",");
+  if (vendorEnd < 0) return adapter;
+  let name = angle[1].slice(vendorEnd + 1).trim();
+  if (/swiftshader/i.test(name)) return "SwiftShader（软件）";
+  name = name
+    .replace(/^ANGLE Metal Renderer:\s*/i, "")
+    .replace(/\s+\(0x[0-9a-f]+\)/i, "")
+    .replace(/\s+(?:Direct3D\d+|D3D\d+|OpenGL(?:\s+ES)?|Vulkan(?:\s+\d+(?:\.\d+)*)?|vs_\d+_\d+).*$/i, "")
+    .replace(/,\s*(?:Unspecified Version|D3D\d+).*$/i, "")
+    .trim();
+  return name || adapter;
+}
+
 /**
  * The tier row's values: one per tier, plus -1 for 自定义.
  *
@@ -59,6 +82,8 @@ const QUALITY_CHOICES: readonly number[] = [-1, ...IMAGE_QUALITY_ORDER.map((_, i
 interface SettingsDialogProps {
   open: boolean;
   settings: ViewerSettings;
+  /** Main viewport's live context, once the controller has created it. */
+  activeGpu?: { report: GpuReport; accelerated: boolean } | null;
   /** A scene import or export is in flight, so root changes have to wait. */
   busy: boolean;
   /** `null` until the boot probe has run. */
@@ -77,7 +102,7 @@ const SECTIONS: { id: SettingsSection; label: string; icon: React.ReactNode }[] 
   { id: "display", label: "显示与渲染", icon: <Monitor size={15} /> },
   { id: "quality", label: "画质", icon: <Sparkles size={15} /> },
   { id: "editing", label: "编辑与保存", icon: <Save size={15} /> },
-  { id: "roots", label: "地图目录", icon: <HardDrive size={15} /> },
+  { id: "roots", label: "文件目录", icon: <HardDrive size={15} /> },
   { id: "about", label: "关于", icon: <Info size={15} /> },
 ];
 
@@ -182,6 +207,35 @@ function ChoiceRow({ label, hint, value, choices, format, disabled, onChange }: 
   </div>;
 }
 
+function SelectRow<Value extends string>({ label, hint, value, choices, disabled, title, onChange }: {
+  label: string;
+  hint: string;
+  value: Value;
+  choices: readonly { value: Value; label: string; disabled?: boolean }[];
+  disabled?: boolean;
+  title?: string;
+  onChange(value: Value): void;
+}) {
+  const id = useId();
+  const hintId = `${id}-hint`;
+  return <div className={`setting-row${disabled ? " is-disabled" : ""}`}>
+    <div className="setting-copy"><label htmlFor={id}>{label}</label><small id={hintId}>{hint}</small></div>
+    <div className="setting-control">
+      <select
+        className="setting-select setting-select--wide"
+        id={id}
+        value={value}
+        disabled={disabled}
+        title={title}
+        aria-describedby={hintId}
+        onChange={(event) => onChange(event.target.value as Value)}
+      >
+        {choices.map((choice) => <option key={choice.value} value={choice.value} disabled={choice.disabled}>{choice.label}</option>)}
+      </select>
+    </div>
+  </div>;
+}
+
 function CameraPane({ settings, onPatch }: { settings: ViewerSettings; onPatch(values: Partial<ViewerSettings>): void }) {
   const inputMode = useInputInterfaceMode();
   return <section className="settings-section">
@@ -241,30 +295,60 @@ function CameraPane({ settings, onPatch }: { settings: ViewerSettings; onPatch(v
 /**
  * The renderer preferences that are not a quality trade.
  *
- * "GPU 加速" heads it because it is the one the machine can veto, and because
- * everything on the 画质 pane hangs off it: when it is off -- by choice or
- * because the browser is rasterising in software -- that whole pane is shown
- * disabled rather than left looking live. A checkbox that stays ticked while
- * nothing it promises is happening is the failure mode this dialog exists to
- * avoid.
+ * The adapter policy comes first because changing it rebuilds the context.
+ * Everything on the 画质 pane still hangs off GPU 加速: when it is off -- by
+ * choice or because the browser is rasterising in software -- that whole pane
+ * is shown disabled rather than left looking live.
  */
-function DisplayPane({ settings, onPatch }: { settings: ViewerSettings; onPatch(values: Partial<ViewerSettings>): void }) {
-  const gpu = gpuReport();
+function DisplayPane({ settings, activeGpu, onPatch }: {
+  settings: ViewerSettings;
+  activeGpu?: { report: GpuReport; accelerated: boolean } | null;
+  onPatch(values: Partial<ViewerSettings>): void;
+}) {
+  const options = gpuPreferenceOptions();
+  const requestedGpu = gpuReport(settings.gpuPreference);
   const inputMode = useInputInterfaceMode();
-  const vetoed = gpu.status !== "hardware";
+  const liveVetoed = settings.gpuAcceleration && activeGpu !== null && activeGpu !== undefined && !activeGpu.accelerated;
+  const vetoed = requestedGpu.status !== "hardware" || liveVetoed;
   const accelerated = settings.gpuAcceleration && !vetoed;
+  const gpu = activeGpu?.report ?? (accelerated ? requestedGpu : gpuReport("low-power"));
+  const choices = options.map(({ preference, report }) => ({
+    value: preference,
+    label: `${report.adapter
+      ? `${GPU_PREFERENCE_LABELS[preference]} · ${gpuChoiceAdapterName(report.adapter)}`
+      : GPU_PREFERENCE_LABELS[preference]}${report.status === "unavailable" ? "（不可用）" : ""}`,
+    disabled: report.status === "unavailable",
+  }));
+  const distinctAdapters = new Set(options
+    .map(({ report }) => report.adapter)
+    .filter((adapter): adapter is string => Boolean(adapter))).size;
   return <section className="settings-section">
     <h3>显示与渲染</h3>
+    <SelectRow
+      label="渲染 GPU"
+      hint="创建 WebGL 渲染器时向浏览器请求的适配器类型。切换会短暂重建视口；最终使用哪块显卡由浏览器与系统决定。"
+      value={settings.gpuPreference}
+      choices={choices}
+      disabled={options.every(({ report }) => report.status === "unavailable")}
+      title={requestedGpu.adapter ?? undefined}
+      onChange={(gpuPreference) => onPatch({ gpuPreference })}
+    />
     <ToggleRow
       label="GPU 加速"
-      hint="优先使用独立显卡绘制，并允许「画质」中的多重采样、辉光、各向异性过滤与高分辨率渲染运行。关闭后进入兼容模式：低功耗适配器、渲染分辨率 1×、不做后处理。"
+      hint="允许「画质」中的多重采样、辉光、各向异性过滤与高分辨率渲染运行。关闭后进入兼容模式：节能适配器、渲染分辨率 1×、不做后处理。"
       checked={accelerated}
       disabled={vetoed}
       onChange={(gpuAcceleration) => onPatch({ gpuAcceleration })}
     />
+    <p className="settings-note settings-gpu-result" role="status">
+      当前渲染适配器：<span className="mono">{gpu.adapter ?? "浏览器未公开名称"}</span>
+      {distinctAdapters <= 1 && gpu.adapter ? "。各策略返回同一适配器，浏览器当前未提供 GPU 切换。" : null}
+    </p>
     {vetoed ? <p className="settings-warning" role="status">
       <TriangleAlert size={15} aria-hidden="true" />
-      <span>无法开启 GPU 加速：{gpu.reason}。{gpu.remedy}在此期间视口仍可绘制，但大地图会明显掉帧。</span>
+      <span>{requestedGpu.status !== "hardware"
+        ? `无法开启 GPU 加速：${requestedGpu.reason}。${requestedGpu.remedy}`
+        : "主视口实际创建的上下文未获得硬件加速，已自动进入兼容模式。请检查浏览器图形加速设置与显卡驱动。"}在此期间视口仍可绘制，但大地图会明显掉帧。</span>
     </p> : null}
     <ToggleRow
       label="世界坐标轴"
@@ -301,9 +385,15 @@ function DisplayPane({ settings, onPatch }: { settings: ViewerSettings; onPatch(
  * The whole pane hangs off GPU 加速 and goes disabled with it: none of this is
  * something a software rasteriser can be asked for.
  */
-function QualityPane({ settings, onPatch }: { settings: ViewerSettings; onPatch(values: Partial<ViewerSettings>): void }) {
-  const gpu = gpuReport();
-  const accelerated = settings.gpuAcceleration && gpu.status === "hardware";
+function QualityPane({ settings, activeGpu, onPatch }: {
+  settings: ViewerSettings;
+  activeGpu?: { report: GpuReport; accelerated: boolean } | null;
+  onPatch(values: Partial<ViewerSettings>): void;
+}) {
+  const gpu = gpuReport(settings.gpuPreference);
+  const accelerated = settings.gpuAcceleration
+    && gpu.status === "hardware"
+    && (activeGpu?.accelerated ?? true);
   const bloomOn = settings.bloom && accelerated;
   const gameOn = settings.gameRendering && accelerated;
   const tier = imageQualityOf(settings);
@@ -441,7 +531,7 @@ function EditingPane({ settings, onPatch }: { settings: ViewerSettings; onPatch(
       label="自动保存"
       hint={fileAccessMode === "picker"
         ? "手机系统文件选择器只授予读取权限，本设置不会写回这类文件。"
-        : "默认开启。每隔一段时间把未保存的改动写回地图自己的文件。仅对从「地图目录」打开的地图生效——生成后还没落盘的地图没有文件可写，浏览器也只允许由点击来选择新文件。写入权限在添加目录、以及每次重新打开地图的那一次点击里一并取得；若当时拒绝过，会提示而不会静默失败。"}
+        : "默认开启。每隔一段时间把未保存的改动写回项目文件。仅对从「文件目录」打开且已绑定可写项目目标的内容生效——生成后还没落盘的项目没有文件可写，浏览器也只允许由点击来选择新文件。写入权限在添加目录、以及每次重新打开项目的那一次点击里一并取得；若当时拒绝过，会提示而不会静默失败。"}
       checked={settings.autoSave}
       onChange={(autoSave) => onPatch({ autoSave })}
     />
@@ -514,14 +604,14 @@ function RootsPane({ busy, fileSystemSupported, onRootsChanged }: {
   const locked = busy || pending !== null;
 
   return <section className="settings-section">
-    <h3>地图目录</h3>
+    <h3>文件目录</h3>
     <p className="settings-note">已授权的本地文件夹，供打开对话框与工作区树列出其中的 .data 文件。移除只会撤销本页面的访问授权，磁盘上的文件不受影响。</p>
     {fileSystemSupported === false
       ? <div className="settings-empty">当前浏览器不支持本地目录访问，请改用 Chrome 或 Edge。</div>
       : null}
     {error ? <p className="settings-error">{error}</p> : null}
-    {roots === null ? <div className="settings-empty">正在读取地图目录...</div> : null}
-    {roots?.length === 0 ? <div className="settings-empty">尚未添加地图目录。</div> : null}
+    {roots === null ? <div className="settings-empty">正在读取文件目录...</div> : null}
+    {roots?.length === 0 ? <div className="settings-empty">尚未添加文件目录。</div> : null}
     {roots?.length ? <ul className="settings-roots">
       {roots.map((root) => <li key={root.rootId} className={`settings-root${root.available ? "" : " is-unavailable"}`}>
         <span className="settings-root-icon" aria-hidden="true"><HardDrive size={16} /></span>
@@ -538,8 +628,8 @@ function RootsPane({ busy, fileSystemSupported, onRootsChanged }: {
           : <button
             className="icon-button"
             type="button"
-            title="移除该地图目录"
-            aria-label={`移除地图目录 ${root.name}`}
+            title="移除该文件目录"
+            aria-label={`移除文件目录 ${root.name}`}
             disabled={locked}
             onClick={() => setConfirming(root.rootId)}
           ><Trash2 size={15} /></button>}
@@ -557,20 +647,21 @@ function RootsPane({ busy, fileSystemSupported, onRootsChanged }: {
   </section>;
 }
 
-function AboutPane({ fileSystemSupported, librariesMissing }: {
+function AboutPane({ settings, activeGpu, fileSystemSupported, librariesMissing }: {
+  settings: ViewerSettings;
+  activeGpu?: { report: GpuReport; accelerated: boolean } | null;
   fileSystemSupported: boolean | null;
   librariesMissing: string[] | null;
 }) {
-  const bindings = useShortcutStore((state) => state.bindings);
-  const inputMode = useInputInterfaceMode();
   const fileAccessMode = useMapFileAccessMode();
-  const keys = (...commands: ShortcutCommandId[]) => commands.flatMap((command) => (
-    shortcutLabels(command, bindings).map((label) => <kbd key={`${command}:${label}`}>{label}</kbd>)
-  ));
   const libraries = librariesMissing === null
     ? "尚未检测"
     : librariesMissing.length === 0 ? "已全部加载" : `未加载 ${librariesMissing.join("、")}`;
-  const gpu = gpuReport();
+  const requestedGpu = gpuReport(settings.gpuPreference);
+  const gpu = activeGpu?.report ?? (settings.gpuAcceleration && requestedGpu.status === "hardware"
+    ? requestedGpu
+    : gpuReport("low-power"));
+  const versions = buildVersionManifest();
   return <>
     <section className="settings-section">
       <h3>运行环境</h3>
@@ -586,40 +677,19 @@ function AboutPane({ fileSystemSupported, librariesMissing }: {
           <dd>{gpu.status === "hardware" ? gpu.adapter ?? "硬件加速可用（浏览器未公开适配器名称）" : `${gpu.reason}，无法启用 GPU 加速`}</dd>
         </div>
         <div><dt>离线资源库</dt><dd>{libraries}</dd></div>
-        <div><dt>地图解析</dt><dd>在浏览器内完成，.data 文件不会上传</dd></div>
+        <div><dt>版本</dt><dd>{versions.productRelease.replace(/^V/, "")}</dd></div>
+        <div><dt>地图</dt><dd>V{versions.nativeProfile.dataFileVersion}</dd></div>
+        <div><dt>CUGC 容器</dt><dd>V{versions.cugc.containerVersion}</dd></div>
+        <div><dt>CUGC Schema</dt><dd>{versions.cugc.schemaVersion}</dd></div>
+        <div><dt>UGCP</dt><dd>{versions.ugcp.enabled ? `V${versions.ugcp.schemaVersion}` : "未启用"}</dd></div>
+        <div><dt>WASM 协议</dt><dd>V{versions.wasmProtocolVersion}</dd></div>
+        <div><dt>工作区存储</dt><dd>V{versions.workspaceStoreVersion}</dd></div>
+        <div><dt>应用包</dt><dd>{versions.packageVersion}</dd></div>
       </dl>
       {gpu.remedy ? <p className="settings-note">{gpu.remedy}</p> : null}
       {librariesMissing?.length
         ? <p className="settings-note">资源库来自离线烘焙产物 <span className="mono">Map_Engine/generated</span>，未加载时 Actor 只会绘制为占位方块。若该目录尚未生成，请运行 <span className="mono">python -m tools.map_baker</span>；若已生成，启动时的提示会说明是哪一步没通过。</p>
         : null}
-    </section>
-    <section className="settings-section">
-      <h3>操作说明</h3>
-      <ul className="settings-keys">
-        {inputMode === "touch" ? <>
-          <li><span><kbd>双指</kbd>拖动</span><span>平移视角</span></li>
-          <li><span><kbd>双指</kbd>捏合 / 旋转</span><span>推近拉远 / 转动视角</span></li>
-          <li><span><kbd>单指</kbd>轻触</span><span>选择 Actor 或使用当前工具</span></li>
-          <li><span><kbd>单指</kbd>拖动</span><span>连续编辑、移动选择或拖动变换手柄</span></li>
-          <li><span>轻触顶部按钮</span><span>切换工具、撤销、重做或保存</span></li>
-          <li><span>轻触面板按钮</span><span>执行选择、区域或文件操作</span></li>
-        </> : <>
-          <li><span><kbd>右键</kbd>拖动</span><span>转动视角</span></li>
-          <li><span>{keys("camera-forward", "camera-left", "camera-backward", "camera-right")}</span><span>水平移动</span></li>
-          <li><span>{keys("camera-up")} / {keys("camera-down")}</span><span>升高 / 降低</span></li>
-          <li><span>{keys("camera-boost")}</span><span>加速移动</span></li>
-          <li><span>滚轮</span><span>临时调整移动速度</span></li>
-          <li><span><kbd>左键</kbd>单击 / <kbd>中键</kbd>拖动或单击两点</span><span>选择单个 Actor / 区域选择</span></li>
-          <li><span>{keys("transform-translate")} / {keys("transform-rotate")} / {keys("transform-scale")}</span><span>变换器移动 / 旋转 / 缩放</span></li>
-          <li><span><kbd>Ctrl</kbd> + <kbd>左键</kbd></span><span>涂装吸色；拖动变换器时临时关闭吸附</span></li>
-          <li><span>{keys("viewer-focus")}</span><span>聚焦选中的 Actor</span></li>
-          <li><span>{keys("selection-parameters")}</span><span>打开选中物件的属性设置</span></li>
-          <li><span>{keys("tower-module-settings")}</span><span>打开推塔射击模块设置</span></li>
-          <li><span>{keys("home")}</span><span>返回默认视角</span></li>
-          <li><span>{keys("help")}</span><span>查看和编辑键位</span></li>
-          <li><span><kbd>Esc</kbd></span><span>关闭本页面</span></li>
-        </>}
-      </ul>
     </section>
   </>;
 }
@@ -673,11 +743,11 @@ export function SettingsDialog(props: SettingsDialogProps) {
           </nav>
           <div className="settings-pane">
             {section === "camera" ? <CameraPane settings={props.settings} onPatch={props.onPatch} /> : null}
-            {section === "display" ? <DisplayPane settings={props.settings} onPatch={props.onPatch} /> : null}
-            {section === "quality" ? <QualityPane settings={props.settings} onPatch={props.onPatch} /> : null}
+            {section === "display" ? <DisplayPane settings={props.settings} activeGpu={props.activeGpu} onPatch={props.onPatch} /> : null}
+            {section === "quality" ? <QualityPane settings={props.settings} activeGpu={props.activeGpu} onPatch={props.onPatch} /> : null}
             {section === "editing" ? <EditingPane settings={props.settings} onPatch={props.onPatch} /> : null}
             {section === "roots" && fileAccessMode === "directory" ? <RootsPane busy={props.busy} fileSystemSupported={props.fileSystemSupported} onRootsChanged={props.onRootsChanged} /> : null}
-            {section === "about" ? <AboutPane fileSystemSupported={props.fileSystemSupported} librariesMissing={props.librariesMissing} /> : null}
+            {section === "about" ? <AboutPane settings={props.settings} activeGpu={props.activeGpu} fileSystemSupported={props.fileSystemSupported} librariesMissing={props.librariesMissing} /> : null}
           </div>
         </div>
         <footer className="dialog-footer">

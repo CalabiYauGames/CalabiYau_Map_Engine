@@ -41,6 +41,23 @@ function commandShortcut(
   return { id, command, keys: shortcutLabels(command, bindings), action, ...(note ? { note } : {}) };
 }
 
+function commandPointerShortcut(
+  command: ShortcutCommandId,
+  pointerKey: string,
+  action: string,
+  bindings: ShortcutBindings,
+  note?: string,
+  id = command,
+): ShortcutEntry {
+  return {
+    id,
+    command,
+    keys: shortcutLabels(command, bindings).map((key) => `${key}+${pointerKey}`),
+    action,
+    ...(note ? { note } : {}),
+  };
+}
+
 const pointer = (id: string, keys: readonly string[], action: string, note?: string) => shortcut(id, keys, action, note);
 
 /** Touch-only reference. Keyboard commands stay available but are not advertised here. */
@@ -72,7 +89,7 @@ function touchShortcutSections(): readonly ShortcutSection[] {
       entries: [
         pointer("toolbar-tools", ["轻触顶部按钮"], "切换编辑模式、工具、撤销、重做或保存"),
         pointer("panel-actions", ["轻触面板按钮"], "对选择或区域执行操作"),
-        pointer("tree-actions", ["轻触更多按钮"], "打开地图文件操作"),
+        pointer("tree-actions", ["轻触更多按钮"], "打开项目文件操作"),
         pointer("history-jump", ["轻触跳转"], "恢复到指定历史状态"),
       ],
     },
@@ -120,6 +137,7 @@ export function shortcutSections(
         pointer("tool-use", ["左键", "左键拖动"], "使用当前工具；放置、涂装和删除可连续操作"),
         pointer("selection-add", ["Shift+左键"], "选择工具下加选物件"),
         pointer("selection-toggle", ["Ctrl+左键"], "选择工具下切换物件"),
+        commandPointerShortcut("selection-drill", "左键", "钻取对象成员", bindings, "仅对象成员可用"),
         pointer("paint-pick", ["Ctrl+左键"], "涂装工具下吸取颜色"),
         pointer("region-draw", ["中键拖动", "中键点两次"], "创建区域选框"),
         pointer("edit-menu", ["右键单击"], "打开当前物件或编辑操作面板"),
@@ -138,7 +156,7 @@ export function shortcutSections(
         commandShortcut("editor-rotate-clockwise", "顺时针旋转", bindings, "变换工具外"),
         commandShortcut("editor-rotate-counterclockwise", "逆时针旋转", bindings, "变换工具外"),
         commandShortcut("selection-parameters", "打开选中物件的属性设置", bindings, "仅支持带自定义属性的同类物件"),
-        commandShortcut("editor-delete", "删除选中物件", bindings),
+        commandShortcut("editor-delete", "删除选中物件或选区内容", bindings),
         pointer("region-resize", ["滚轮"], "调整区域选框当前面"),
         commandShortcut("region-apply", "用当前工具处理区域选框", bindings),
         commandShortcut("editor-cancel", "取消当前操作或清除选择", bindings),
@@ -172,7 +190,7 @@ export function shortcutSections(
     },
     {
       id: "workspace",
-      title: "地图目录（焦点位于文件树时）",
+      title: "文件目录（焦点位于文件树时）",
       entries: [
         commandShortcut("tree-open", "打开选中的地图", bindings),
         commandShortcut("tree-rename", "重命名单个选中的文件或文件夹", bindings),
@@ -201,10 +219,12 @@ export interface ShortcutContext {
   awaitingRegionPoint: boolean;
   pasting: boolean;
   hasClipboard: boolean;
+  prefabPlacement: boolean;
   pendingPair: boolean;
   connecting: boolean;
   canUndo: boolean;
   canRedo: boolean;
+  objectDrillAvailable: boolean;
   canOpenSelectionParameters: boolean;
   canOpenTowerModuleSettings: boolean;
 }
@@ -244,6 +264,10 @@ export function contextualShortcuts(
       pointer("viewer-select", ["单指轻触"], "选择 Actor"),
       pointer("camera-touch", ["双指拖动 / 旋转 / 捏合"], "平移、转动或缩放视角"),
     ];
+    if (context.prefabPlacement) return [
+      pointer("prefab-place", ["单指轻触"], "放置当前预制件"),
+      pointer("prefab-cancel", ["再次轻触预制件按钮"], "取消放置"),
+    ];
     if (context.pasting) return [pointer("paste-place", ["单指轻触"], "放下当前粘贴内容")];
     if (context.pendingPair) return [pointer("pair-place", ["单指轻触"], "放置功能套件的配对件")];
     if (context.connecting) return [pointer("connect-pick", ["单指轻触"], "选择子件；再次轻触主件结束连接")];
@@ -275,7 +299,7 @@ export function contextualShortcuts(
   const viewerFocus = commandShortcut("viewer-focus", "聚焦选中的 Actor", bindings, "仅浏览状态");
   const editorCancel = commandShortcut("editor-cancel", "取消当前操作或清除选择", bindings);
   const editorCopy = commandShortcut("editor-copy", "复制选中物件或区域", bindings);
-  const editorDelete = commandShortcut("editor-delete", "删除选中物件", bindings);
+  const editorDelete = commandShortcut("editor-delete", "删除选中物件或选区内容", bindings);
   const editorPaste = commandShortcut("editor-paste", "开始粘贴", bindings);
   const editorSave = commandShortcut("editor-save", "保存修改", bindings);
   const editorUndo = commandShortcut("editor-undo", "撤销", bindings);
@@ -288,6 +312,12 @@ export function contextualShortcuts(
   const towerModuleSettings = commandShortcut(
     "tower-module-settings",
     "设置经济等（推塔射击专用）",
+    bindings,
+  );
+  const selectionDrill = commandPointerShortcut(
+    "selection-drill",
+    "左键",
+    "钻取对象成员",
     bindings,
   );
   const editorMove = shortcut("editor-move", keysFor([
@@ -315,6 +345,11 @@ export function contextualShortcuts(
     return hints.slice(0, 4);
   }
 
+  if (context.prefabPlacement) return [
+    pointer("prefab-place", ["左键"], "放置当前预制件；按 Shift 保持连续放置"),
+    shortcut("prefab-rotate", editorRotate.keys, "旋转待放置预制件"),
+    editorCancel,
+  ];
   if (context.pasting) return [
     pointer("paste-place", ["左键"], "放下当前粘贴内容"),
     shortcut("paste-rotate", editorRotate.keys, "旋转当前粘贴内容"),
@@ -338,8 +373,9 @@ export function contextualShortcuts(
     liveArrowNudge,
   ];
   if (context.dragKind === "stroke") return [pointer("tool-stroke", ["左键拖动"], TOOL_ACTION[context.tool])];
-  if (context.hasRegion) return [regionApply, regionResize, editorCopy, editorCancel];
+  if (context.hasRegion) return [regionApply, regionResize, editorDelete, editorCancel];
   const settingHints = [
+    ...(context.objectDrillAvailable && (context.tool === "select" || context.tool === "transform") ? [selectionDrill] : []),
     ...(context.canOpenSelectionParameters ? [selectionParameters] : []),
     ...(context.canOpenTowerModuleSettings ? [towerModuleSettings] : []),
   ];

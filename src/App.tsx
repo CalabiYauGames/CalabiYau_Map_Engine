@@ -5,13 +5,28 @@ import { listMapDirectory, listMaps, getConfig } from "./api/listMaps";
 import { loadAssetMap } from "./api/loadAssetMap";
 import { loadEnvironmentLibrary, type EnvironmentLibrary } from "./api/loadEnvironmentLibrary";
 import { loadIconLibrary } from "./api/loadIconLibrary";
-import { loadItemCatalog } from "./api/loadItemCatalog";
+import { loadItemCatalog, type ItemLookup } from "./api/loadItemCatalog";
 import { loadMeshLibrary, type MeshLibrary } from "./api/loadMeshLibrary";
 import { loadTextureLibrary, type TextureLibrary } from "./api/loadTextureLibrary";
-import type { ImportedMap, ItemCatalogEntry, MapSource, SourceListResponse } from "./api/contracts";
-import { buildMapFile, compileMapFile, editMapFile, type ActorBatch, type CompiledMap } from "./data/compileInWorker";
-import { gridForMapSize } from "./data/mapGrid";
-import { actorCell, transformCapabilities, type EditorActor, type PersistentTransformMode } from "./editor/actors";
+import { sha256Hex } from "./api/sha256";
+import type { ImportedMap, ItemCatalogEntry, MapLinks, MapSource, SourceListResponse } from "./api/contracts";
+import {
+  buildMapFile,
+  compileMapFile,
+  editMapFile,
+  type ActorBatch,
+  type ActorSpec,
+  type CompiledMap,
+  type EditPlan,
+} from "./data/compileInWorker";
+import { gridForMapSize, type MapGrid } from "./data/mapGrid";
+import {
+  actorCell,
+  MOSA_SETTINGS_ITEM_ID,
+  transformCapabilities,
+  type EditorActor,
+  type PersistentTransformMode,
+} from "./editor/actors";
 import {
   BrushStrokeSampler,
   BrushCellTracker,
@@ -34,16 +49,29 @@ import {
 } from "./editor/brushPreview";
 import { clampBuildPlaneValue } from "./editor/buildPlane";
 import type { Cell } from "./editor/cells";
-import { boxSize, boxVolume, clipBox, withinGrid } from "./editor/cells";
-import { quaternionFromAxisAngle, sceneToUeLocation, swapScaleAxes, ueLocationToScene } from "./editor/transform";
+import { boxSize, boxVolume, cellsEqual, clipBox, withinGrid } from "./editor/cells";
+import {
+  quaternionFromAxisAngle,
+  quaternionToUeRotation,
+  sceneToUeLocation,
+  swapScaleAxes,
+  ueLocationToScene,
+} from "./editor/transform";
 import { committedRegion, type EditCommit, type EditDrag, type EditDragMode } from "./editor/drag";
 import { EDIT_GESTURE_BLOCKED_COMMANDS, historyAvailable, historyJumpAvailable } from "./editor/history";
+import { combineHistoryTimeline } from "./editor/combinedHistory";
 import { linkMembers } from "./editor/links";
 import type { EditorModel } from "./editor/model";
 import { scaledMoveDelta } from "./editor/moveCommands";
 import { encodeOverlay } from "./editor/overlay";
+import type { HistoryStateToken } from "./editor/packedHistory";
 import { runRegionActionJob, type RegionActionRequest } from "./editor/regionAction";
 import { resizeFace, type RegionAction } from "./editor/region";
+import {
+  planPreparedPrefabPlacement,
+  preparePrefabPlacement,
+  type PrefabPlacementPreviewPlan,
+} from "./editor/prefabPlacement";
 import {
   captureSceneReplacement,
   sceneReplacementCurrent,
@@ -68,7 +96,7 @@ import { SceneController, type EditHit, type EditModifiers, type SceneController
 import { buildVoxelEligibleItemIds } from "./scene/voxels/voxelEligibility";
 import type { HoverTone } from "./scene/edit/EditGizmos";
 import type { CameraPose } from "./scene/camera/frameBounds";
-import { gpuReport } from "./scene/gpuSupport";
+import { gpuReport, type GpuReport } from "./scene/gpuSupport";
 import { useClipboardStore } from "./state/clipboardStore";
 import { askConfirm } from "./state/confirmStore";
 import { useEditorStore, type EditTool } from "./state/editorStore";
@@ -87,12 +115,14 @@ import { decodeMosaSettings, encodeMosaSettings, type MosaSettings } from "./too
 import { EditorPanel } from "./ui/EditorPanel";
 import { panelForEditState } from "./ui/editPanelNavigation";
 import { EditMenu } from "./ui/editor/EditMenu";
+import { HistoryPanel } from "./ui/editor/HistoryPanel";
 import { SelectionParametersDialog } from "./ui/editor/SelectionParametersDialog";
 import { TowerModuleSettingsDialog } from "./ui/editor/TowerModuleSettingsDialog";
 import { TransformToggle } from "./ui/editor/TransformToggle";
 import { SelectionInspector } from "./ui/editor/SelectionInspector";
 import { ConfirmDialog } from "./ui/ConfirmDialog";
 import { ContextShortcutHints } from "./ui/ContextShortcutHints";
+import { CreateProjectDialog, type CreateProjectLocation } from "./ui/CreateProjectDialog";
 import { ErrorState } from "./ui/ErrorState";
 import { ActorInspector } from "./ui/Inspector";
 import { KeyboardHelpDialog } from "./ui/KeyboardHelpDialog";
@@ -121,12 +151,103 @@ import {
   nextActiveAfterClose,
   readableSourceId,
   writableSource,
+  workspaceDraftProjectId,
+  workspaceOriginFileKind,
   type WorkspaceMapEntry,
   type WorkspaceMapOrigin,
 } from "./ui/workspace/workspaceMaps";
 import { isUnderId, remapIdThrough } from "./ui/workspace/treeSelection";
 import { requiresRootRefresh } from "./ui/sourceBrowser";
 import { decodeScene, DecodeSceneError } from "./workers/decodeScene";
+import { cugcDownload, cugcFileName, existingCugcSaveTarget, newDirectoryCugcSaveTarget, saveCugcCopy, type NewDirectoryCugcSaveTarget } from "./project/browserSaveTarget";
+import { decodeCugc, encodeCugc, verifyCugcCandidate, type CugcOptionalEntry } from "./project/cugc";
+import {
+  ProjectDomainError,
+  ProjectModel,
+  type ActorRecord as ProjectActorRecord,
+  type ProjectLink,
+  type ResolvedPrefab,
+  type SceneObjectTransformOperation,
+} from "./project/model";
+import {
+  appendProjectPrefabInstanceProjection,
+  authoringSelectionForHit,
+  projectedEditorIdsForPrefabObject,
+  projectedSelectionOwnerId,
+  reconcileProjectPrefabInstanceProjection,
+  reconcileProjectPrefabProjection,
+} from "./project/editorProjection";
+import {
+  createPrefabEditorDraft,
+  layoutStandalonePrefabEditor,
+  prefabEditorObjectIds,
+  prefabEditorSelectionForHit,
+  prefabEditorStructure,
+  prefabTemplateFromEditorDraft,
+  type PrefabEditorDraft,
+} from "./project/prefabEditor";
+import {
+  discardUnreachableProjectionCoverage,
+  projectionCoverageTarget,
+} from "./project/editorHistoryCoverage";
+import {
+  NATIVE_V7_DEFAULT_PROFILE,
+  OpaqueNativeBaseline,
+  createNativeBaseline,
+  nativeProfileForDataFileVersion,
+  validateNativeBaseline,
+  type ParsedNativeBaselineFacts,
+} from "./project/nativeBaseline";
+import { buildCugcProjectPayload, restoreProjectFromCugc } from "./project/projectPersistence";
+import {
+  MAX_UGCP_COMPRESSED_BYTES,
+  PROJECT_UGCP_GROUP_LINK_FEATURE_ID,
+  PROJECT_UGCP_PAIR_LINK_FEATURE_ID,
+  PROJECT_UGCP_PARAMETER_SCHEMA_ID,
+  PROJECT_UGCP_PARAMETER_SCHEMA_VERSION,
+  UGCP_SCHEMA_VERSION,
+  UgcpError,
+  finalizeProjectPrefabUgcp,
+  importProjectPrefabUgcp,
+  prepareUgcpPrefabDraftWrite,
+  prepareUgcpPrefabPreview,
+  prepareProjectPrefabUgcp,
+  type DecodedUgcpPackage,
+  type UgcpDependencyPolicy,
+} from "./project/ugcp";
+import { discoverOpfsRecoverySaveTarget, rebindOpfsRecoverySaveTarget } from "./project/opfsRecoveryTarget";
+import { browserPendingSaveJournal } from "./project/pendingSaveJournal";
+import {
+  SaveCoordinator,
+  fingerprintSaveTarget,
+  navigatorSaveExternalLock,
+  type SaveTarget,
+  type TargetFingerprint,
+} from "./project/saveCoordinator";
+import {
+  buildVersionManifest,
+  CURRENT_PRODUCT_RELEASE,
+  requireReleaseFeature,
+  type ProductRelease,
+} from "./project/versionRegistry";
+import { buildBlankNativeBaseline } from "./ui/workspace/newProject";
+import {
+  buildCurrentMapStructure,
+  EMPTY_CURRENT_MAP_STRUCTURE,
+  prefabInstanceObjectSelectionKey,
+  type CurrentMapStructureSelectionTarget,
+} from "./ui/workspace/currentMapStructureModel";
+import { projectPreviewFromModel } from "./ui/project/projectPreviewModel";
+import {
+  ObjectDetail,
+  PrefabInstanceDetail,
+  PrefabInstanceObjectDetail,
+  selectedWholeObjectPreview,
+  type PrefabInstanceObjectPreviewSelection,
+  type ProjectPreviewCommands,
+  type ProjectPreviewSelection,
+} from "./ui/project/ProjectPreviews";
+import { PrefabStageBar } from "./ui/project/PrefabStageBar";
 
 /** Why a scene load stopped, so a caller can tell a cancelled load from a broken one. */
 type LoadOutcome = "loaded" | "cancelled" | "failed";
@@ -135,6 +256,317 @@ type LoadOutcome = "loaded" | "cancelled" | "failed";
 interface MapOrigin {
   sourceId: string;
   relativePath: string;
+}
+
+interface AuthoringProjectSession {
+  readonly release: ProductRelease;
+  readonly baseline: OpaqueNativeBaseline;
+  readonly model: ProjectModel | null;
+  readonly domainBaseRevision: number;
+  readonly persistedBaseRevision: number;
+  readonly baseEditPlanChain: readonly EditPlan[];
+  /** Owned passive assets/meta carried byte-for-byte through overwrite and Recovery saves. */
+  readonly optionalEntries: readonly CugcOptionalEntry[];
+  readonly readOnlyReason: string | null;
+  readonly suggestedFileName: string;
+  target: SaveTarget | NewDirectoryCugcSaveTarget | null;
+  expectedFingerprint: TargetFingerprint | null;
+  /** OPFS-only autosave slot; never aliases or acknowledges the main target. */
+  recoveryTarget: SaveTarget | null;
+  recoveryFingerprint: TargetFingerprint | null;
+  /** A declined recovery is a divergent branch and stays locked this session. */
+  recoveryProtected: boolean;
+  editorModel: EditorModel | null;
+  /** Stable live Editor id -> durable Project Actor id for this one session. */
+  actorProjection: Map<number, string>;
+  /** Editor history state aligned with the nearest non-projection Project command. */
+  materializationBaseEditorState: HistoryStateToken | null;
+  coordinator: SaveCoordinator;
+}
+
+interface PrefabStageSession extends PrefabEditorDraft {
+  readonly definitionName: string;
+  readonly mapModel: EditorModel | null;
+  readonly mapGrid: MapGrid;
+  readonly mapCamera: CameraPose;
+  readonly mapEditing: boolean;
+}
+
+interface ProjectPrefabEditSession extends PrefabStageSession {
+  readonly kind: "project";
+  readonly definitionId: string;
+  readonly baseContentRevision: number;
+}
+
+interface UgcpPrefabPreviewSession extends PrefabStageSession {
+  readonly kind: "ugcp-preview";
+  readonly packageId: string;
+  readonly sourceId: string;
+  readonly sourceName: string;
+  readonly sourcePackage: DecodedUgcpPackage;
+  readonly packageLocalIdByTemplateActorId: ReadonlyMap<string, string>;
+}
+
+type PrefabEditSession = ProjectPrefabEditSession | UgcpPrefabPreviewSession;
+
+interface ProjectHistoryBridgeEntry {
+  readonly session: AuthoringProjectSession;
+  readonly editor: EditorModel;
+  readonly label: string;
+  readonly domainUndoDepthBefore: number;
+  readonly domainUndoDepthAfter: number;
+  readonly editorStateBefore: HistoryStateToken;
+  readonly editorStateAfter: HistoryStateToken;
+  readonly editorContentRevisionBefore: string;
+  readonly editorContentRevisionAfter: string;
+  readonly domainChanged: boolean;
+  /** Dynamically re-synchronize Project around this ordinary Editor command. */
+  readonly projectionCoverage?: boolean;
+  readonly materializationBaseBefore?: HistoryStateToken | null;
+  readonly materializationBaseAfter?: HistoryStateToken | null;
+  /** Projected selection is transient; restore this owner explicitly after Redo. */
+  readonly projectedSelectionOwnerAfter?: string;
+}
+
+interface ProjectHistoryBridge {
+  undo: ProjectHistoryBridgeEntry[];
+  redo: ProjectHistoryBridgeEntry[];
+}
+
+const PROJECT_PROJECTION_HISTORY_LABEL = "Synchronize editor projection";
+
+function isNewDirectoryCugcSaveTarget(
+  target: SaveTarget,
+): target is NewDirectoryCugcSaveTarget {
+  return "createdSource" in target
+    && typeof (target as Partial<NewDirectoryCugcSaveTarget>).createdSource === "function";
+}
+
+interface PreparedCugcSourceIdentity {
+  readonly projectId: string;
+  readonly persistedRevision: number;
+  readonly commitId: string;
+  readonly byteLength: number;
+  readonly sha256: string;
+}
+
+interface PreparedAuthoringProject {
+  readonly projectId: string;
+  readonly compiled: CompiledMap;
+  readonly baseline: OpaqueNativeBaseline;
+  readonly model: ProjectModel | null;
+  readonly persistedRevision: number;
+  readonly editPlanChain: readonly EditPlan[];
+  readonly optionalEntries?: readonly CugcOptionalEntry[];
+  readonly readOnlyReason: string | null;
+  /** Identity of the exact bytes decoded by prepareAuthoringSource. */
+  readonly cugcSourceIdentity?: PreparedCugcSourceIdentity;
+}
+
+interface DraftRecoveryOffer {
+  readonly entry: WorkspaceMapEntry;
+  readonly intendedTarget: NewDirectoryCugcSaveTarget;
+  readonly recoveryTarget: SaveTarget;
+  readonly candidate: Uint8Array;
+  readonly fingerprint: TargetFingerprint;
+}
+
+function editorContentSequence(model: EditorModel | null): number {
+  return model?.persistentRevisionSequence ?? 0;
+}
+
+function authoringRevision(session: AuthoringProjectSession): number {
+  const domainDelta = session.model
+    ? Math.max(0, session.model.currentRevision - session.domainBaseRevision)
+    : 0;
+  return session.persistedBaseRevision + editorContentSequence(session.editorModel) + domainDelta;
+}
+
+function copyCugcOptionalEntries(entries: readonly CugcOptionalEntry[] | undefined): readonly CugcOptionalEntry[] {
+  return Object.freeze((entries ?? []).map((entry) => Object.freeze({
+    path: entry.path,
+    bytes: Uint8Array.from(entry.bytes),
+  })));
+}
+
+function nativeFactsFromCompiled(compiled: CompiledMap): ParsedNativeBaselineFacts {
+  const manifest = compiled.loadedScene.manifest;
+  return Object.freeze({
+    dataFileVersion: manifest.fileVersion,
+    gameMode: manifest.gameMode,
+    actorCount: manifest.actorCount,
+    parserBuildId: NATIVE_V7_DEFAULT_PROFILE.parserBuildId,
+    mapSize: manifest.mapSize,
+    sourceAnchorDigest: compiled.importedMap.sourceSha256,
+  });
+}
+
+function projectReadOnlyMessage(error: unknown): string {
+  return error instanceof Error ? error.message : "NativeBaseline 与当前写入配置不兼容。";
+}
+
+async function parseNativeBaselineBytes(bytes: Uint8Array): Promise<ParsedNativeBaselineFacts> {
+  const compiled = await compileMapFile(Uint8Array.from(bytes).buffer, "NativeBaseline validation");
+  return nativeFactsFromCompiled(compiled);
+}
+
+async function materializeProjectData(
+  baseline: OpaqueNativeBaseline,
+  editPlanChain: readonly EditPlan[],
+  displayName: string,
+  signal?: AbortSignal,
+): Promise<CompiledMap> {
+  let bytes = baseline.copyBytes();
+  for (const plan of editPlanChain) {
+    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+    const written = await editMapFile(bytes.buffer, plan, signal);
+    bytes = Uint8Array.from(written.bytes);
+  }
+  if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+  return compileMapFile(bytes.buffer, displayName, signal);
+}
+
+/** Restore one already-owned CUGC byte snapshot without a second filesystem read. */
+async function prepareCugcAuthoringBytes(
+  sourceBytes: Uint8Array,
+  displayName: string,
+  signal?: AbortSignal,
+): Promise<PreparedAuthoringProject> {
+  const owned = Uint8Array.from(sourceBytes);
+  const decoded = await decodeCugc(owned);
+  if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+  const restored = restoreProjectFromCugc(decoded);
+  // A future project-schema minor deliberately withholds both its parsed graph
+  // and its edit plans. Materializing only native/base.data would therefore
+  // show a plausible but false old scene. Reject before touching the viewport;
+  // the import caller will preserve the scene it was asked to replace.
+  if (restored.projectModel === null && restored.editPlanChain === null) {
+    throw new Error("项目内容由更新版本定义，当前版本无法安全预览；未展示 NativeBaseline 占位场景。");
+  }
+  const editPlanChain = restored.editPlanChain ?? [];
+  const compiled = await materializeProjectData(
+    restored.nativeBaseline,
+    editPlanChain,
+    displayName,
+    signal,
+  );
+  let nativeReadOnly: string | null = null;
+  try {
+    await validateNativeBaseline(restored.nativeBaseline, {
+      parser: parseNativeBaselineBytes,
+      projectSettings: restored.snapshot
+        ? { gameMode: restored.snapshot.project.projectSettings.gameMode }
+        : {},
+    });
+  } catch (caught) {
+    nativeReadOnly = projectReadOnlyMessage(caught);
+  }
+  const containerReadOnly = restored.access === "read-only"
+    ? restored.readOnlyReasons.map((reason) => reason.code).join("、") || "项目使用了当前版本未知的能力"
+    : null;
+  return {
+    projectId: decoded.manifest.projectId,
+    compiled,
+    baseline: restored.nativeBaseline,
+    model: restored.projectModel,
+    persistedRevision: decoded.manifest.persistedRevision,
+    editPlanChain,
+    optionalEntries: restored.raw.optionalEntries,
+    readOnlyReason: nativeReadOnly ?? containerReadOnly,
+    cugcSourceIdentity: {
+      projectId: decoded.manifest.projectId,
+      persistedRevision: decoded.manifest.persistedRevision,
+      commitId: decoded.manifest.commitId,
+      byteLength: owned.byteLength,
+      sha256: await sha256Hex(owned.buffer),
+    },
+  };
+}
+
+function createAuthoringSession(
+  prepared: PreparedAuthoringProject,
+  options: {
+    readonly target: SaveTarget | NewDirectoryCugcSaveTarget | null;
+    readonly expectedFingerprint: TargetFingerprint | null;
+    readonly suggestedFileName: string;
+    readonly acknowledged: boolean;
+    readonly lastSavedRevision?: number | null;
+    readonly lastRecoveryRevision?: number | null;
+  },
+): AuthoringProjectSession {
+  const session: AuthoringProjectSession = {
+    release: CURRENT_PRODUCT_RELEASE,
+    baseline: prepared.baseline,
+    model: prepared.model,
+    domainBaseRevision: prepared.model?.currentRevision ?? prepared.persistedRevision,
+    persistedBaseRevision: prepared.persistedRevision,
+    baseEditPlanChain: Object.freeze([...prepared.editPlanChain]),
+    optionalEntries: copyCugcOptionalEntries(prepared.optionalEntries),
+    readOnlyReason: prepared.readOnlyReason,
+    suggestedFileName: cugcFileName(options.suggestedFileName),
+    target: options.target,
+    expectedFingerprint: options.expectedFingerprint,
+    recoveryTarget: null,
+    recoveryFingerprint: null,
+    recoveryProtected: false,
+    editorModel: null,
+    actorProjection: new Map(),
+    materializationBaseEditorState: null,
+    coordinator: null as unknown as SaveCoordinator,
+  };
+  session.coordinator = new SaveCoordinator({
+    projectId: prepared.projectId,
+    currentRevision: () => authoringRevision(session),
+    verifier: verifyCugcCandidate,
+    lastSavedRevision: Object.hasOwn(options, "lastSavedRevision")
+      ? options.lastSavedRevision ?? null
+      : options.acknowledged ? prepared.persistedRevision : null,
+    lastRecoveryRevision: options.lastRecoveryRevision ?? null,
+    committedFingerprint: options.expectedFingerprint,
+    boundTargetIdentity: options.acknowledged ? options.target?.identity ?? null : null,
+    externalLock: navigatorSaveExternalLock(),
+  });
+  return session;
+}
+
+/** A removed main target is no longer a saved checkpoint for loss/Save UI. */
+function unbindDeletedSaveTarget(session: AuthoringProjectSession): void {
+  const previous = session.coordinator;
+  session.target = null;
+  session.expectedFingerprint = null;
+  session.coordinator = new SaveCoordinator({
+    projectId: previous.projectId,
+    currentRevision: () => authoringRevision(session),
+    verifier: verifyCugcCandidate,
+    lastSavedRevision: null,
+    lastRecoveryRevision: previous.lastRecoveryRevision,
+    committedFingerprint: null,
+    boundTargetIdentity: null,
+    externalLock: navigatorSaveExternalLock(),
+  });
+}
+
+function assertCugcFingerprintMatchesPrepared(
+  prepared: PreparedAuthoringProject,
+  fingerprint: TargetFingerprint | null,
+): asserts fingerprint is TargetFingerprint {
+  const source = prepared.cugcSourceIdentity;
+  if (!source || !fingerprint
+    || fingerprint.projectId !== source.projectId
+    || fingerprint.persistedRevision !== source.persistedRevision
+    || fingerprint.commitId !== source.commitId
+    || fingerprint.byteLength !== source.byteLength
+    || fingerprint.sha256 !== source.sha256) {
+    throw new Error("项目文件在读取期间发生变化；为避免覆盖外部修改，已取消打开。请刷新目录后重试。");
+  }
+}
+
+function sameCugcFingerprintContent(left: TargetFingerprint, right: TargetFingerprint): boolean {
+  return left.byteLength === right.byteLength
+    && left.sha256 === right.sha256
+    && left.projectId === right.projectId
+    && left.persistedRevision === right.persistedRevision
+    && left.commitId === right.commitId;
 }
 
 interface SelectionParametersSession {
@@ -151,6 +583,11 @@ interface TowerModuleSettingsSession {
   model: EditorModel;
   /** Null means applying should create the native settings singleton. */
   initial: MosaSettings | null;
+}
+
+interface PendingPrefabPlacement {
+  readonly definitionId: string;
+  readonly yawQuarterTurns: number;
 }
 
 /** Which hover colour each tool arms; the renderer only knows the colours. */
@@ -198,7 +635,7 @@ const REGION_ACTION_OF_TOOL: Record<EditTool, RegionAction> = {
 };
 
 function exportStem(name: string): string {
-  return name.replace(/[\\/:*?"<>|\x00-\x1f]/g, "_").replace(/\.data$/i, "") || "map";
+  return name.replace(/[\\/:*?"<>|\x00-\x1f]/g, "_").replace(/\.(?:data|cugc|ugcp)$/i, "") || "map";
 }
 
 /**
@@ -239,6 +676,457 @@ function clockLabel(at: Date): string {
   return at.toLocaleTimeString("zh-CN", { hour12: false });
 }
 
+function sameNumberArray(left: readonly number[], right: readonly number[]): boolean {
+  return left.length === right.length && left.every((value, index) => value === right[index]);
+}
+
+/** Exact content fallback for legacy/project Actors that do not yet carry an Ord. */
+function projectActorMatchesEditor(project: ProjectActorRecord, editor: EditorActor): boolean {
+  if (project.itemId !== editor.itemId
+    || (project.actorId > 0 && editor.actorId > 0 && project.actorId !== editor.actorId)) return false;
+  if (!sameNumberArray(project.params, editor.params)) return false;
+  if (project.color === null || editor.color === null) {
+    if (project.color !== editor.color) return false;
+  } else if (!sameNumberArray(project.color, editor.color)) return false;
+  const left = project.transform;
+  const right = editor.transform;
+  if (left.mode !== right.mode) return false;
+  if (left.mode === 1 && right.mode === 1) {
+    return left.rotationIndex === right.rotationIndex && sameNumberArray(left.cell, right.cell);
+  }
+  if (left.mode === 2 && right.mode === 2) {
+    return sameNumberArray(left.location, right.location)
+      && sameNumberArray(left.rotation, right.rotation)
+      && sameNumberArray(left.scale, right.scale);
+  }
+  return left.mode === 3 && right.mode === 3
+    && sameNumberArray(left.location, right.location)
+    && sameNumberArray(left.scale, right.scale);
+}
+
+/**
+ * Resolve durable Project Actors onto one live EditorModel without reusing a
+ * physical actor. Native record index wins, then positive Ord, then an exact
+ * content match for old/unlinked additions whose native Ord is zero.
+ */
+function editorIdsForProjectActors(
+  editor: EditorModel,
+  actors: readonly ProjectActorRecord[],
+  projection: ReadonlyMap<number, string> = new Map(),
+): ReadonlyMap<string, number> {
+  const resolved = new Map<string, number>();
+  const used = new Set<number>();
+  const live = editor.savedActors();
+  const persistentIds = new Set(live.map((actor) => actor.id));
+  const accept = (actor: ProjectActorRecord, candidate: EditorActor | null): boolean => {
+    if (!candidate || !persistentIds.has(candidate.id) || used.has(candidate.id)) return false;
+    resolved.set(actor.id, candidate.id);
+    used.add(candidate.id);
+    return true;
+  };
+  const actorById = new Map(actors.map((actor) => [actor.id, actor]));
+  for (const [editorId, projectId] of projection) {
+    const actor = actorById.get(projectId);
+    if (actor) accept(actor, editor.actor(editorId));
+  }
+  for (const actor of actors) {
+    if (resolved.has(actor.id)) continue;
+    if (actor.nativeId === undefined) continue;
+    const candidate = editor.actor(actor.nativeId);
+    if (candidate && candidate.itemId === actor.itemId
+      && (actor.actorId <= 0 || candidate.actorId === actor.actorId)) accept(actor, candidate);
+  }
+  for (const actor of actors) {
+    if (resolved.has(actor.id) || actor.actorId <= 0) continue;
+    accept(actor, live.find((candidate) => candidate.actorId === actor.actorId) ?? null);
+  }
+  for (const actor of actors) {
+    if (resolved.has(actor.id)) continue;
+    accept(actor, live.find((candidate) => !used.has(candidate.id) && projectActorMatchesEditor(actor, candidate)) ?? null);
+  }
+  return resolved;
+}
+
+function actorProjectionForEditor(
+  model: ProjectModel | null,
+  editor: EditorModel | null,
+  previous: ReadonlyMap<number, string> = new Map(),
+): Map<number, string> {
+  if (!model || !editor) return new Map();
+  return new Map([...editorIdsForProjectActors(editor, model.actors, previous)]
+    .map(([projectId, editorId]) => [editorId, projectId]));
+}
+
+function attachEditorModel(session: AuthoringProjectSession, editor: EditorModel | null): void {
+  session.editorModel = editor;
+  session.actorProjection = actorProjectionForEditor(session.model, editor, session.actorProjection);
+  session.materializationBaseEditorState = editor?.historyStateToken ?? null;
+}
+
+/** A committed Project command is a new branch even when it writes no Editor bytes. */
+function discardEditorRedoBranch(editor: EditorModel): void {
+  const editorState = useEditorStore.getState();
+  if (editorState.model !== editor || !editor.canRedo) return;
+  editorState.mutate((liveModel) => {
+    if (liveModel === editor) liveModel.discardRedo();
+  });
+}
+
+function clearProjectProjectionCoverage(
+  bridge: ProjectHistoryBridge,
+  session: AuthoringProjectSession,
+  editor: EditorModel,
+): void {
+  const keep = (entry: ProjectHistoryBridgeEntry): boolean => !(
+    entry.projectionCoverage && entry.session === session && entry.editor === editor
+  );
+  bridge.undo = bridge.undo.filter(keep);
+  bridge.redo = bridge.redo.filter(keep);
+}
+
+/**
+ * Cover every retained persistent Editor command since the last user Project
+ * command. Save/export synchronization is derived state: traversing one of
+ * these entries rolls all consecutive projection commands back to that stable
+ * Project baseline and re-synchronizes the Editor target, so the save itself
+ * never becomes a visible history operation.
+ */
+function replaceProjectProjectionCoverage(
+  bridge: ProjectHistoryBridge,
+  session: AuthoringProjectSession,
+  editor: EditorModel,
+): boolean {
+  clearProjectProjectionCoverage(bridge, session, editor);
+  // A Project synchronization is a new Project branch. Non-projection redo
+  // entries can no longer be reached, while Editor redo transitions are
+  // rebuilt below as projection coverage.
+  bridge.redo = [];
+  const base = session.materializationBaseEditorState;
+  const domain = session.model;
+  if (!base || !domain) return false;
+  const transitions = editor.persistentHistoryTransitionsFrom(base)
+    ?? editor.persistentHistoryTransitionsFrom(editor.retainedHistoryOriginStateToken);
+  if (transitions === null) return false;
+  const entry = (
+    transition: (typeof transitions)[number],
+  ): ProjectHistoryBridgeEntry => ({
+    session,
+    editor,
+    label: transition.label,
+    domainUndoDepthBefore: domain.undoDepth,
+    domainUndoDepthAfter: domain.undoDepth,
+    editorStateBefore: transition.beforeStateToken,
+    editorStateAfter: transition.afterStateToken,
+    editorContentRevisionBefore: transition.beforeContentRevision,
+    editorContentRevisionAfter: transition.afterContentRevision,
+    domainChanged: false,
+    projectionCoverage: true,
+  });
+  bridge.undo.push(...transitions.filter((transition) => transition.applied).map(entry));
+  bridge.redo.push(...transitions.filter((transition) => !transition.applied).reverse().map(entry));
+  return transitions.length > 0;
+}
+
+function projectActorForEditor(
+  model: ProjectModel,
+  editor: EditorActor,
+  projection: ReadonlyMap<number, string> = new Map(),
+): ProjectActorRecord | null {
+  const projectedId = projection.get(editor.id);
+  if (projectedId) {
+    const projected = model.actor(projectedId);
+    if (projected) return projected;
+  }
+  if (editor.id >= 0) {
+    const native = model.actors.find((actor) => actor.nativeId === editor.id);
+    if (native) return native;
+  }
+  if (editor.actorId > 0) {
+    const byOrd = model.actors.find((actor) => actor.actorId === editor.actorId);
+    if (byOrd) return byOrd;
+  }
+  return model.actors.find((actor) => projectActorMatchesEditor(actor, editor)) ?? null;
+}
+
+function selectedProjectActorIds(
+  model: ProjectModel,
+  editor: EditorModel,
+  projection: ReadonlyMap<number, string>,
+): string[] {
+  const selectedEditorIds = editor.selection.filter((id) => !editor.isProjectedActor(id));
+  const actorIds: string[] = [];
+  const seen = new Set<string>();
+  for (const editorId of selectedEditorIds) {
+    const actor = editor.actor(editorId);
+    if (!actor) continue;
+    const projectActor = projectActorForEditor(model, actor, projection);
+    if (!projectActor) {
+      throw new ProjectDomainError("PROJECT_ENTITY_NOT_FOUND", `结构体 ${editorId} 尚未同步到项目。`);
+    }
+    if (seen.has(projectActor.id)) {
+      throw new ProjectDomainError("PROJECT_INVALID_INPUT", "所选结构体无法唯一映射到项目内容。");
+    }
+    seen.add(projectActor.id);
+    actorIds.push(projectActor.id);
+  }
+  return actorIds;
+}
+
+function projectCommandMessage(error: unknown): string {
+  if (!(error instanceof ProjectDomainError)) return messageFor(error);
+  switch (error.code) {
+    case "OBJECT_MEMBER_ALREADY_OWNED": return "所选结构体已属于另一个对象；请先解散原对象。";
+    case "OBJECT_TRANSFORM_UNSUPPORTED": return `对象的成员能力不兼容：${error.message}`;
+    case "PREFAB_DEFINITION_IN_USE": return "该预制件仍有实例引用；请先解除关联或删除实例。";
+    case "PREFAB_BROKEN_REFERENCE": return "预制件引用已损坏，无法执行此操作。";
+    default: return error.message;
+  }
+}
+
+async function readBoundedUgcpArchive(input: File | MapSource): Promise<Uint8Array> {
+  if (input.size > MAX_UGCP_COMPRESSED_BYTES) {
+    throw new UgcpError("ARCHIVE_LIMIT", `UGCP 文件超过 ${MAX_UGCP_COMPRESSED_BYTES} 字节的压缩包上限。`);
+  }
+  const archive = "sourceId" in input
+    ? new Uint8Array((await readMapFile(input.sourceId, MAX_UGCP_COMPRESSED_BYTES)).bytes)
+    : new Uint8Array(await input.arrayBuffer());
+  if (archive.byteLength > MAX_UGCP_COMPRESSED_BYTES) {
+    throw new UgcpError("ARCHIVE_LIMIT", `UGCP 文件超过 ${MAX_UGCP_COMPRESSED_BYTES} 字节的压缩包上限。`);
+  }
+  return archive;
+}
+
+function ugcpArchiveDigest(bytes: Uint8Array): Promise<string> {
+  return sha256Hex(Uint8Array.from(bytes).buffer);
+}
+
+function projectUgcpDependencyPolicy(
+  domain: ProjectModel,
+  catalog: ItemLookup | null,
+): UgcpDependencyPolicy {
+  const compatibility = domain.project.compatibilityIdentity;
+  return {
+    nativeProfiles: [{
+      profileId: compatibility.profileId,
+      dataFileVersion: compatibility.dataFileVersion,
+      gameModes: [domain.project.projectSettings.gameMode],
+    }],
+    itemIds: catalog ? [...catalog.byId.keys()] : [],
+    actorClassIds: [],
+    parameterSchemas: [{
+      schemaId: PROJECT_UGCP_PARAMETER_SCHEMA_ID,
+      schemaVersion: PROJECT_UGCP_PARAMETER_SCHEMA_VERSION,
+    }],
+    linkFeatureIds: [PROJECT_UGCP_PAIR_LINK_FEATURE_ID, PROJECT_UGCP_GROUP_LINK_FEATURE_ID],
+    featureIds: [],
+  };
+}
+
+function prefabStageBlockingMessage(stage: PrefabEditSession, action: string): string {
+  return stage.kind === "ugcp-preview"
+    ? `请先关闭当前 UGCP 独立编辑，再${action}。`
+    : `请先应用或取消当前预制件编辑，再${action}。`;
+}
+
+function prefabOperationForTransformChange(change: TransformChange): SceneObjectTransformOperation {
+  if (change.kind === "translate") {
+    return { kind: "translate", delta: sceneToUeLocation(change.delta) };
+  }
+  if (change.kind === "rotate") {
+    return {
+      kind: "rotate",
+      rotation: quaternionToUeRotation(quaternionFromAxisAngle(change.axis, change.angle)),
+    };
+  }
+  return { kind: "scale", factor: swapScaleAxes(change.factor) };
+}
+
+function prefabTranslationForCellDelta(delta: readonly number[]): [number, number, number] {
+  return delta.map((value) => value * 100) as [number, number, number];
+}
+
+export function synchronizeProjectMaterialization(
+  domain: ProjectModel,
+  editor: EditorModel,
+  projection: ReadonlyMap<number, string>,
+): Map<number, string> {
+  const savedActors = editor.savedActors();
+  const actors = savedActors.map((actor) => {
+    const projectId = projection.get(actor.id);
+    return {
+      sourceKey: actor.id,
+      ...(projectId ? { projectId } : {}),
+      ...(actor.id >= 0 ? { nativeId: actor.id } : {}),
+      itemId: actor.itemId,
+      actorId: actor.actorId,
+      transform: structuredClone(editor.persistentTransformOf(actor)),
+      color: actor.color === null ? null : [...actor.color] as [number, number, number],
+      params: [...actor.params],
+    };
+  });
+  const links = editor.links.flatMap((link) => {
+    if (linkMembers(link).some((id) => editor.isProjectedActor(id))) return [];
+    return link.kind === "orphan" ? [] : [{
+      kind: link.kind,
+      mainSourceKey: link.main,
+      childSourceKeys: [...link.children],
+    }];
+  });
+  const { result: synchronized } = domain.commands.transaction("Synchronize editor projection", () => {
+    const result = domain.commands.synchronizeMaterializedActors(actors, links);
+    const header = editor.header;
+    domain.commands.updateProjectSettings({
+      ...(header.gameMode === undefined ? {} : { gameMode: header.gameMode }),
+      ...(header.mapSize === undefined ? {} : { mapSize: header.mapSize }),
+      ...(header.skyLevelNameIndex === undefined ? {} : { skyLevelNameIndex: header.skyLevelNameIndex }),
+      ...(header.groundNameIndex === undefined ? {} : { groundNameIndex: header.groundNameIndex }),
+    });
+    return result;
+  });
+  const actorIdBySourceKey = synchronized.actorIdBySourceKey;
+  return new Map(savedActors.flatMap((actor) => {
+    const projectId = actorIdBySourceKey[String(actor.id)];
+    return projectId ? [[actor.id, projectId] as const] : [];
+  }));
+}
+
+/** Realize domain actors into the live Editor projection in one undoable step. */
+function materializeProjectActors(
+  editor: EditorModel,
+  label: string,
+  actors: readonly ProjectActorRecord[],
+  links: readonly ProjectLink[],
+): readonly number[] {
+  const linked = new Set(links.flatMap((link) => [link.mainActorId, ...link.childActorIds]));
+  const createdIds: number[] = [];
+  editor.transaction(label, (draft) => {
+    const editorIdByProjectId = new Map<string, number>();
+    for (const actor of actors) {
+      const id = draft.create({
+        itemId: actor.itemId,
+        actorId: linked.has(actor.id) ? draft.allocateActorId() : actor.actorId,
+        transform: structuredClone(actor.transform),
+        color: actor.color === null ? null : [...actor.color],
+        params: [...actor.params],
+      });
+      editorIdByProjectId.set(actor.id, id);
+      createdIds.push(id);
+    }
+    const nextLinks = links.map((link) => ({
+      kind: link.kind,
+      main: editorIdByProjectId.get(link.mainActorId) as number,
+      children: link.childActorIds.map((id) => editorIdByProjectId.get(id) as number),
+    }));
+    if (nextLinks.length > 0) draft.link([...draft.links(), ...nextLinks]);
+    draft.select([...editorIdByProjectId.values()]);
+  });
+  return createdIds;
+}
+
+/** Realize a detached prefab into the live editor in one undoable transaction. */
+function materializeDetachedPrefab(editor: EditorModel, resolved: ResolvedPrefab): readonly number[] {
+  return materializeProjectActors(
+    editor,
+    "解除预制件实例关联",
+    resolved.actors,
+    resolved.links,
+  );
+}
+
+function removeEditorActors(editor: EditorModel, label: string, ids: readonly number[]): boolean {
+  const removed = new Set(ids);
+  if (removed.size === 0) return false;
+  return editor.transaction(label, (draft) => {
+    for (const id of removed) {
+      if (draft.get(id)) draft.set(id, id < 0 ? undefined : null);
+    }
+    const nextLinks = draft.links().filter((link) => link.kind === "orphan"
+      ? link.nodes.every((id) => !removed.has(id))
+      : !removed.has(link.main) && link.children.every((id) => !removed.has(id)));
+    if (nextLinks.length !== draft.links().length) draft.link(nextLinks);
+    draft.select(editor.selection.filter((id) => !removed.has(id)));
+  });
+}
+
+function actorSpecForProjectExport(actor: ProjectActorRecord, actorId: number): ActorSpec {
+  return {
+    transform: structuredClone(actor.transform),
+    itemId: actor.itemId,
+    actorId,
+    color: actor.color === null ? null : [...actor.color],
+    params: [...actor.params],
+  };
+}
+
+/**
+ * Materialize domain-only Object copies, detached Prefabs and live Prefab
+ * instances after the EditorModel plan. Actors already represented by a native
+ * index/Ord stay owned by the editor plan, preventing duplicate export records.
+ */
+export function projectDomainExportPlan(
+  domain: ProjectModel,
+  editor: EditorModel,
+  baseLinks: MapLinks,
+  projection: ReadonlyMap<number, string> = new Map(),
+): EditPlan | null {
+  const flattened = domain.flattenForExport();
+  const physical = editorIdsForProjectActors(editor, domain.actors, projection);
+  const domainOnly = flattened.actors.filter((actor) => (
+    actor.source.kind === "prefab-instance"
+      || (actor.nativeId === undefined && !physical.has(actor.id))
+  ));
+  if (domainOnly.length === 0) return null;
+
+  let nextActorId = Math.max(0, ...editor.savedActors().map((actor) => actor.actorId)) + 1;
+  const actorIdByProjectId = new Map<string, number>();
+  for (const actor of flattened.actors) {
+    if (domainOnly.some((candidate) => candidate.id === actor.id)) {
+      actorIdByProjectId.set(actor.id, nextActorId++);
+      continue;
+    }
+    const editorId = physical.get(actor.id);
+    const live = editorId === undefined ? null : editor.actor(editorId);
+    if (live && live.actorId > 0) actorIdByProjectId.set(actor.id, live.actorId);
+  }
+
+  const links: MapLinks = {
+    pairs: baseLinks.pairs.map(([main, child]) => [main, child]),
+    groups: baseLinks.groups.map((group) => ({ main: group.main, children: [...group.children] })),
+  };
+  const domainOnlyIds = new Set(domainOnly.map((actor) => actor.id));
+  const pairKeys = new Set(links.pairs.map(([main, child]) => `${main}:${child}`));
+  const groupKeys = new Set(links.groups.map((group) => `${group.main}:${group.children.join(",")}`));
+  for (const link of flattened.links) {
+    const members = [link.mainActorId, ...link.childActorIds];
+    if (!members.some((id) => domainOnlyIds.has(id))) continue;
+    const ids = members.map((id) => actorIdByProjectId.get(id) ?? 0);
+    if (ids.some((id) => id <= 0)) {
+      throw new ProjectDomainError(
+        "PROJECT_INVALID_INPUT",
+        "Project link cannot be exported because one endpoint has no stable native Actor id.",
+        { members },
+      );
+    }
+    if (link.kind === "pair") {
+      const key = `${ids[0]}:${ids[1]}`;
+      if (!pairKeys.has(key)) {
+        pairKeys.add(key);
+        links.pairs.push([ids[0], ids[1]]);
+      }
+    } else {
+      const key = `${ids[0]}:${ids.slice(1).join(",")}`;
+      if (!groupKeys.has(key)) {
+        groupKeys.add(key);
+        links.groups.push({ main: ids[0], children: ids.slice(1) });
+      }
+    }
+  }
+  return {
+    added: domainOnly.map((actor) => actorSpecForProjectExport(actor, actorIdByProjectId.get(actor.id) as number)),
+    links,
+  };
+}
+
 /**
  * The name a copy of `map` is offered under, by the game's own copy rule.
  *
@@ -277,6 +1165,8 @@ function openable(): Gate {
 
 export function App() {
   const controllerRef = useRef<SceneController | null>(null);
+  /** Physical hold key used to select one member instead of its owning Object. */
+  const selectionDrillHeldCodeRef = useRef<string | null>(null);
   const loadAbortRef = useRef<AbortController | null>(null);
   const importAbortRef = useRef<AbortController | null>(null);
   const sourceBrowseAbortRef = useRef<AbortController | null>(null);
@@ -290,8 +1180,31 @@ export function App() {
   const environmentRequestRef = useRef<Promise<EnvironmentLibrary | null> | null>(null);
   // The exact bytes of the map currently shown, kept so "export" re-saves it.
   const sourceBytesRef = useRef<Uint8Array | null>(null);
+  /** Product-authoring state; `.data` is only its immutable native/render boundary. */
+  const projectSessionRef = useRef<AuthoringProjectSession | null>(null);
+  const bindProjectRecoveryRef = useRef<(
+    session: AuthoringProjectSession,
+    displayName: string,
+  ) => Promise<void>>(async () => {});
+  /** Orders Project-only and composite actions alongside EditorModel history. */
+  const projectHistoryBridgeRef = useRef<ProjectHistoryBridge>({ undo: [], redo: [] });
+  const [projectSession, setProjectSessionState] = useState<AuthoringProjectSession | null>(null);
+  const projectReadOnly = Boolean(projectSession?.readOnlyReason);
+  const [projectDomainUiRevision, setProjectDomainUiRevision] = useState(0);
+  const prefabEditSessionRef = useRef<PrefabEditSession | null>(null);
+  const [prefabEditSession, setPrefabEditSessionState] = useState<PrefabEditSession | null>(null);
+  const publishPrefabEditSession = useCallback((session: PrefabEditSession | null): void => {
+    prefabEditSessionRef.current = session;
+    setPrefabEditSessionState(session);
+  }, []);
+  /** Metadata-only crash journal; candidate bytes live solely in CUGC/OPFS targets. */
+  const pendingSaveJournal = useMemo(() => browserPendingSaveJournal(), []);
+  /** Invalidates late OPFS discovery/reconciliation from an older session. */
+  const recoveryBindingGenerationRef = useRef(0);
   /** The file the open map was read from, so an edit can be written back to it. */
   const originRef = useRef<MapOrigin | null>(null);
+  /** Invalidates late async fingerprints from an older rename/removal. */
+  const pathRebindGenerationRef = useRef(0);
   /** Coalesces overlay rebuilds to one a frame, so a drag does not rebuild per block. */
   /** Whether the session has already been offered back; see the restore effect. */
   const restoreTriedRef = useRef(false);
@@ -323,7 +1236,9 @@ export function App() {
     appliedCells: BrushCellTracker;
   } | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
+  const [createProjectOpen, setCreateProjectOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [activeGpu, setActiveGpu] = useState<{ report: GpuReport; accelerated: boolean } | null>(null);
   const [shortcutHelpOpen, setShortcutHelpOpen] = useState(false);
   const openShortcutHelp = useCallback(() => setShortcutHelpOpen(true), []);
   const closeShortcutHelp = useCallback(() => setShortcutHelpOpen(false), []);
@@ -333,7 +1248,11 @@ export function App() {
   const [mapOptimizationKind, setMapOptimizationKind] = useState<MapOptimizationKind | null>(null);
   const [selectionParametersSession, setSelectionParametersSession] = useState<SelectionParametersSession | null>(null);
   const [towerModuleSettingsSession, setTowerModuleSettingsSession] = useState<TowerModuleSettingsSession | null>(null);
-  const [saving, setSaving] = useState(false);
+  /** Frozen revision owned by the project save currently encoding/writing. */
+  const [activeSaveRevision, setActiveSaveRevision] = useState<number | null>(null);
+  /** UGCP import/export is serialized separately from native/CUGC writes. */
+  const projectExchangeBusyRef = useRef(false);
+  const [projectExchangeBusy, setProjectExchangeBusy] = useState(false);
   /** Serialises every map write, including generators; React state is not a mutex. */
   const saveInFlightRef = useRef(false);
   /** Lets navigation settle the write already in progress before it asks about loss. */
@@ -348,6 +1267,8 @@ export function App() {
    * grant in hand the map is simply reopened and nothing is asked.
    */
   const [restorable, setRestorable] = useState<WorkspaceMapEntry | null>(null);
+  /** Exact-slot, verified Recovery for one persisted unsaved draft. */
+  const [draftRecoveryOffer, setDraftRecoveryOffer] = useState<DraftRecoveryOffer | null>(null);
   /** Set when the open map can be written back; mirrors `originRef` for React. */
   const [canOverwrite, setCanOverwrite] = useState(false);
   /**
@@ -450,6 +1371,7 @@ export function App() {
   const recentItemIds = useEditorStore((state) => state.recentItemIds);
   const editModel = useEditorStore((state) => state.model);
   const editRevision = useEditorStore(editorUiRevision);
+  const editHistoryRevision = useEditorStore((state) => state.historyRevision);
   const editCheckpointRevision = useEditorStore((state) => state.checkpointRevision);
   const editJobActive = useEditorStore((state) => state.editJobActive);
   const editHover = useEditorStore((state) => state.hover);
@@ -484,12 +1406,44 @@ export function App() {
   const pasting = useClipboardStore((state) => state.pasting);
   /** Where the right-click panel is standing, or null when it is not up. */
   const [editMenu, setEditMenu] = useState<{ x: number; y: number } | null>(null);
+  const [pendingPrefabPlacement, setPendingPrefabPlacementState] = useState<PendingPrefabPlacement | null>(null);
+  const pendingPrefabPlacementRef = useRef<PendingPrefabPlacement | null>(null);
+  const prefabGhostCacheRef = useRef<{
+    actors: readonly EditorActor[];
+    artifact: ReturnType<typeof encodeOverlay>;
+  } | null>(null);
+  const commitPrefabPlacementRef = useRef<(
+    hit: EditHit,
+    modifiers: EditModifiers,
+  ) => boolean>(() => false);
+  const setPendingPrefabPlacement = useCallback((next: PendingPrefabPlacement | null): void => {
+    pendingPrefabPlacementRef.current = next;
+    setPendingPrefabPlacementState(next);
+  }, []);
+  const cancelPrefabPlacement = useCallback((): void => setPendingPrefabPlacement(null), [setPendingPrefabPlacement]);
+  const rotatePrefabPlacement = useCallback((quarterTurns: number): boolean => {
+    const current = pendingPrefabPlacementRef.current;
+    if (!current) return false;
+    setPendingPrefabPlacement({
+      ...current,
+      yawQuarterTurns: ((current.yawQuarterTurns + quarterTurns) % 4 + 4) % 4,
+    });
+    return true;
+  }, [setPendingPrefabPlacement]);
+  const transformPrefabInstanceRef = useRef<(
+    instanceId: string,
+    operation: SceneObjectTransformOperation,
+  ) => boolean>(() => false);
+  const [prefabObjectPreviewTarget, setPrefabObjectPreviewTarget] = useState<
+    Extract<CurrentMapStructureSelectionTarget, { readonly kind: "prefab-instance-object" }> | null
+  >(null);
   // Stable, because the panel subscribes the window to it: a fresh identity on
   // every render would re-hang the outside-click listener every frame the
   // pointer moves over the viewport.
   const closeEditMenu = useCallback(() => setEditMenu(null), []);
   /** UI commands must not alter state while any pointer gesture still owns its final commit. */
   const withoutActiveGesture = useCallback((run: () => void): boolean => {
+    if (projectSessionRef.current?.readOnlyReason) return false;
     const editor = useEditorStore.getState();
     if (editor.drag || editor.editJobActive) return false;
     run();
@@ -580,11 +1534,54 @@ export function App() {
    * staged the grid you are building in is the one you are about to save, not
    * the one on disk. With nothing open it is the size a new map would be
    * written at, which is what a preview with no map is asking about.
-   */
+  */
   const mapGrid = useMemo(() => gridForMapSize(effectiveMapSettings.mapSize), [effectiveMapSettings.mapSize]);
-  // A staged size change moves the bounds the model clamps into with it, so a
-  // block cannot be placed where the map is about to stop existing.
-  useEffect(() => { useEditorStore.getState().model?.setGrid(mapGrid); }, [mapGrid, editModel]);
+  const activeEditGrid = prefabEditSession?.model.bounds ?? mapGrid;
+  const pendingPrefabDefinitionRevision = useMemo(() => {
+    void projectDomainUiRevision;
+    if (!pendingPrefabPlacement || !projectSession?.model) return null;
+    return projectSession.model.prefabDefinitionContentRevision(pendingPrefabPlacement.definitionId);
+  }, [pendingPrefabPlacement?.definitionId, projectDomainUiRevision, projectSession]);
+  const preparedPrefabPlacement = useMemo(() => {
+    if (!editing || !pendingPrefabPlacement || !projectSession?.model
+      || pendingPrefabDefinitionRevision === null) return null;
+    return preparePrefabPlacement(projectSession.model, {
+      definitionId: pendingPrefabPlacement.definitionId,
+      yawQuarterTurns: pendingPrefabPlacement.yawQuarterTurns,
+    });
+  }, [
+    editing, pendingPrefabDefinitionRevision, pendingPrefabPlacement, projectSession,
+  ]);
+  const prefabPlacementPlan = useMemo<PrefabPlacementPreviewPlan | null>(() => {
+    if (!editHover || !editModel || !preparedPrefabPlacement || !projectSession?.model) return null;
+    void editRevision;
+    return planPreparedPrefabPlacement(
+      projectSession.model,
+      editModel,
+      preparedPrefabPlacement,
+      editHover.cell,
+      { detailedCellLimit: MAX_DETAILED_BRUSH_PREVIEW_CELLS },
+    );
+  }, [
+    editHover, editModel, editRevision, preparedPrefabPlacement, projectSession,
+  ]);
+  useEffect(() => {
+    cancelPrefabPlacement();
+  }, [cancelPrefabPlacement, currentMap?.sceneKey, editModel, projectSession]);
+  useEffect(() => {
+    if (!editing || projectReadOnly) cancelPrefabPlacement();
+  }, [cancelPrefabPlacement, editing, projectReadOnly]);
+  useEffect(() => {
+    if (pendingPrefabPlacementRef.current && pendingPrefabDefinitionRevision === null) cancelPrefabPlacement();
+  }, [cancelPrefabPlacement, pendingPrefabDefinitionRevision]);
+  // A staged map-size change moves only the map editor's bounds. A standalone
+  // Prefab owns an isolated grid chosen before its actors are centred; letting
+  // the map settings write into that model would leave those actors at the old
+  // centre and move the stage out from under them during session activation.
+  useEffect(() => {
+    if (!editModel || prefabEditSessionRef.current?.model === editModel) return;
+    editModel.setGrid(mapGrid);
+  }, [editModel, mapGrid]);
   /**
    * The selection, resolved.
    *
@@ -599,10 +1596,182 @@ export function App() {
       .map((id) => editModel.actor(id))
       .filter((actor): actor is EditorActor => actor !== null);
   }, [editModel, editRevision]);
+  const selectedPrefabInstanceId = useMemo(() => {
+    if (!editModel) return null;
+    void editRevision;
+    return projectedSelectionOwnerId(editModel);
+  }, [editModel, editRevision]);
+  const transformSelectionActors = useMemo<EditorActor[]>(() => {
+    if (!editModel || !selectedPrefabInstanceId) return selectedActors;
+    void editRevision;
+    return editModel.projectedActorIds(selectedPrefabInstanceId)
+      .map((id) => editModel.actor(id))
+      .filter((actor): actor is EditorActor => actor !== null);
+  }, [editModel, editRevision, selectedActors, selectedPrefabInstanceId]);
+  const selectedPrefabInstanceObject = useMemo<PrefabInstanceObjectPreviewSelection | undefined>(() => {
+    if (!editModel || !prefabObjectPreviewTarget) return undefined;
+    const editorIds = projectedEditorIdsForPrefabObject(
+      editModel,
+      prefabObjectPreviewTarget.instanceId,
+      prefabObjectPreviewTarget.memberActorIds,
+    );
+    const selectedIds = new Set(selectedActors.map((actor) => actor.id));
+    if (editorIds.length === 0 || editorIds.length !== selectedIds.size
+      || !editorIds.every((editorId) => selectedIds.has(editorId))) return undefined;
+    return {
+      key: prefabInstanceObjectSelectionKey(
+        prefabObjectPreviewTarget.instanceId,
+        prefabObjectPreviewTarget.objectId,
+      ),
+      instanceId: prefabObjectPreviewTarget.instanceId,
+      objectId: prefabObjectPreviewTarget.objectId,
+      name: prefabObjectPreviewTarget.name,
+      memberCount: prefabObjectPreviewTarget.memberActorIds.length,
+    };
+  }, [editModel, prefabObjectPreviewTarget, selectedActors]);
+  useEffect(() => {
+    if (!prefabObjectPreviewTarget) return;
+    if (!editModel) {
+      setPrefabObjectPreviewTarget(null);
+      return;
+    }
+    const editorIds = projectedEditorIdsForPrefabObject(
+      editModel,
+      prefabObjectPreviewTarget.instanceId,
+      prefabObjectPreviewTarget.memberActorIds,
+    );
+    const selectedIds = new Set(editModel.selection);
+    if (editorIds.length === 0 || editorIds.length !== selectedIds.size
+      || !editorIds.every((editorId) => selectedIds.has(editorId))) {
+      setPrefabObjectPreviewTarget(null);
+    }
+  }, [editModel, editRevision, prefabObjectPreviewTarget]);
+  const prefabStageStructure = useMemo(() => {
+    if (!prefabEditSession) return null;
+    void editRevision;
+    return prefabEditorStructure(prefabEditSession);
+  }, [editRevision, prefabEditSession]);
+  const projectPreviewSelection = useMemo<ProjectPreviewSelection>(() => {
+    void projectDomainUiRevision;
+    const selectableActors = selectedActors.filter((actor) => !editModel?.isProjectedActor(actor.id));
+    const selectedProjectedIdsByOwner = new Map<string, number[]>();
+    for (const actor of selectedActors) {
+      const ownerId = editModel?.projectedOwnerId(actor.id) ?? null;
+      if (ownerId === null) continue;
+      const ids = selectedProjectedIdsByOwner.get(ownerId);
+      if (ids) ids.push(actor.id);
+      else selectedProjectedIdsByOwner.set(ownerId, [actor.id]);
+    }
+    const touchedPrefabInstanceIds = [...selectedProjectedIdsByOwner.keys()];
+    const selectedPrefabInstanceIds = touchedPrefabInstanceIds.filter((ownerId) => {
+      if (selectedPrefabInstanceObject?.instanceId === ownerId) return false;
+      const allIds = editModel?.projectedActorIds(ownerId) ?? [];
+      return allIds.length > 0 && allIds.length === selectedProjectedIdsByOwner.get(ownerId)?.length;
+    });
+    if (prefabStageStructure) {
+      const selectedActorIds = selectableActors.map((actor) => (
+        prefabStageStructure.actorIdByEditorId.get(actor.id) ?? `editor:${actor.id}`
+      ));
+      const selectedActorIdSet = new Set(selectedActorIds);
+      const ownerByActorId = new Map(prefabStageStructure.objects.flatMap((object) => (
+        object.memberActorIds.map((actorId) => [actorId, object] as const)
+      )));
+      const touchedObjectIds = new Set<string>();
+      let looseStructureCount = 0;
+      for (const actorId of selectedActorIds) {
+        const owner = ownerByActorId.get(actorId);
+        if (owner) touchedObjectIds.add(owner.id);
+        else looseStructureCount += 1;
+      }
+      let objectCount = 0;
+      let partialObjectCount = 0;
+      const selectedObjectIds: string[] = [];
+      for (const object of prefabStageStructure.objects) {
+        if (!touchedObjectIds.has(object.id)) continue;
+        if (object.memberActorIds.every((actorId) => selectedActorIdSet.has(actorId))) {
+          objectCount += 1;
+          selectedObjectIds.push(object.id);
+        } else {
+          partialObjectCount += 1;
+        }
+      }
+      return {
+        actorCount: selectableActors.length,
+        objectCount,
+        looseStructureCount,
+        partialObjectCount,
+        prefabInstanceCount: 0,
+        selectedActorIds,
+        selectedObjectIds,
+        selectedPrefabInstanceIds: [],
+      };
+    }
+    const model = projectSession?.model;
+    if (!model) {
+      return {
+        actorCount: selectableActors.length,
+        objectCount: 0,
+        looseStructureCount: selectableActors.length,
+        partialObjectCount: 0,
+        prefabInstanceCount: touchedPrefabInstanceIds.length,
+        selectedActorIds: selectableActors.map((actor) => `editor:${actor.id}`),
+        selectedObjectIds: [],
+        selectedPrefabInstanceIds,
+        ...(selectedPrefabInstanceObject ? { selectedPrefabInstanceObject } : {}),
+      };
+    }
+
+    const selectedActorIds = new Set<string>();
+    let looseStructureCount = 0;
+    for (const actor of selectableActors) {
+      const durable = projectActorForEditor(model, actor, projectSession.actorProjection);
+      if (!durable || selectedActorIds.has(durable.id)) {
+        looseStructureCount += 1;
+      } else {
+        selectedActorIds.add(durable.id);
+      }
+    }
+
+    const ownerByActorId = new Map(model.sceneObjects.flatMap((object) => (
+      object.memberActorIds.map((actorId) => [actorId, object] as const)
+    )));
+    const touchedObjectIds = new Set<string>();
+    for (const actorId of selectedActorIds) {
+      const owner = ownerByActorId.get(actorId);
+      if (owner) touchedObjectIds.add(owner.id);
+      else looseStructureCount += 1;
+    }
+
+    let objectCount = 0;
+    let partialObjectCount = 0;
+    const selectedObjectIds: string[] = [];
+    for (const object of model.sceneObjects) {
+      if (!touchedObjectIds.has(object.id)) continue;
+      if (object.memberActorIds.every((actorId) => selectedActorIds.has(actorId))) {
+        objectCount += 1;
+        selectedObjectIds.push(object.id);
+      }
+      else partialObjectCount += 1;
+    }
+    return {
+      actorCount: selectableActors.length,
+      objectCount,
+      looseStructureCount,
+      partialObjectCount,
+      prefabInstanceCount: touchedPrefabInstanceIds.length,
+      selectedActorIds: [...selectedActorIds],
+      selectedObjectIds,
+      selectedPrefabInstanceIds,
+      ...(selectedPrefabInstanceObject ? { selectedPrefabInstanceObject } : {}),
+    };
+  }, [
+    editModel, prefabStageStructure, projectDomainUiRevision, projectSession,
+    selectedActors, selectedPrefabInstanceObject,
+  ]);
   const mapOptimizationActors = useMemo<EditorActor[]>(() => {
     if (!mapOptimizationKind || !editModel) return [];
     void editRevision;
-    return editModel.actors();
+    return editModel.savedActors();
   }, [editModel, editRevision, mapOptimizationKind]);
   const mapOptimizationProtectedIds = useMemo(() => {
     if (!mapOptimizationKind || !editModel) return [];
@@ -614,16 +1783,17 @@ export function App() {
     return new Map([...itemCatalog.byId].map(([id, item]) => [id, item.name]));
   }, [itemCatalog]);
   const canOpenSelectionParameters = useMemo(() => {
-    if (!editing || editDrag !== null || editJobActive || selectedActors.length === 0) return false;
+    if (projectReadOnly || !editing || editDrag !== null || editJobActive || selectedActors.length === 0) return false;
+    if (selectedActors.some((actor) => editModel?.isProjectedActor(actor.id))) return false;
     const itemId = selectedActors[0].itemId;
     if (!selectedActors.every((actor) => actor.itemId === itemId)) return false;
     return (itemCatalog?.byId.get(itemId)?.customProperty.length ?? 0) > 0;
-  }, [editDrag, editJobActive, editing, itemCatalog, selectedActors]);
-  const canOpenTowerModuleSettings = editing && editModel !== null
+  }, [editDrag, editJobActive, editModel, editing, itemCatalog, projectReadOnly, selectedActors]);
+  const canOpenTowerModuleSettings = !projectReadOnly && editing && editModel !== null
     && editDrag === null && !editJobActive && effectiveMapSettings.gameMode === 21;
   const selectedTransformCapabilities = useMemo(
-    () => transformCapabilities(selectedActors.map((actor) => editModel?.persistentTransformOf(actor) ?? actor.transform)),
-    [editModel, selectedActors],
+    () => transformCapabilities(transformSelectionActors.map((actor) => editModel?.persistentTransformOf(actor) ?? actor.transform)),
+    [editModel, transformSelectionActors],
   );
 
   const activeBrushTool: BrushTool | null = editTool === "place" || editTool === "paint" || editTool === "erase"
@@ -636,20 +1806,20 @@ export function App() {
       brushConstrained
         ? { ...defaultBrushSettings("place"), continuous: false }
         : editBrushes[activeBrushTool],
-      mapGrid,
+      activeEditGrid,
     )
-    : null, [activeBrushTool, brushConstrained, editBrushes, mapGrid]);
+    : null, [activeBrushTool, activeEditGrid, brushConstrained, editBrushes]);
   const selectedModes = useMemo(
-    () => new Set(selectedActors.map((actor) => editModel?.transformModeOf(actor) ?? actor.transform.mode)),
-    [editModel, selectedActors],
+    () => new Set(transformSelectionActors.map((actor) => editModel?.transformModeOf(actor) ?? actor.transform.mode)),
+    [editModel, transformSelectionActors],
   );
   useEffect(() => {
-    if (selectedActors.length === 0) return;
+    if (transformSelectionActors.length === 0) return;
     const supported = transformMode === "rotate"
       ? selectedTransformCapabilities.rotateAxes.some(Boolean)
       : transformMode !== "scale" || selectedTransformCapabilities.scale;
     if (!supported) setTransformMode("translate");
-  }, [selectedActors.length, selectedTransformCapabilities, setTransformMode, transformMode]);
+  }, [selectedTransformCapabilities, setTransformMode, transformMode, transformSelectionActors.length]);
   const editCounts = useMemo(() => {
     if (!editModel) return null;
     void editRevision;
@@ -660,6 +1830,29 @@ export function App() {
     void editCheckpointRevision;
     return editModel?.dirty === true;
   }, [editCheckpointRevision, editModel, editRevision]);
+  const prefabEditDirty = useMemo(() => {
+    void editRevision;
+    return prefabEditSession?.model.dirty === true;
+  }, [editRevision, prefabEditSession]);
+  const projectRevision = useMemo(() => {
+    void editRevision;
+    void projectDomainUiRevision;
+    return projectSession ? authoringRevision(projectSession) : null;
+  }, [editRevision, projectDomainUiRevision, projectSession]);
+  // SaveCoordinator mutates its acknowledgement in place. Project-only saves
+  // leave the authoring revision unchanged, so memoizing by that revision would
+  // keep the pre-save Dirty value even after publishProjectSession rerenders.
+  const projectDirty = projectSession?.coordinator.dirty ?? editDirty;
+  const projectStatus = useMemo(() => {
+    if (!projectSession || projectRevision === null) return null;
+    if (projectSession.readOnlyReason) return "只读";
+    if (activeSaveRevision !== null) return `Saving r${activeSaveRevision}`;
+    if (projectSession.coordinator.dirty
+      && projectSession.coordinator.lastRecoveryRevision === projectRevision) {
+      return `Recovery r${projectRevision}`;
+    }
+    return `${projectSession.coordinator.dirty ? "Dirty" : "Clean"} r${projectRevision}`;
+  }, [activeSaveRevision, projectRevision, projectSession, projectDomainUiRevision]);
   /**
    * Whether anything on screen would be lost by opening another map.
    *
@@ -668,7 +1861,80 @@ export function App() {
    * model's own `dirty`, because from the builder's side the two are the same
    * thing -- work the file does not have yet.
    */
-  const unsavedWork = editDirty || generatedUnsaved;
+  const unsavedWork = projectDirty || generatedUnsaved;
+  const busy = projectExchangeBusy || editJobActive
+    || ["listing-sources", "importing", "saving-project", "exporting-data"].includes(phase);
+  const projectDomain = projectSession?.model ?? null;
+  const projectHistoryBridge = projectHistoryBridgeRef.current;
+  const bridgeUndoEntry = projectHistoryBridge.undo.at(-1);
+  const bridgeRedoEntry = projectHistoryBridge.redo.at(-1);
+  const bridgeUndoPending = Boolean(bridgeUndoEntry && bridgeUndoEntry.session === projectSession
+    && bridgeUndoEntry.editor === editModel && projectDomain
+    && (!bridgeUndoEntry.projectionCoverage || (editModel?.hasHistoryState(
+      projectionCoverageTarget(bridgeUndoEntry, "undo"),
+    ) ?? false)));
+  const bridgeRedoPending = Boolean(bridgeRedoEntry && bridgeRedoEntry.session === projectSession
+    && bridgeRedoEntry.editor === editModel && projectDomain
+    && (!bridgeRedoEntry.projectionCoverage || (editModel?.hasHistoryState(
+      projectionCoverageTarget(bridgeRedoEntry, "redo"),
+    ) ?? false)));
+  const bridgeUndoReady = Boolean(bridgeUndoEntry && bridgeUndoEntry.session === projectSession
+    && bridgeUndoEntry.editor === editModel && projectDomain
+    && editModel?.historyStateToken === bridgeUndoEntry.editorStateAfter
+    && editModel.contentRevision === bridgeUndoEntry.editorContentRevisionAfter
+    && (!bridgeUndoEntry.projectionCoverage || editModel.hasHistoryState(
+      projectionCoverageTarget(bridgeUndoEntry, "undo"),
+    ))
+    && (bridgeUndoEntry.projectionCoverage || (projectDomain.undoDepth === bridgeUndoEntry.domainUndoDepthAfter
+      && (!bridgeUndoEntry.domainChanged || projectDomain.undoLabel === bridgeUndoEntry.label))
+      || (projectDomain.undoDepth > bridgeUndoEntry.domainUndoDepthAfter
+        && projectDomain.undoLabel === PROJECT_PROJECTION_HISTORY_LABEL)));
+  const bridgeRedoReady = Boolean(bridgeRedoEntry && bridgeRedoEntry.session === projectSession
+    && bridgeRedoEntry.editor === editModel && projectDomain
+    && editModel?.historyStateToken === bridgeRedoEntry.editorStateBefore
+    && editModel.contentRevision === bridgeRedoEntry.editorContentRevisionBefore
+    && (!bridgeRedoEntry.projectionCoverage || editModel.hasHistoryState(
+      projectionCoverageTarget(bridgeRedoEntry, "redo"),
+    ))
+    && (bridgeRedoEntry.projectionCoverage || (projectDomain.undoDepth === bridgeRedoEntry.domainUndoDepthBefore
+      && (!bridgeRedoEntry.domainChanged || projectDomain.redoLabel === bridgeRedoEntry.label))));
+  const projectUndoLabel = projectDomain?.undoLabel === PROJECT_PROJECTION_HISTORY_LABEL
+    ? null
+    : projectDomain?.undoLabel ?? null;
+  const projectRedoLabel = projectDomain?.redoLabel === PROJECT_PROJECTION_HISTORY_LABEL
+    ? null
+    : projectDomain?.redoLabel ?? null;
+  const combinedCanUndo = prefabEditSession
+    ? editModel?.canUndo === true
+    : bridgeUndoReady || editModel?.canUndo === true || (!bridgeUndoPending && projectUndoLabel !== null);
+  const combinedCanRedo = prefabEditSession
+    ? editModel?.canRedo === true
+    : bridgeRedoReady || editModel?.canRedo === true || (!bridgeRedoPending && projectRedoLabel !== null);
+  const combinedUndoLabel = prefabEditSession
+    ? editModel?.undoLabel ?? null
+    : bridgeUndoReady
+      ? bridgeUndoEntry?.label ?? null
+      : editModel?.canUndo ? editModel.undoLabel : bridgeUndoPending ? null : projectUndoLabel;
+  const combinedRedoLabel = prefabEditSession
+    ? editModel?.redoLabel ?? null
+    : bridgeRedoReady
+      ? bridgeRedoEntry?.label ?? null
+      : editModel?.canRedo ? editModel.redoLabel : bridgeRedoPending ? null : projectRedoLabel;
+  const visibleHistory = useMemo(() => {
+    if (!editModel) {
+      return { timeline: [], cursor: 0, requiresCoordinatedTraversal: false };
+    }
+    const scoped = (entry: ProjectHistoryBridgeEntry): boolean => (
+      entry.session === projectSession && entry.editor === editModel
+    );
+    return combineHistoryTimeline(
+      editModel.historyTimeline,
+      editModel.historyCursor,
+      projectHistoryBridge.undo.filter(scoped),
+      projectHistoryBridge.redo.filter(scoped),
+      (state) => editModel.historyCursorForState(state),
+    );
+  }, [editHistoryRevision, editModel, projectDomainUiRevision, projectSession]);
 
   // Preferences are durable, so the running controller is re-synced whenever the
   // settings page writes; a controller created later reads the store itself.
@@ -685,7 +1951,15 @@ export function App() {
   const ensureEnvironment = useCallback((): Promise<EnvironmentLibrary | null> => {
     if (!environmentRequestRef.current) {
       setEnvironmentLoading(true);
-      environmentRequestRef.current = loadEnvironmentLibrary()
+      const viewerSettings = useSettingsStore.getState().settings;
+      const gpu = gpuReport(viewerSettings.gpuPreference);
+      const rendererGpu = viewerSettings.gpuAcceleration && gpu.status === "hardware"
+        ? viewerSettings.gpuPreference
+        : "low-power";
+      environmentRequestRef.current = loadEnvironmentLibrary(
+        undefined,
+        rendererGpu,
+      )
         .then((result) => {
           if (result.value) return result.value;
           // The bake is optional like every other library, so a missing one is
@@ -729,12 +2003,12 @@ export function App() {
     controllerRef.current?.setEnvironmentPreview(
       environmentPreview.world ? effectiveMapSettings.skyLevelNameIndex : null,
       environmentPreview.world ? effectiveMapSettings.groundNameIndex : null,
-      mapGrid,
+      activeEditGrid,
     );
-  }, [environmentPreview, effectiveMapSettings.skyLevelNameIndex, effectiveMapSettings.groundNameIndex, mapGrid]);
+  }, [activeEditGrid, environmentPreview, effectiveMapSettings.skyLevelNameIndex, effectiveMapSettings.groundNameIndex]);
   // The build grid marks the same footprint the previewed ground covers, and
   // does so whether or not anything is being previewed or edited.
-  useEffect(() => { controllerRef.current?.setMapGrid(mapGrid); }, [mapGrid]);
+  useEffect(() => { controllerRef.current?.setMapGrid(activeEditGrid); }, [activeEditGrid]);
 
   const finishSourceListing = useCallback(() => {
     setPhase(useViewerStore.getState().currentMap ? "ready" : "source-ready");
@@ -760,7 +2034,7 @@ export function App() {
           if (abort.signal.aborted) return;
           setSources(roots);
           setCurrentSourceDirectoryId(null);
-          setError("目录内容已更新，已回到地图目录。");
+          setError("目录内容已更新，已回到文件目录。");
           finishSourceListing();
           return;
         } catch (fallbackError) {
@@ -813,6 +2087,18 @@ export function App() {
     }
   }, [adoptRootsListing, setError]);
 
+  /** Open the shared creation flow at the roots view or at a workspace folder. */
+  const openCreateProject = useCallback((directoryId: string | null): void => {
+    const activeStage = prefabEditSessionRef.current;
+    if (activeStage) {
+      setError(prefabStageBlockingMessage(activeStage, "创建项目"));
+      return;
+    }
+    setDialogOpen(false);
+    setCreateProjectOpen(true);
+    void browseSourceDirectory(directoryId);
+  }, [browseSourceDirectory]);
+
   useEffect(() => {
     const controller = new AbortController();
     // A fresh gate per run, published before the first await: React's
@@ -827,6 +2113,11 @@ export function App() {
         const serverConfig = await getConfig(controller.signal);
         if (serverConfig.apiVersion !== 1) throw new Error("查看器配置版本不受支持");
         setConfig(serverConfig);
+        const viewerSettings = useSettingsStore.getState().settings;
+        const gpu = gpuReport(viewerSettings.gpuPreference);
+        const rendererGpu = viewerSettings.gpuAcceleration && gpu.status === "hardware"
+          ? viewerSettings.gpuPreference
+          : "low-power";
         // The baked libraries are optional game data: a missing library costs
         // labels, geometry or textures, never the scene itself, so it never
         // aborts boot.  It does have to be said out loud -- an unserved
@@ -836,7 +2127,7 @@ export function App() {
           loadItemCatalog(controller.signal),
           loadAssetMap(controller.signal),
           loadMeshLibrary(controller.signal),
-          loadTextureLibrary(controller.signal),
+          loadTextureLibrary(controller.signal, rendererGpu),
           loadIconLibrary(controller.signal),
         ]);
         setItemCatalog(catalog.value);
@@ -869,7 +2160,6 @@ export function App() {
         // One boot notice, most damaging first. A missing library means the
         // scene is wrong; no GPU means it is right but too slow to fly through;
         // an unsupported texture format costs a few surfaces their paint.
-        const gpu = gpuReport();
         if (failed.length) {
           // Only an artifact that is genuinely not published is the baker's
           // fault. One that answered and was rejected has its own reason, and
@@ -880,10 +2170,10 @@ export function App() {
           setError(faults.length
             ? `未能加载${names}（/artifacts）：${faults.map((entry) => entry.failure?.detail).join("；")}。`
             : `未能加载${names}（/artifacts）。请先用 tools.map_baker 生成 Map_Engine/generated，否则场景只会显示占位方块。`);
-        } else if (gpu.status !== "hardware" && useSettingsStore.getState().settings.gpuAcceleration) {
+        } else if (gpu.status !== "hardware" && viewerSettings.gpuAcceleration) {
           setError(`无法启用 GPU 加速：${gpu.reason}。${gpu.remedy}`);
         } else if (textures.value?.unsupportedFormats.length) {
-          setError(`此浏览器不支持压缩纹理格式 ${textures.value.unsupportedFormats.join("、")}，相关表面将保持无贴图。`);
+          setError(`当前可切换 GPU 策略未共同支持压缩纹理格式 ${textures.value.unsupportedFormats.join("、")}，相关表面将保持无贴图。`);
         }
         setPhase("listing-sources");
         // Mounted roots are shown but not auto-opened: reading a persisted
@@ -926,8 +2216,86 @@ export function App() {
   /** Remember which file the open map can be written back to, if any. */
   const adoptOrigin = useCallback((origin: MapOrigin | null) => {
     originRef.current = origin;
-    setCanOverwrite(origin !== null);
+    const session = projectSessionRef.current;
+    setCanOverwrite(session ? Boolean(session.target) : origin !== null);
   }, []);
+
+  const publishProjectSession = useCallback((
+    session: AuthoringProjectSession | null,
+    options: {
+      readonly appendPrefabInstanceId?: string;
+      readonly appendPrefabPlacementPlan?: PrefabPlacementPreviewPlan;
+      readonly reconcilePrefabInstanceIds?: readonly string[];
+    } = {},
+  ) => {
+    const previousSession = projectSessionRef.current;
+    if (previousSession !== session) {
+      projectHistoryBridgeRef.current = { undo: [], redo: [] };
+      setPendingPrefabPlacement(null);
+    }
+    const editorState = useEditorStore.getState();
+    const liveEditor = editorState.model;
+    if (liveEditor && previousSession && previousSession !== session
+      && previousSession.editorModel === liveEditor) {
+      editorState.mutate((model) => model.reconcileProjectedActors([], []));
+    }
+    if (liveEditor && session?.model && session.editorModel === liveEditor) {
+      // Rebuild the durable mapping after Project Undo/Redo before resolving
+      // authoring-owner selection. Prefab children remain a derived viewport
+      // layer and are reconciled separately, never into this durable map.
+      session.actorProjection = actorProjectionForEditor(
+        session.model,
+        liveEditor,
+        session.actorProjection,
+      );
+      try {
+        editorState.mutate((model) => {
+          if (options.appendPrefabInstanceId) {
+            appendProjectPrefabInstanceProjection(
+              session.model!,
+              model,
+              options.appendPrefabInstanceId,
+              options.appendPrefabPlacementPlan,
+            );
+          } else if (options.reconcilePrefabInstanceIds !== undefined) {
+            for (const instanceId of options.reconcilePrefabInstanceIds) {
+              reconcileProjectPrefabInstanceProjection(session.model!, model, instanceId);
+            }
+          } else {
+            reconcileProjectPrefabProjection(session.model!, model);
+          }
+        });
+      } catch (caught) {
+        try {
+          // The append path is an optimization only. If its precondition was
+          // invalidated, recover through the complete authoritative rebuild.
+          editorState.mutate((model) => reconcileProjectPrefabProjection(session.model!, model));
+        } catch (fallbackCaught) {
+          // A malformed/broken authoring reference must not leave an older,
+          // plausible-looking instance on the canvas.
+          editorState.mutate((model) => model.reconcileProjectedActors([], []));
+          setError(`预制件场景投影失败：${projectCommandMessage(fallbackCaught ?? caught)}`);
+        }
+      }
+    }
+    projectSessionRef.current = session;
+    if (session?.readOnlyReason) {
+      // Enforce the capability boundary synchronously with publication. The
+      // toolbar effect is useful feedback, but pointer callbacks and stale
+      // dialogs must not get one event-loop turn in which they can still edit.
+      useEditorStore.getState().setEnabled(false);
+      useClipboardStore.getState().endPaste();
+      setPendingPrefabPlacement(null);
+      setMapSettingsOpen(false);
+      setMapOptimizationKind(null);
+      setSelectionParametersSession(null);
+      setTowerModuleSettingsSession(null);
+      setEditMenu(null);
+    }
+    setProjectSessionState(session);
+    setCanOverwrite(Boolean(session?.target));
+    setProjectDomainUiRevision((revision) => revision + 1);
+  }, [setError, setPendingPrefabPlacement]);
 
   /** Note whether the scene holds generated blocks no file has; see the state. */
   const markGenerated = useCallback((unsaved: boolean) => {
@@ -969,6 +2337,7 @@ export function App() {
    */
   const adoptPathChanges = useCallback((changes: readonly PathChange[]) => {
     if (!changes.length) return;
+    const rebindGeneration = ++pathRebindGenerationRef.current;
     // The store carries the entries, the unfolded folders and the remembered
     // camera views across the rename together.
     useWorkspaceStore.getState().applyPathChanges(changes);
@@ -977,7 +2346,39 @@ export function App() {
     const sourceId = remapIdThrough(origin.sourceId, changes);
     if (sourceId === origin.sourceId) return;
     adoptOrigin({ sourceId, relativePath: splitEntryId(sourceId).relativePath });
-  }, [adoptOrigin]);
+    const session = projectSessionRef.current;
+    if (session && !session.readOnlyReason && session.target && /\.cugc$/i.test(sourceId)) {
+      const previousFingerprint = session.expectedFingerprint;
+      const target = existingCugcSaveTarget(sourceId);
+      // Never leave the old path writable while the renamed handle is being
+      // verified. A late result may only fill this deliberately empty binding.
+      session.target = null;
+      session.expectedFingerprint = null;
+      publishProjectSession(session);
+      void fingerprintSaveTarget(target, verifyCugcCandidate).then((fingerprint) => {
+        if (pathRebindGenerationRef.current !== rebindGeneration
+          || projectSessionRef.current !== session
+          || session.target !== null
+          || originRef.current?.sourceId !== sourceId) return;
+        if (!fingerprint || fingerprint.projectId !== session.coordinator.projectId
+          || (previousFingerprint && !sameCugcFingerprintContent(previousFingerprint, fingerprint))) {
+          throw new Error("重命名后的文件内容与当前项目保存点不一致。");
+        }
+        session.target = target;
+        session.expectedFingerprint = fingerprint;
+        publishProjectSession(session);
+        void bindProjectRecoveryRef.current(session, session.model!.project.name);
+      }).catch((caught) => {
+        if (pathRebindGenerationRef.current === rebindGeneration
+          && projectSessionRef.current === session
+          && originRef.current?.sourceId === sourceId) {
+          unbindDeletedSaveTarget(session);
+          publishProjectSession(session);
+          setError(`重命名后无法重新绑定项目保存目标：${messageFor(caught)}`);
+        }
+      });
+    }
+  }, [adoptOrigin, publishProjectSession, setError]);
 
   /**
    * Let go of a file the tree has just deleted.
@@ -988,10 +2389,23 @@ export function App() {
    */
   const adoptPathRemovals = useCallback((removedIds: readonly string[]) => {
     if (!removedIds.length) return;
+    pathRebindGenerationRef.current += 1;
     useWorkspaceStore.getState().applyPathRemovals(removedIds);
     const origin = originRef.current;
-    if (origin && removedIds.some((removed) => isUnderId(origin.sourceId, removed))) adoptOrigin(null);
-  }, [adoptOrigin]);
+    const originRemoved = Boolean(origin
+      && removedIds.some((removed) => isUnderId(origin.sourceId, removed)));
+    if (originRemoved) adoptOrigin(null);
+
+    const session = projectSessionRef.current;
+    const directoryTarget = session?.target as Partial<NewDirectoryCugcSaveTarget> | null | undefined;
+    const directoryTargetRemoved = typeof directoryTarget?.directoryId === "string"
+      && removedIds.some((removed) => isUnderId(directoryTarget.directoryId as string, removed));
+    const existingCugcTargetRemoved = originRemoved && Boolean(origin && /\.cugc$/i.test(origin.sourceId));
+    if (session && (directoryTargetRemoved || existingCugcTargetRemoved)) {
+      unbindDeletedSaveTarget(session);
+      publishProjectSession(session);
+    }
+  }, [adoptOrigin, publishProjectSession]);
 
   /**
    * Ask before throwing away edits.
@@ -1010,14 +2424,16 @@ export function App() {
   const confirmDiscardEdits = useCallback(async (): Promise<boolean> => {
     await waitForMapWrites();
     const model = useEditorStore.getState().model;
+    const session = projectSessionRef.current;
     const generated = generatedUnsavedRef.current;
-    if (!model?.dirty && !generated) return true;
+    if (!(session?.coordinator.dirty ?? model?.dirty) && !generated) return true;
     const { added, removed, modified } = model?.counts() ?? { added: 0, removed: 0, modified: 0 };
     // Named rather than counted, because the settings are the one pending change
     // that moves none of the three numbers: a map staged for a new sky would
     // otherwise be described as "新增 0、删除 0、修改 0" and read as nothing.
     const changes = [
       generated ? "生成的方块还没有写入文件" : null,
+      session?.coordinator.lastSavedRevision === null ? "项目还没有保存为 .cugc" : null,
       added ? `新增 ${added} 个方块` : null,
       removed ? `删除 ${removed} 个方块` : null,
       modified ? `修改 ${modified} 个方块` : null,
@@ -1039,7 +2455,13 @@ export function App() {
 
   useEffect(() => {
     const onBeforeUnload = (event: BeforeUnloadEvent): void => {
-      if (!useEditorStore.getState().model?.dirty && !generatedUnsavedRef.current) return;
+      if (prefabEditSessionRef.current?.model.dirty) {
+        event.preventDefault();
+        event.returnValue = "";
+        return;
+      }
+      const sessionDirty = projectSessionRef.current?.coordinator.dirty;
+      if (!(sessionDirty ?? useEditorStore.getState().model?.dirty) && !generatedUnsavedRef.current) return;
       event.preventDefault();
       // Chrome ignores the string and shows its own text, but returning one is
       // still what marks the event as "needs confirming" in older engines.
@@ -1066,6 +2488,35 @@ export function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  /** Keep the configurable Object-member drill key separate from click modifiers. */
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.repeat || viewportKeyboardBlocked(event.target)) return;
+      const editor = useEditorStore.getState();
+      if (!editor.enabled || !editor.model) return;
+      if (!shortcutMatches(
+        event,
+        "selection-drill",
+        useShortcutStore.getState().bindings,
+        { ignoreModifiers: true },
+      )) return;
+      selectionDrillHeldCodeRef.current = event.code;
+      event.preventDefault();
+    };
+    const onKeyUp = (event: KeyboardEvent): void => {
+      if (event.code === selectionDrillHeldCodeRef.current) selectionDrillHeldCodeRef.current = null;
+    };
+    const reset = (): void => { selectionDrillHeldCodeRef.current = null; };
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("blur", reset);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("blur", reset);
+    };
   }, []);
 
   /** Keep the side column aligned with the interaction state. */
@@ -1242,17 +2693,318 @@ export function App() {
     }
   }, [rememberCameraView, markGenerated, setCurrentMap, setError, setLastActiveScene, setPhase, settleCancelledReplacement]);
 
-  /** Read a `.data` file and compile it inside the protected worker. */
-  const compileSource = useCallback(async (sourceId: string, displayName: string, signal: AbortSignal): Promise<CompiledMap> => {
-    const { bytes } = await readMapFile(sourceId);
+  /** Open either authoring container or native import without conflating them. */
+  const prepareAuthoringSource = useCallback(async (
+    sourceId: string,
+    displayName: string,
+    fileKind: "data" | "cugc",
+    signal: AbortSignal,
+  ): Promise<PreparedAuthoringProject> => {
+    const loaded = await readMapFile(sourceId);
     if (signal.aborted) throw new DOMException("Aborted", "AbortError");
-    return compileMapFile(bytes, displayName, signal);
+    if (fileKind === "cugc") {
+      return prepareCugcAuthoringBytes(new Uint8Array(loaded.bytes), displayName, signal);
+    }
+
+    const compiled = await compileMapFile(loaded.bytes, displayName, signal);
+    const nativeBytes = Uint8Array.from(compiled.sourceBytes);
+    const facts = nativeFactsFromCompiled(compiled);
+    const nativeProfile = nativeProfileForDataFileVersion(facts.dataFileVersion)
+      ?? NATIVE_V7_DEFAULT_PROFILE;
+    const descriptor = {
+      source: "imported" as const,
+      profileId: nativeProfile.profileId,
+      profileRevision: nativeProfile.profileRevision,
+      gameBuildId: nativeProfile.gameBuildId,
+      dataFileVersion: facts.dataFileVersion,
+      baseGameMode: facts.gameMode,
+      baseMapSize: facts.mapSize,
+      path: "native/base.data" as const,
+      byteLength: nativeBytes.byteLength,
+      sha256: await sha256Hex(nativeBytes.buffer),
+      writerBuildId: nativeProfile.writerBuildId,
+      parserBuildId: nativeProfile.parserBuildId,
+      sourceActorCount: facts.actorCount,
+      sourceAnchorDigest: compiled.importedMap.sourceSha256,
+    };
+    const baseline = new OpaqueNativeBaseline(descriptor, nativeBytes);
+    let readOnlyReason: string | null = null;
+    try {
+      await validateNativeBaseline(baseline, {
+        parser: parseNativeBaselineBytes,
+        projectSettings: { gameMode: facts.gameMode },
+      });
+    } catch (caught) {
+      readOnlyReason = projectReadOnlyMessage(caught);
+    }
+    const model = ProjectModel.create({
+      name: displayName,
+      settings: {
+        mapName: displayName,
+        gameMode: compiled.loadedScene.manifest.gameMode,
+        mapSize: compiled.loadedScene.manifest.mapSize,
+        skyLevelNameIndex: compiled.loadedScene.manifest.skyLevelNameIndex,
+        groundNameIndex: compiled.loadedScene.manifest.groundNameIndex,
+      },
+      nativeBaseline: descriptor,
+    });
+    return {
+      projectId: model.project.id,
+      compiled,
+      baseline,
+      model,
+      persistedRevision: 0,
+      editPlanChain: [],
+      readOnlyReason,
+    };
   }, []);
+
+  /**
+   * Bind the isolated OPFS recovery slot, reconcile crash journals, and offer a
+   * newer valid recovery snapshot without ever overwriting the main target.
+   */
+  const bindProjectRecovery = useCallback(async (
+    session: AuthoringProjectSession,
+    displayName: string,
+  ): Promise<void> => {
+    if (!session.model || session.readOnlyReason) return;
+    const bindingGeneration = ++recoveryBindingGenerationRef.current;
+    const stillCurrent = (): boolean => (
+      recoveryBindingGenerationRef.current === bindingGeneration
+      && projectSessionRef.current === session
+    );
+    const clearPendingJournal = (targetIdentity: string): void => {
+      try {
+        pendingSaveJournal?.clear(session.coordinator.projectId, targetIdentity);
+      } catch {
+        if (stillCurrent()) {
+          setAutoSaveNotice({ text: "保存结果已调和，但浏览器无法清理崩溃恢复日志。" });
+        }
+      }
+    };
+    // An already-bound slot belongs to the previous main-target scope until
+    // rebind and candidate validation both succeed. Keep it readable but stop
+    // every later autosave from writing through that stale binding meanwhile.
+    if (session.recoveryTarget) {
+      session.recoveryProtected = true;
+      publishProjectSession(session);
+    }
+    const mainScopeIdentity = session.target?.identity ?? `unbound:${session.coordinator.projectId}`;
+    let recoveryTarget: SaveTarget | null;
+    try {
+      const rebound = await rebindOpfsRecoverySaveTarget(
+        session.coordinator.projectId,
+        mainScopeIdentity,
+        session.recoveryTarget,
+        { verifier: verifyCugcCandidate },
+      );
+      if (rebound.status === "conflict") {
+        if (stillCurrent()) {
+          session.recoveryTarget = rebound.target;
+          session.recoveryFingerprint = rebound.fingerprint;
+          session.recoveryProtected = true;
+          publishProjectSession(session);
+          setAutoSaveNotice({ text: "新旧路径各有不同 Recovery；已继续保护旧槽且不会自动覆盖。请先另存主项目副本。" });
+        }
+        return;
+      }
+      recoveryTarget = rebound.target;
+    } catch (caught) {
+      if (stillCurrent()) {
+        session.recoveryProtected = true;
+        publishProjectSession(session);
+        setAutoSaveNotice({ text: `恢复槽重新绑定失败；旧 Recovery 已保留：${messageFor(caught)}` });
+      }
+      return;
+    }
+    if (!stillCurrent()) return;
+    if (!recoveryTarget) {
+      session.recoveryProtected = true;
+      publishProjectSession(session);
+      setAutoSaveNotice({ text: "恢复槽不可用；旧 Recovery 已保留且不会被自动保存覆盖。" });
+      return;
+    }
+
+    // A main-target journal can survive write/close -> acknowledgement. The
+    // bytes just opened are authoritative evidence for reconciliation.
+    if (session.target && pendingSaveJournal) {
+      const pending = pendingSaveJournal.read(session.coordinator.projectId, session.target.identity);
+      if (pending) {
+        const reconciled = await session.coordinator.reconcileAfterRestart(session.target, pending);
+        if (!stillCurrent()) return;
+        if (reconciled.status === "uncertain") {
+          setAutoSaveNotice({ text: "上次主项目保存结果无法确认；项目保持 Dirty，请先另存副本。" });
+        } else {
+          clearPendingJournal(session.target.identity);
+          if (reconciled.status === "committed" && reconciled.fingerprint) {
+            session.expectedFingerprint = reconciled.fingerprint;
+          }
+        }
+      }
+    }
+
+    const snapshot = await recoveryTarget.read();
+    if (!stillCurrent()) return;
+    if (!snapshot) {
+      session.recoveryTarget = recoveryTarget;
+      session.recoveryFingerprint = null;
+      session.recoveryProtected = false;
+      publishProjectSession(session);
+      return;
+    }
+    if (snapshot.identity !== recoveryTarget.identity) {
+      session.recoveryProtected = true;
+      publishProjectSession(session);
+      setAutoSaveNotice({ text: "恢复槽身份异常，已停用本项目的自动恢复写入。" });
+      return;
+    }
+
+    let recovered: PreparedAuthoringProject;
+    try {
+      recovered = await prepareCugcAuthoringBytes(
+        snapshot.bytes,
+        `${displayName}（Recovery）`,
+      );
+    } catch (caught) {
+      if (stillCurrent()) {
+        session.recoveryProtected = true;
+        publishProjectSession(session);
+        setAutoSaveNotice({ text: `恢复槽不可用且已停止覆盖：${messageFor(caught)}` });
+      }
+      return;
+    }
+    if (!stillCurrent()) return;
+    const identity = recovered.cugcSourceIdentity;
+    if (!identity
+      || recovered.projectId !== session.coordinator.projectId
+      || recovered.readOnlyReason
+      || !recovered.model) {
+      session.recoveryProtected = true;
+      publishProjectSession(session);
+      setAutoSaveNotice({ text: "恢复槽不属于当前可编辑项目，已保留但不会覆盖。" });
+      return;
+    }
+    const recoveryFingerprint: TargetFingerprint = Object.freeze({
+      identity: recoveryTarget.identity,
+      byteLength: identity.byteLength,
+      lastModifiedHint: snapshot.lastModifiedHint ?? null,
+      sha256: identity.sha256,
+      projectId: identity.projectId,
+      persistedRevision: identity.persistedRevision,
+      commitId: identity.commitId,
+    });
+
+    // Reconcile the recovery journal even when it is newer than the main file:
+    // a temporary coordinator has exactly the candidate revision as its current
+    // history and performs no write.
+    if (pendingSaveJournal) {
+      const pending = pendingSaveJournal.read(session.coordinator.projectId, recoveryTarget.identity);
+      if (pending) {
+        const reconciler = new SaveCoordinator({
+          projectId: session.coordinator.projectId,
+          currentRevision: () => Math.max(identity.persistedRevision, pending.persistedRevision),
+          verifier: verifyCugcCandidate,
+        });
+        const result = await reconciler.reconcileAfterRestart(recoveryTarget, pending);
+        if (!stillCurrent()) return;
+        if (result.status !== "uncertain") {
+          clearPendingJournal(recoveryTarget.identity);
+        }
+      }
+    }
+
+    const currentRevision = authoringRevision(session);
+    if (identity.persistedRevision < currentRevision) {
+      session.recoveryTarget = recoveryTarget;
+      session.recoveryFingerprint = recoveryFingerprint;
+      session.recoveryProtected = false;
+      publishProjectSession(session);
+      return;
+    }
+    if (identity.persistedRevision === currentRevision) {
+      const matchesMainCheckpoint = session.expectedFingerprint !== null
+        && sameCugcFingerprintContent(session.expectedFingerprint, recoveryFingerprint);
+      session.recoveryTarget = recoveryTarget;
+      session.recoveryFingerprint = recoveryFingerprint;
+      session.recoveryProtected = !matchesMainCheckpoint;
+      publishProjectSession(session);
+      if (!matchesMainCheckpoint) {
+        setAutoSaveNotice({ text: `Recovery r${identity.persistedRevision} 与主项目同 revision 但内容不同；已作为分叉保留，自动保存不会覆盖。请先另存主项目副本。` });
+      }
+      return;
+    }
+
+    const acceptRecovery = await askConfirm({
+      title: "发现较新的自动恢复快照",
+      message: `主项目为 r${currentRevision}，恢复槽为 r${identity.persistedRevision}。是否恢复较新的本地修改？`,
+      note: "恢复后项目仍为 Dirty；只有手动保存主 .cugc 才会标记为 Clean。",
+      confirmLabel: "恢复本地修改",
+      cancelLabel: "暂不恢复",
+    });
+    if (!stillCurrent()) return;
+    if (!acceptRecovery || session.coordinator.dirty || generatedUnsavedRef.current) {
+      session.recoveryTarget = recoveryTarget;
+      session.recoveryFingerprint = recoveryFingerprint;
+      session.recoveryProtected = true;
+      publishProjectSession(session);
+      setAutoSaveNotice({ text: `已保留 Recovery r${identity.persistedRevision}；自动保存不会覆盖它。` });
+      return;
+    }
+
+    const previousMap = useViewerStore.getState().currentMap;
+    const previousEntry = previousMap
+      ? useWorkspaceStore.getState().maps.find((entry) => entry.map.sceneKey === previousMap.sceneKey)
+      : undefined;
+    const canReplace = (): boolean => stillCurrent()
+      && !session.coordinator.dirty
+      && !generatedUnsavedRef.current;
+    if (await presentCompiled(recovered.compiled, { canReplace }) !== "loaded") return;
+    const recoveredSession = createAuthoringSession(recovered, {
+      target: session.target,
+      expectedFingerprint: session.expectedFingerprint,
+      suggestedFileName: session.suggestedFileName,
+      acknowledged: false,
+      lastSavedRevision: session.coordinator.lastSavedRevision,
+      lastRecoveryRevision: identity.persistedRevision,
+    });
+    recoveredSession.recoveryTarget = recoveryTarget;
+    recoveredSession.recoveryFingerprint = recoveryFingerprint;
+    attachEditorModel(recoveredSession, useEditorStore.getState().model);
+    publishProjectSession(recoveredSession);
+    if (previousEntry) {
+      if (previousMap?.sceneKey !== recovered.compiled.importedMap.sceneKey) {
+        removeWorkspaceMap(previousMap!.sceneKey);
+      }
+      openWorkspaceMap({
+        map: recovered.compiled.importedMap,
+        origin: previousEntry.origin,
+        openedAt: previousEntry.openedAt,
+      });
+    }
+    setAutoSaveNotice({ text: `已恢复 Recovery r${identity.persistedRevision}；请手动保存主项目。` });
+  }, [
+    openWorkspaceMap, pendingSaveJournal, presentCompiled, publishProjectSession,
+    removeWorkspaceMap,
+  ]);
+  useEffect(() => {
+    bindProjectRecoveryRef.current = bindProjectRecovery;
+  }, [bindProjectRecovery]);
 
   const importSource = useCallback(async (
     source: MapSource,
     sourceKind: "directory" | "mobile" = "directory",
   ): Promise<boolean> => {
+    const activeStage = prefabEditSessionRef.current;
+    if (activeStage) {
+      setError(prefabStageBlockingMessage(activeStage, "打开其他项目"));
+      return false;
+    }
+    // UGCP is an exchange package for an already-open authoring project, never
+    // a workspace map. Its dedicated directory action routes around this path.
+    if (source.fileKind === "ugcp" || /\.ugcp$/i.test(source.name)) {
+      setError(".ugcp 是预制件包，请从文件目录将它导入当前项目。");
+      return false;
+    }
     // Capture before the confirmation awaits: edits made while a save settles
     // or the question is open were not part of what the user approved.
     const replacement = captureSceneReplacement(replacementState());
@@ -1267,8 +3019,38 @@ export function App() {
     setError(null);
     setPhase("importing");
     try {
-      const compiled = await compileSource(source.sourceId, exportStem(source.name), abort.signal);
+      const fileKind = source.fileKind ?? (/\.cugc$/i.test(source.name) ? "cugc" : "data");
+      const prepared = await prepareAuthoringSource(
+        source.sourceId,
+        exportStem(source.name),
+        fileKind,
+        abort.signal,
+      );
+      const compiled = prepared.compiled;
       if (abort.signal.aborted) return false;
+      const workspaceOrigin: WorkspaceMapOrigin = sourceKind === "directory"
+        ? {
+            kind: "source",
+            sourceId: source.sourceId,
+            relativePath: source.relativePath ?? source.name,
+            fileKind,
+          }
+        : { kind: "mobile", sourceId: source.sourceId, fileName: source.name, fileKind };
+      let target: SaveTarget | NewDirectoryCugcSaveTarget | null = null;
+      let expectedFingerprint: TargetFingerprint | null = null;
+      if (sourceKind === "directory") {
+        if (fileKind === "data") {
+          target = newDirectoryCugcSaveTarget(
+            source.directoryId ?? parentDirectoryId(source.sourceId),
+            cugcFileName(source.name),
+          );
+        } else if (!prepared.readOnlyReason && prepared.model) {
+          target = existingCugcSaveTarget(source.sourceId);
+          expectedFingerprint = await fingerprintSaveTarget(target, verifyCugcCandidate);
+          if (abort.signal.aborted) return false;
+          assertCugcFingerprintMatchesPrepared(prepared, expectedFingerprint);
+        }
+      }
       // Avoid decoding a result that can no longer replace the approved state;
       // `presentCompiled` repeats this at its own final destructive boundary.
       if (!canReplace()) {
@@ -1279,9 +3061,15 @@ export function App() {
         sourceId: sourceKind === "directory" ? source.sourceId : null,
         canReplace,
       }) !== "loaded") return false;
-      const workspaceOrigin: WorkspaceMapOrigin = sourceKind === "directory"
-        ? { kind: "source", sourceId: source.sourceId, relativePath: source.relativePath ?? source.name }
-        : { kind: "mobile", sourceId: source.sourceId, fileName: source.name };
+      const session = createAuthoringSession(prepared, {
+        target,
+        expectedFingerprint,
+        suggestedFileName: source.name,
+        acknowledged: fileKind === "cugc",
+      });
+      attachEditorModel(session, useEditorStore.getState().model);
+      publishProjectSession(session);
+      void bindProjectRecovery(session, exportStem(source.name));
       // A mobile `File` is readable for this page session but is not a writable
       // handle. Keeping it out of `originRef` is what makes 保存 use download /
       // 另存 and keeps 自动保存 from ever pretending it can overwrite it.
@@ -1306,7 +3094,8 @@ export function App() {
       if (importAbortRef.current === abort) importAbortRef.current = null;
     }
   }, [
-    adoptOrigin, compileSource, confirmDiscardEdits, openWorkspaceMap, presentCompiled,
+    adoptOrigin, bindProjectRecovery, confirmDiscardEdits, openWorkspaceMap, prepareAuthoringSource, presentCompiled,
+    publishProjectSession,
     replacementCurrent, replacementState, setError, setPhase, settleCancelledReplacement,
   ]);
 
@@ -1331,16 +3120,169 @@ export function App() {
     }
   }, [importSource, setError]);
 
-  /**
-   * Open a map the tree has just written.
-   *
-   * A blank project has nothing in it to look at, so the only useful next step
-   * is to start building: edit mode comes up with it, which is also what the
-   * new-project dialog says it will do.
-   */
-  const openNewProject = useCallback(async (source: MapSource): Promise<void> => {
-    if (await importSource(source)) setEditing(true);
-  }, [importSource, setEditing]);
+  /** Build, persist, read back and only then publish a new `.cugc` project. */
+  const createNewProject = useCallback(async (
+    location: CreateProjectLocation,
+    settings: MapSettings,
+  ): Promise<boolean> => {
+    const activeStage = prefabEditSessionRef.current;
+    if (activeStage) {
+      setError(prefabStageBlockingMessage(activeStage, "创建项目"));
+      return false;
+    }
+    const replacement = captureSceneReplacement(replacementState());
+    if (!replacement || !await confirmDiscardEdits() || !replacementCurrent(replacement)) return false;
+    loadAbortRef.current?.abort();
+    importAbortRef.current?.abort();
+    const abort = new AbortController();
+    importAbortRef.current = abort;
+    setError(null);
+    setPhase("importing");
+    try {
+      const baseline = await createNativeBaseline({
+        gameMode: settings.gameMode,
+        source: "generated",
+        builder: async ({ gameMode }) => {
+          const written = await buildBlankNativeBaseline({ ...settings, gameMode });
+          return Uint8Array.from(written.bytes);
+        },
+        parser: parseNativeBaselineBytes,
+        requireEmpty: true,
+      });
+      const compiled = await materializeProjectData(baseline, [], settings.mapName, abort.signal);
+      if (abort.signal.aborted || !replacementCurrent(replacement)) {
+        settleCancelledReplacement();
+        return false;
+      }
+      const model = ProjectModel.create({
+        name: settings.mapName,
+        settings: {
+          mapName: settings.mapName,
+          gameMode: settings.gameMode,
+          mapSize: settings.mapSize,
+          skyLevelNameIndex: settings.skyLevelNameIndex,
+          groundNameIndex: settings.groundNameIndex,
+        },
+        nativeBaseline: baseline.descriptor,
+      });
+      const prepared: PreparedAuthoringProject = {
+        projectId: model.project.id,
+        compiled,
+        baseline,
+        model,
+        persistedRevision: 0,
+        editPlanChain: [],
+        readOnlyReason: null,
+      };
+      const fileName = cugcFileName(settings.mapName);
+      const target = location.directoryId
+        ? newDirectoryCugcSaveTarget(location.directoryId, fileName)
+        : null;
+      let session = createAuthoringSession(prepared, {
+        target,
+        expectedFingerprint: null,
+        suggestedFileName: settings.mapName,
+        acknowledged: false,
+      });
+
+      // Freeze the initial revision into the same CUGC envelope an ordinary
+      // project Save uses. The expensive baseline work above remains in memory;
+      // no viewport or workspace state changes until this write is confirmed.
+      const snapshotRevision = authoringRevision(session);
+      const commitId = crypto.randomUUID();
+      const versions = buildVersionManifest(session.release);
+      const payload = buildCugcProjectPayload(model, [], baseline, {
+        persistedRevision: snapshotRevision,
+        commitId,
+        createdBy: {
+          app: "calabiyau-map-engine",
+          packageVersion: versions.packageVersion,
+          commit: import.meta.env.VITE_GIT_COMMIT || "development",
+        },
+      });
+      setPhase("saving-project");
+      const candidate = await encodeCugc(payload);
+      if (abort.signal.aborted || !replacementCurrent(replacement)) {
+        settleCancelledReplacement();
+        return false;
+      }
+
+      let createdSource: MapSource | null = null;
+      if (target) {
+        const result = await session.coordinator.save({
+          snapshotRevision,
+          commitId,
+          candidate,
+          target,
+          expectedFingerprint: null,
+        });
+        session.expectedFingerprint = result.fingerprint;
+        createdSource = target.createdSource();
+        if (!createdSource) throw new Error("项目文件写入完成，但没有取得可重新打开的文件来源。");
+      } else {
+        // A touch/browser fallback cannot retain a writable directory handle,
+        // but creation still produces the project file now rather than leaving
+        // an unnamed draft for a later Save command.
+        if (!await saveCugcCopy(candidate, fileName)) {
+          finishSourceListing();
+          return false;
+        }
+        session = createAuthoringSession(prepared, {
+          target: null,
+          expectedFingerprint: null,
+          suggestedFileName: settings.mapName,
+          acknowledged: true,
+        });
+      }
+      model.commands.acknowledgeSaved(snapshotRevision);
+
+      const loadOutcome = await presentCompiled(compiled, { canReplace: () => replacementCurrent(replacement) });
+      if (loadOutcome !== "loaded") {
+        // The persisted project is still a successful creation and will appear
+        // in the tree after refresh even if this device cannot build its scene.
+        if (createdSource) setRootsRevision((revision) => revision + 1);
+        return true;
+      }
+      attachEditorModel(session, useEditorStore.getState().model);
+      publishProjectSession(session);
+      void bindProjectRecovery(session, settings.mapName);
+      const workspaceOrigin: WorkspaceMapOrigin = createdSource
+        ? {
+            kind: "source",
+            sourceId: createdSource.sourceId,
+            relativePath: createdSource.relativePath ?? createdSource.name,
+            fileKind: "cugc",
+          }
+        : {
+            kind: "draft",
+            directoryId: null,
+            fileName,
+            fileKind: "cugc",
+            projectId: session.coordinator.projectId,
+          };
+      adoptOrigin(writableSource(workspaceOrigin));
+      openWorkspaceMap({
+        map: compiled.importedMap,
+        origin: workspaceOrigin,
+        openedAt: Date.now(),
+      });
+      if (createdSource) setRootsRevision((revision) => revision + 1);
+      setEditing(true);
+      setPhase("ready");
+      return true;
+    } catch (caught) {
+      if (abort.signal.aborted || isAbortError(caught)) return false;
+      setError(messageFor(caught));
+      setPhase("error");
+      return false;
+    } finally {
+      if (importAbortRef.current === abort) importAbortRef.current = null;
+    }
+  }, [
+    adoptOrigin, bindProjectRecovery, confirmDiscardEdits, finishSourceListing, openWorkspaceMap, presentCompiled,
+    publishProjectSession, replacementCurrent, replacementState, setEditing, setError, setPhase,
+    settleCancelledReplacement,
+  ]);
 
   /**
    * Show a workspace map.
@@ -1354,6 +3296,11 @@ export function App() {
     entry: WorkspaceMapEntry,
     approvedReplacement?: SceneReplacementCheckpoint,
   ) => {
+    const activeStage = prefabEditSessionRef.current;
+    if (activeStage) {
+      setError(prefabStageBlockingMessage(activeStage, "切换地图"));
+      return;
+    }
     if (useViewerStore.getState().currentMap?.sceneKey === entry.map.sceneKey) return;
     const replacement = approvedReplacement ?? captureSceneReplacement(replacementState());
     if (!replacement) return;
@@ -1363,7 +3310,7 @@ export function App() {
     const sourceId = readableSourceId(entry.origin);
     if (!sourceId) {
       markWorkspaceUnavailable(entry.map.sceneKey);
-      setError("该地图来自旧版上传来源，已无法重新加载，请从地图目录重新导入。");
+      setError("该地图来自旧版上传来源，已无法重新加载，请从文件目录重新导入。");
       setPhase("error");
       return;
     }
@@ -1374,8 +3321,22 @@ export function App() {
     setError(null);
     setPhase("importing");
     try {
-      const compiled = await compileSource(sourceId, entry.map.name, abort.signal);
+      const fileKind = workspaceOriginFileKind(entry.origin);
+      const prepared = await prepareAuthoringSource(sourceId, entry.map.name, fileKind, abort.signal);
+      const compiled = prepared.compiled;
       if (abort.signal.aborted) return;
+      let target: SaveTarget | NewDirectoryCugcSaveTarget | null = null;
+      let expectedFingerprint: TargetFingerprint | null = null;
+      if (entry.origin.kind === "source") {
+        if (fileKind === "data") {
+          target = newDirectoryCugcSaveTarget(parentDirectoryId(sourceId), cugcFileName(entry.map.name));
+        } else if (!prepared.readOnlyReason && prepared.model) {
+          target = existingCugcSaveTarget(sourceId);
+          expectedFingerprint = await fingerprintSaveTarget(target, verifyCugcCandidate);
+          if (abort.signal.aborted) return;
+          assertCugcFingerprintMatchesPrepared(prepared, expectedFingerprint);
+        }
+      }
       if (!canReplace()) {
         settleCancelledReplacement();
         return;
@@ -1384,6 +3345,15 @@ export function App() {
         sourceId: entry.origin.kind === "source" ? sourceId : null,
         canReplace,
       }) !== "loaded") return;
+      const session = createAuthoringSession(prepared, {
+        target,
+        expectedFingerprint,
+        suggestedFileName: entry.map.name,
+        acknowledged: fileKind === "cugc",
+      });
+      attachEditorModel(session, useEditorStore.getState().model);
+      publishProjectSession(session);
+      void bindProjectRecovery(session, entry.map.name);
       adoptOrigin(writableSource(entry.origin));
       // An entry is keyed by the content hash of the file it was read from, so a
       // file that has changed since -- by the game, by another tool, or by a
@@ -1401,8 +3371,83 @@ export function App() {
       if (importAbortRef.current === abort) importAbortRef.current = null;
     }
   }, [
-    adoptOrigin, compileSource, confirmDiscardEdits, markWorkspaceUnavailable, openWorkspaceMap,
+    adoptOrigin, bindProjectRecovery, confirmDiscardEdits, markWorkspaceUnavailable, openWorkspaceMap,
+    prepareAuthoringSource, publishProjectSession,
     presentCompiled, removeWorkspaceMap, replacementCurrent, replacementState, setError, setPhase,
+    settleCancelledReplacement,
+  ]);
+
+  /** Publish a user-selected, exact-slot draft Recovery as a still-Dirty session. */
+  const restoreDraftRecovery = useCallback(async (offer: DraftRecoveryOffer): Promise<void> => {
+    if (useViewerStore.getState().currentMap) return;
+    const replacement = captureSceneReplacement(replacementState());
+    if (!replacement) return;
+    loadAbortRef.current?.abort();
+    importAbortRef.current?.abort();
+    const abort = new AbortController();
+    importAbortRef.current = abort;
+    setDraftRecoveryOffer((current) => current === offer ? null : current);
+    setError(null);
+    setPhase("importing");
+    try {
+      const prepared = await prepareCugcAuthoringBytes(
+        offer.candidate,
+        `${offer.entry.map.name}（Recovery）`,
+        abort.signal,
+      );
+      const identity = prepared.cugcSourceIdentity;
+      if (!identity
+        || identity.projectId !== offer.fingerprint.projectId
+        || identity.persistedRevision !== offer.fingerprint.persistedRevision
+        || identity.commitId !== offer.fingerprint.commitId
+        || identity.byteLength !== offer.fingerprint.byteLength
+        || identity.sha256 !== offer.fingerprint.sha256
+        || prepared.readOnlyReason
+        || !prepared.model) {
+        throw new Error("未保存项目的 Recovery 在完整校验时身份不一致或不可编辑。");
+      }
+      if (!replacementCurrent(replacement)) {
+        settleCancelledReplacement();
+        return;
+      }
+      if (await presentCompiled(prepared.compiled, {
+        canReplace: () => replacementCurrent(replacement),
+      }) !== "loaded") return;
+      const session = createAuthoringSession(prepared, {
+        target: offer.intendedTarget,
+        expectedFingerprint: null,
+        suggestedFileName: offer.entry.origin.kind === "draft"
+          ? offer.entry.origin.fileName
+          : offer.entry.map.name,
+        acknowledged: false,
+        lastSavedRevision: null,
+        lastRecoveryRevision: offer.fingerprint.persistedRevision,
+      });
+      session.recoveryTarget = offer.recoveryTarget;
+      session.recoveryFingerprint = offer.fingerprint;
+      attachEditorModel(session, useEditorStore.getState().model);
+      publishProjectSession(session);
+      adoptOrigin(null);
+      if (prepared.compiled.importedMap.sceneKey !== offer.entry.map.sceneKey) {
+        removeWorkspaceMap(offer.entry.map.sceneKey);
+      }
+      openWorkspaceMap({
+        map: prepared.compiled.importedMap,
+        origin: offer.entry.origin,
+        openedAt: offer.entry.openedAt,
+      });
+      setEditing(true);
+    } catch (caught) {
+      if (abort.signal.aborted || isAbortError(caught)) return;
+      markWorkspaceUnavailable(offer.entry.map.sceneKey);
+      setError(messageFor(caught));
+      setPhase("error");
+    } finally {
+      if (importAbortRef.current === abort) importAbortRef.current = null;
+    }
+  }, [
+    adoptOrigin, markWorkspaceUnavailable, openWorkspaceMap, presentCompiled, publishProjectSession,
+    removeWorkspaceMap, replacementCurrent, replacementState, setEditing, setError, setPhase,
     settleCancelledReplacement,
   ]);
 
@@ -1427,10 +3472,51 @@ export function App() {
     // Browser `File` objects selected through a mobile input are deliberately
     // not persisted. Their tab metadata may survive, but reload cannot recreate
     // the read grant, so say that immediately instead of offering a fake restore.
-    for (const mobile of maps.filter((current) => current.origin.kind === "mobile")) {
-      markWorkspaceUnavailable(mobile.map.sceneKey);
+    for (const ephemeral of maps.filter((current) => current.origin.kind === "mobile")) {
+      markWorkspaceUnavailable(ephemeral.map.sceneKey);
     }
     const entry = maps.find((current) => current.map.sceneKey === lastActiveSceneKey);
+    for (const staleDraft of maps.filter((current) => current.origin.kind === "draft" && current !== entry)) {
+      markWorkspaceUnavailable(staleDraft.map.sceneKey);
+    }
+    if (entry?.origin.kind === "draft") {
+      const projectId = workspaceDraftProjectId(entry.origin);
+      const directoryId = entry.origin.directoryId;
+      if (!projectId || !directoryId) {
+        markWorkspaceUnavailable(entry.map.sceneKey);
+        return;
+      }
+      let intendedTarget: NewDirectoryCugcSaveTarget;
+      try {
+        intendedTarget = newDirectoryCugcSaveTarget(directoryId, entry.origin.fileName);
+      } catch {
+        markWorkspaceUnavailable(entry.map.sceneKey);
+        return;
+      }
+      void (async () => {
+        const discovered = await discoverOpfsRecoverySaveTarget(projectId, intendedTarget.identity, {
+          verifier: verifyCugcCandidate,
+        });
+        const workspace = useWorkspaceStore.getState();
+        if (useViewerStore.getState().currentMap
+          || workspace.lastActiveSceneKey !== entry.map.sceneKey) return;
+        if (discovered.status !== "available"
+          || !discovered.target
+          || !discovered.candidate
+          || !discovered.fingerprint) {
+          markWorkspaceUnavailable(entry.map.sceneKey);
+          return;
+        }
+        setDraftRecoveryOffer({
+          entry,
+          intendedTarget,
+          recoveryTarget: discovered.target,
+          candidate: discovered.candidate,
+          fingerprint: discovered.fingerprint,
+        });
+      })().catch(() => markWorkspaceUnavailable(entry.map.sceneKey));
+      return;
+    }
     if (!entry || entry.unavailable || entry.origin.kind !== "source") return;
     const sourceId = entry.origin.sourceId;
     void (async () => {
@@ -1449,6 +3535,7 @@ export function App() {
     controllerRef.current?.clear();
     sourceBytesRef.current = null;
     originRef.current = null;
+    publishProjectSession(null);
     setAutoSaveNotice(null);
     setCanOverwrite(false);
     markGenerated(false);
@@ -1460,9 +3547,14 @@ export function App() {
     setCurrentMapSettings(null);
     setLastActiveScene(null);
     setPhase("source-ready");
-  }, [rememberCameraView, markGenerated, setCurrentMap, setLastActiveScene, setPhase, setSelectedActor]);
+  }, [rememberCameraView, markGenerated, publishProjectSession, setCurrentMap, setLastActiveScene, setPhase, setSelectedActor]);
 
   const closeWorkspaceEntry = useCallback(async (entry: WorkspaceMapEntry): Promise<void> => {
+    const activeStage = prefabEditSessionRef.current;
+    if (activeStage) {
+      setError(prefabStageBlockingMessage(activeStage, "关闭地图"));
+      return;
+    }
     const wasActive = useViewerStore.getState().currentMap?.sceneKey === entry.map.sceneKey;
     const replacement = wasActive ? captureSceneReplacement(replacementState()) : null;
     if (wasActive && !replacement) return;
@@ -1557,16 +3649,31 @@ export function App() {
    * 当前地图" can only sensibly mean the map the user is looking at.
   */
   const appendBaseBytes = useCallback(async (source: Uint8Array): Promise<ArrayBuffer> => {
+    const session = projectSessionRef.current;
+    if (session?.readOnlyReason) {
+      throw new Error(`项目为只读，不能追加生成内容或导出当前场景：${session.readOnlyReason}`);
+    }
     const model = useEditorStore.getState().model;
     if (!model) return source.slice().buffer;
     // A checkpoint save marks the live content revision clean without swapping
     // this old source baseline. Its cumulative plan is still what turns that
     // baseline into the map on screen, so `dirty` cannot decide whether to apply it.
-    const written = await editMapFile(
+    const livePlan = model.plan(useViewerStore.getState().itemCatalog?.itemParams);
+    const editorWritten = await editMapFile(
       source.slice().buffer,
-      model.plan(useViewerStore.getState().itemCatalog?.itemParams),
+      livePlan,
     );
-    return written.bytes.slice().buffer;
+    const domainPlan = session?.model
+      ? projectDomainExportPlan(
+          session.model,
+          model,
+          livePlan.links ?? { pairs: [], groups: [] },
+          session.actorProjection,
+        )
+      : null;
+    if (!domainPlan) return Uint8Array.from(editorWritten.bytes).buffer;
+    const domainWritten = await editMapFile(Uint8Array.from(editorWritten.bytes).buffer, domainPlan);
+    return Uint8Array.from(domainWritten.bytes).buffer;
   }, []);
 
   /**
@@ -1595,6 +3702,11 @@ export function App() {
   ): Promise<void> => {
     const appending = submission.target === "append";
     const blankPreview = !appending && submission.action === "preview";
+    const appendSession = projectSessionRef.current;
+    if (appending && appendSession?.readOnlyReason) {
+      setError(`项目为只读，不能追加生成内容或导出当前场景：${appendSession.readOnlyReason}`);
+      return;
+    }
     // Capture the exact scene the confirmation is about. If anything changes
     // while the prompt is open or while this run waits for a writer, the result
     // must not silently broaden that earlier approval to include the new work.
@@ -1668,60 +3780,18 @@ export function App() {
       // for, and 保存 does not rename either.
       const fileName = mapFileName(map, new Date());
 
-      if (submission.action === "overwrite" && origin) {
-        if (canReplace && !canReplace()) {
-          settleCancelledReplacement();
-          return;
-        }
-        await writeMapFile(origin.sourceId, written.bytes);
-        if (canReplace && !canReplace()) {
-          settleCancelledReplacement();
-          return;
-        }
-        if (!await adoptWrittenFile(origin, written.bytes, exportStem((shown as ImportedMap).name), {
-          keepCamera: true,
-          replaced: (shown as ImportedMap).sceneKey,
-          canReplace,
-        })) return;
-        setAutoSaveNotice({ text: `已写回 ${splitEntryId(origin.sourceId).relativePath}` });
-        close();
-        return;
-      }
-
-      if (submission.action === "save" && origin) {
-        // Beside the map it was appended to, under the game's own copy rule, and
-        // opened in its place: a copy the app cannot address is a copy the next
-        // 保存 cannot write to, which is the whole complaint this path answers.
-        const copyName = copyFileNameFor(shown as ImportedMap, effectiveSettingsRef.current);
-        if (canReplace && !canReplace()) {
-          settleCancelledReplacement();
-          return;
-        }
-        const created = await createMapFile(parentDirectoryId(origin.sourceId), copyName, written.bytes);
-        if (canReplace && !canReplace()) {
-          settleCancelledReplacement();
-          return;
-        }
-        if (!await adoptWrittenFile(
-          { sourceId: created.sourceId, relativePath: created.relativePath ?? created.name },
-          written.bytes,
-          exportStem(created.name),
-          { keepCamera: true, canReplace },
-        )) return;
-        setAutoSaveNotice({ text: `已另存为 ${created.name}` });
-        setRootsRevision((revision) => revision + 1);
-        close();
-        return;
-      }
-
       if (submission.action !== "preview") {
-        // A new map, or an append onto a scene with no file of its own: there is
-        // nowhere of ours to put it, so the picker decides. A cancelled picker
-        // is a normal answer and leaves the dialog up.
-        if (!await saveMapFile(written.bytes, fileName)) {
+        // Generator bytes are an explicit game export. They never replace a
+        // `.cugc` container and never turn an imported `.data` file into the
+        // project's save target; the picker/download owns only this copy.
+        const exportName = appending && shown
+          ? copyFileNameFor(shown, effectiveSettingsRef.current)
+          : fileName;
+        if (!await saveMapFile(written.bytes, exportName)) {
           setPhase(useViewerStore.getState().currentMap ? "ready" : "source-ready");
           return;
         }
+        setAutoSaveNotice({ text: "已导出游戏 .data；项目保存状态未改变。" });
         setPhase("export-ready");
         // Back to whichever idle state is true: a generator can run with no
         // scene open, and "ready" would claim one is.
@@ -1745,7 +3815,6 @@ export function App() {
         settleCancelledReplacement();
         return;
       }
-      const previousKey = shown?.sceneKey ?? null;
       // An append is the same map with more in it, so the camera stays where it
       // was standing; a new map is a new place and gets framed.
       if (await presentCompiled(compiled, {
@@ -1753,24 +3822,14 @@ export function App() {
         sourceId: origin?.sourceId,
         canReplace,
       }) !== "loaded") return;
-      // The file behind an append is still the map's own, and keeping it is what
-      // lets 保存, Ctrl+S and 自动保存 write this result back. A new map has no
-      // file at all until the user saves one.
-      adoptOrigin(origin);
-      // Nothing has reached a file yet either way, and none of it is staged in
-      // the edit model, so this is the only thing standing between the result
-      // and the next click that replaces the scene.
+      // A generated preview is not a replayable Project command. Keeping the
+      // outgoing ProjectModel/target here would pair new scene bytes with the
+      // old baseline and could export old Object/Prefab state into this map.
+      // It is therefore an explicit export-only session until another project
+      // is opened; Ctrl+S/autosave have no target to write through.
+      publishProjectSession(null);
+      adoptOrigin(null);
       markGenerated(true);
-      if (origin && previousKey) {
-        // The entry now holds a key no file carries; it is put right by the save
-        // that follows, and until then it is what keeps the map's own tab active.
-        if (previousKey !== compiled.importedMap.sceneKey) removeWorkspaceMap(previousKey);
-        openWorkspaceMap({
-          map: compiled.importedMap,
-          origin: { kind: "source", sourceId: origin.sourceId, relativePath: origin.relativePath },
-          openedAt: Date.now(),
-        });
-      }
       close();
     } catch (caught) {
       if (isAbortError(caught)) {
@@ -1785,8 +3844,8 @@ export function App() {
       settleWrite();
     }
   }, [
-    adoptOrigin, adoptWrittenFile, appendBaseBytes, confirmDiscardEdits, markGenerated,
-    openWorkspaceMap, presentCompiled, removeWorkspaceMap, replacementCurrent,
+    adoptOrigin, appendBaseBytes, confirmDiscardEdits, markGenerated,
+    presentCompiled, publishProjectSession, replacementCurrent,
     replacementState, setError, setPhase, settleCancelledReplacement,
   ]);
 
@@ -1813,6 +3872,8 @@ export function App() {
    * can name -- see `effectiveMapSettings`. With nothing open, so does the rest.
    */
   const editMapSettings = useCallback((patch: Partial<MapSettings>) => {
+    if (prefabEditSessionRef.current) return;
+    if (projectSessionRef.current?.readOnlyReason) return;
     if (useEditorStore.getState().editJobActive) return;
     const original = currentMapSettings;
     if (!original) {
@@ -1834,6 +3895,8 @@ export function App() {
    * the map is.
    */
   const resetMapSettings = useCallback(() => {
+    if (prefabEditSessionRef.current) return;
+    if (projectSessionRef.current?.readOnlyReason) return;
     if (useEditorStore.getState().editJobActive) return;
     if (currentMapSettings) {
       useEditorStore.getState().mutate((model) => model.setHeader({}));
@@ -1923,7 +3986,10 @@ export function App() {
     };
   }, [editModel]);
 
-  useEffect(() => { controllerRef.current?.setEditing(editing, mapGrid); }, [editing, mapGrid]);
+  useEffect(() => {
+    const stage = prefabEditSessionRef.current;
+    controllerRef.current?.setEditing(stage ? true : editing, activeEditGrid);
+  }, [activeEditGrid, editing, prefabEditSession]);
   // The panel describes one interaction mode and one map. Do not carry its old
   // coordinates or controls across either boundary.
   useEffect(() => { closeEditMenu(); }, [editing, currentMap?.sceneKey, closeEditMenu]);
@@ -1943,8 +4009,8 @@ export function App() {
   useEffect(() => {
     if (effectiveMapSettings.gameMode !== 21) setTowerModuleSettingsSession(null);
   }, [effectiveMapSettings.gameMode]);
-  const buildXValue = clampBuildPlaneValue(buildX, mapGrid, 0);
-  const buildZValue = clampBuildPlaneValue(buildHeight, mapGrid, 2);
+  const buildXValue = clampBuildPlaneValue(buildX, activeEditGrid, 0);
+  const buildZValue = clampBuildPlaneValue(buildHeight, activeEditGrid, 2);
   useEffect(() => {
     controllerRef.current?.setBuildPlanes(buildXValue, buildZValue);
   }, [buildXValue, buildZValue]);
@@ -1957,11 +4023,20 @@ export function App() {
    * overwritten while a face is being held -- see `SceneController.setRegionBox`.
    */
   useEffect(() => {
-    controllerRef.current?.setRegionBox(editing ? regionBox : null, regionFace);
-  }, [editing, regionBox, regionFace]);
+    controllerRef.current?.setRegionBox(editing && !pendingPrefabPlacement ? regionBox : null, regionFace);
+  }, [editing, pendingPrefabPlacement, regionBox, regionFace]);
   // Pasting drops blocks whatever tool is armed, so it reads as adding while it
   // is up: green outline, ghost visible, and the cell against the hit face.
-  useEffect(() => { controllerRef.current?.setHoverTone(pasting ? "add" : TOOL_TONES[editTool]); }, [editTool, pasting]);
+  useEffect(() => {
+    const prefabTone: HoverTone = !prefabPlacementPlan
+      ? "add"
+      : !prefabPlacementPlan.valid
+        ? "remove"
+        : prefabPlacementPlan.warnings.length > 0 ? "paint" : "add";
+    controllerRef.current?.setHoverTone(
+      pendingPrefabPlacement ? prefabTone : pasting ? "add" : TOOL_TONES[editTool],
+    );
+  }, [editTool, pasting, pendingPrefabPlacement, prefabPlacementPlan]);
   /**
    * What a held drag means.
    *
@@ -1972,11 +4047,12 @@ export function App() {
    * controller.
    */
   useEffect(() => {
-    const mode: EditDragMode = pasting || pendingPair !== null || connecting !== null
+    const mode: EditDragMode = pasting || pendingPrefabPlacement !== null
+      || pendingPair !== null || connecting !== null
       ? "single"
       : editTool === "select" || editTool === "transform" ? "select" : "stroke";
     controllerRef.current?.setDragMode(mode);
-  }, [connecting, editTool, pasting, pendingPair]);
+  }, [connecting, editTool, pasting, pendingPair, pendingPrefabPlacement]);
 
   /**
    * Where the transformer stands.
@@ -1994,16 +4070,18 @@ export function App() {
   useEffect(() => {
     const controller = controllerRef.current;
     if (!controller) return;
-    const active = editing && editTool === "transform" && !pasting;
-    const pivot = active && editModel ? editModel.pivotLocationOf(editModel.selection) : null;
+    const active = editing && editTool === "transform" && !pasting && !pendingPrefabPlacement;
+    const pivot = active && editModel
+      ? editModel.pivotLocationOf(transformSelectionActors.map((actor) => actor.id))
+      : null;
     controller.setTransformGizmo(
       pivot ? ueLocationToScene(pivot) : null,
       transformMode,
       selectedTransformCapabilities,
     );
   }, [
-    editing, editTool, editModel, editRevision, pasting, transformMode,
-    selectedTransformCapabilities,
+    editing, editTool, editModel, editRevision, pasting, pendingPrefabPlacement, transformMode,
+    selectedTransformCapabilities, transformSelectionActors,
   ]);
 
   useEffect(() => {
@@ -2024,11 +4102,17 @@ export function App() {
    * already carries.
    */
   const handleTransformCommit = useCallback((change: TransformChange) => {
+    if (projectSessionRef.current?.readOnlyReason) return;
     const editor = useEditorStore.getState();
     const model = editor.model;
     if (!model) return;
     const selection = model.selection;
     if (selection.length === 0) return;
+    const prefabInstanceId = projectedSelectionOwnerId(model, selection);
+    if (prefabInstanceId) {
+      transformPrefabInstanceRef.current(prefabInstanceId, prefabOperationForTransformChange(change));
+      return;
+    }
     if (change.kind === "translate") {
       editor.mutate((current) => current.nudge(selection, sceneToUeLocation(change.delta)));
       return;
@@ -2063,6 +4147,33 @@ export function App() {
       controller.setGhost(null);
       return;
     }
+    if (pendingPrefabPlacement) {
+      const previewActors = prefabPlacementPlan
+        ? placementGhostActorsOrNull(prefabPlacementPlan.ghostActors)
+        : null;
+      if (!prefabPlacementPlan || !previewActors?.length) {
+        prefabGhostCacheRef.current = null;
+        controller.setGhost(null);
+        return;
+      }
+      let cached = prefabGhostCacheRef.current;
+      if (!cached || cached.actors !== previewActors) {
+        cached = {
+          actors: previewActors,
+          artifact: encodeOverlay(previewActors),
+        };
+        prefabGhostCacheRef.current = cached;
+      }
+      const sceneOffset = ueLocationToScene(prefabPlacementPlan.ghostTranslation);
+      controller.setGhost(
+        cached.artifact,
+        prefabPlacementPlan.actorCount,
+        prefabPlacementPlan.valid,
+        sceneOffset,
+      );
+      return;
+    }
+    prefabGhostCacheRef.current = null;
     if (pasteStamp) {
       const previewActors = placementGhostActorsOrNull(pasteStamp.actors);
       controller.setGhost(editHover && previewActors
@@ -2113,7 +4224,7 @@ export function App() {
       preview.persistentCount,
       stroke ? strokeTargetValid === true && preview.targetValid : null,
     );
-  }, [editing, editTool, editHover, editDrag, editItemId, editColor, editRotation, editModel, editRevision, pasteStamp, pendingPair, itemCatalog, activeBrush, editFillMode, placeBrushPolicy, brushConstrained]);
+  }, [editing, editTool, editHover, editDrag, editItemId, editColor, editRotation, editModel, editRevision, pasteStamp, pendingPair, pendingPrefabPlacement, prefabPlacementPlan, itemCatalog, activeBrush, editFillMode, placeBrushPolicy, brushConstrained]);
   /**
    * Where a paste would land.
    *
@@ -2136,7 +4247,26 @@ export function App() {
     const controller = controllerRef.current;
     if (!controller) return;
     const stroke = editDrag?.kind === "stroke" ? editDrag : null;
-    if (!editing || pasteStamp || (!editHover && !stroke) || !editModel || !activeBrushTool || !activeBrush) {
+    if (!editing || pasteStamp || !editModel) {
+      controller.setBrushOutline(null);
+      return;
+    }
+    if (pendingPrefabPlacement) {
+      if (!prefabPlacementPlan) {
+        controller.setBrushOutline(null);
+      } else if (
+        prefabPlacementPlan.footprintDetailed
+        && prefabPlacementPlan.footprintCells.length > 0
+        && prefabPlacementPlan.footprintCells.length <= MAX_DETAILED_BRUSH_PREVIEW_CELLS
+        && prefabPlacementPlan.allVisibleActorsCompact
+      ) {
+        controller.setBrushOutline(prefabPlacementPlan.footprintCells, prefabPlacementPlan.valid);
+      } else {
+        controller.setBrushBounds(prefabPlacementPlan.cellBounds, prefabPlacementPlan.valid);
+      }
+      return () => controller.setBrushOutline(null);
+    }
+    if ((!editHover && !stroke) || !activeBrushTool || !activeBrush) {
       controller.setBrushOutline(null);
       return;
     }
@@ -2179,7 +4309,7 @@ export function App() {
       stroke && activeBrushTool === "place" ? Boolean(outlineCells?.length) : null,
     );
     return () => controller.setBrushOutline(null);
-  }, [editing, pasteStamp, editHover, editModel, editDrag, activeBrushTool, activeBrush, editFillMode]);
+  }, [editing, pasteStamp, editHover, editModel, editDrag, pendingPrefabPlacement, prefabPlacementPlan, activeBrushTool, activeBrush, editFillMode]);
 
   const handleEditHover = useCallback((hit: EditHit | null) => {
     useEditorStore.getState().setHover(hit === null ? null : {
@@ -2200,6 +4330,10 @@ export function App() {
    */
   const handleEditDrag = useCallback((drag: EditDrag | null) => {
     const editor = useEditorStore.getState();
+    if (projectSessionRef.current?.readOnlyReason) {
+      if (drag === null) editor.setDrag(null);
+      return;
+    }
     // A job may begin while the first point is waiting. Its controller-side
     // cancellation must still clear the mirrored store state.
     if (editor.editJobActive && drag !== null) return;
@@ -2207,10 +4341,10 @@ export function App() {
     if (drag?.kind === "stroke" && !strokeGroupRef.current) {
       strokeGroupRef.current = true;
       const label = editor.tool === "erase" ? "删除" : editor.tool === "paint" ? "涂装" : "放置";
-      editor.model?.beginGroup(label);
+      editor.mutate((model) => model.beginGroup(label));
     } else if (drag?.kind !== "stroke" && strokeGroupRef.current) {
       strokeGroupRef.current = false;
-      editor.model?.endGroup();
+      editor.mutate((model) => model.endGroup());
       brushStrokeRef.current = null;
     }
     editor.setDrag(drag);
@@ -2224,10 +4358,15 @@ export function App() {
    * colour would be whatever was armed when the scene was built.
    */
   const handleEditPick = useCallback((hit: EditHit, modifiers: EditModifiers) => {
+    if (projectSessionRef.current?.readOnlyReason) return;
     const editor = useEditorStore.getState();
     if (editor.editJobActive) return;
     const model = editor.model;
     if (!model) return;
+    if (pendingPrefabPlacementRef.current) {
+      commitPrefabPlacementRef.current(hit, modifiers);
+      return;
+    }
     const clipboard = useClipboardStore.getState();
     // A pending paste outranks the armed tool: the stamp is what is under the
     // cursor, and it stays armed afterwards so a shape can be stamped repeatedly.
@@ -2413,7 +4552,25 @@ export function App() {
     }
     if (id === null) return;
     if (modifiers.repeat) return;
-    editor.mutate((current) => current.select([id], modifiers.ctrl ? "toggle" : modifiers.shift ? "add" : "replace"));
+    const prefabStage = prefabEditSessionRef.current;
+    const projectSession = projectSessionRef.current;
+    const drillIntoObject = selectionDrillHeldCodeRef.current !== null;
+    const selection = prefabStage
+      ? prefabEditorSelectionForHit(prefabStage, id, { drillIntoObject })
+      : projectSession?.model
+      ? authoringSelectionForHit(
+          projectSession.model,
+          model,
+          projectSession.actorProjection,
+          id,
+          { drillIntoObject },
+        )
+      : [id];
+    setPrefabObjectPreviewTarget(null);
+    editor.mutate((current) => current.select(
+      selection,
+      modifiers.ctrl ? "toggle" : modifiers.shift ? "add" : "replace",
+    ));
   }, []);
 
   /**
@@ -2427,10 +4584,19 @@ export function App() {
    */
   const handleEditCommit = useCallback((drag: EditCommit, modifiers: EditModifiers) => {
     void modifiers;
+    if (projectSessionRef.current?.readOnlyReason) return;
     const editor = useEditorStore.getState();
     const model = editor.model;
     if (!model) return;
     if (drag.kind === "move") {
+      const prefabInstanceId = projectedSelectionOwnerId(model);
+      if (prefabInstanceId) {
+        transformPrefabInstanceRef.current(prefabInstanceId, {
+          kind: "translate",
+          delta: prefabTranslationForCellDelta(drag.delta),
+        });
+        return;
+      }
       editor.mutate((current) => current.move(current.selection, [...drag.delta] as Cell));
       return;
     }
@@ -2454,6 +4620,7 @@ export function App() {
    * filled, then painted, then copied.
    */
   const applyRegion = useCallback((action: RegionAction, modifiers?: { ctrl?: boolean; shift?: boolean }) => {
+    if (projectSessionRef.current?.readOnlyReason) return;
     const editor = useEditorStore.getState();
     if (editor.drag) return;
     if (saveInFlightRef.current) return;
@@ -2562,10 +4729,12 @@ export function App() {
     if (editor.drag || editor.editJobActive) return false;
     const model = editor.model;
     if (!model) return false;
+    const durableIds = ids.filter((id) => !model.isProjectedActor(id));
     // A connect partner comes along whether it was selected or not: 传送门's
     // exit has no entry in the build menu, so pasting the entrance alone would
     // create a portal nothing can come out of.
-    const whole = [...ids, ...model.pairPartners(ids)];
+    const whole = [...durableIds, ...model.pairPartners(durableIds)]
+      .filter((id) => !model.isProjectedActor(id));
     const actors = whole
       .map((id) => model.actor(id))
       .filter((actor): actor is EditorActor => actor !== null)
@@ -2591,20 +4760,24 @@ export function App() {
   }, [copyIds]);
 
   const cutSelection = useCallback(() => {
+    if (projectSessionRef.current?.readOnlyReason) return;
     if (!copySelection()) return;
     useEditorStore.getState().mutate((model) => model.erase(model.selection));
   }, [copySelection]);
 
   const runEdit = useCallback((run: (model: EditorModel) => unknown) => {
+    if (projectSessionRef.current?.readOnlyReason) return;
     const editor = useEditorStore.getState();
     if (!editor.drag && !editor.editJobActive) editor.mutate(run);
   }, []);
 
   const openSelectionParameters = useCallback((): boolean => {
+    if (projectSessionRef.current?.readOnlyReason) return false;
     const editor = useEditorStore.getState();
     const catalog = useViewerStore.getState().itemCatalog;
     const model = editor.model;
     if (!editor.enabled || !model || !catalog || editor.drag || editor.editJobActive) return false;
+    if (model.selection.some((id) => model.isProjectedActor(id))) return false;
     const actors = model.selection
       .map((id) => model.actor(id))
       .filter((actor): actor is EditorActor => actor !== null);
@@ -2634,6 +4807,7 @@ export function App() {
   }, []);
 
   const openTowerModuleSettings = useCallback((): boolean => {
+    if (projectSessionRef.current?.readOnlyReason) return false;
     const editor = useEditorStore.getState();
     const model = editor.model;
     if (!editor.enabled || !model || editor.drag || editor.editJobActive) return false;
@@ -2655,17 +4829,1476 @@ export function App() {
 
   /** Undo and redo wait for a held brush to finish its single transaction. */
   const runHistory = useCallback((direction: "undo" | "redo") => {
-    const editor = useEditorStore.getState();
-    if (!historyAvailable(editor.drag)) return;
-    editor.mutate((model) => model[direction]());
-  }, []);
+    if (projectSessionRef.current?.readOnlyReason) return;
+    const editorState = useEditorStore.getState();
+    const editor = editorState.model;
+    const session = projectSessionRef.current;
+    const domain = session?.model ?? null;
+    if (!editor || !historyAvailable(editorState.drag)) return;
+    if (prefabEditSessionRef.current) {
+      editorState.mutate((model) => { model[direction](); });
+      return;
+    }
+
+    const bridge = projectHistoryBridgeRef.current;
+    const stack = direction === "undo" ? bridge.undo : bridge.redo;
+    discardUnreachableProjectionCoverage(
+      stack,
+      direction,
+      (state) => editor.hasHistoryState(state),
+      (candidate) => candidate.session === session && candidate.editor === editor,
+    );
+    const entry = stack.at(-1);
+    const scopedEntry = entry && session === entry.session && editor === entry.editor && domain
+      ? entry
+      : null;
+    const moveEditorToCheckpoint = (state: HistoryStateToken, contentRevision: string): boolean => {
+      let reached = false;
+      editorState.mutate((liveModel) => {
+        if (liveModel !== editor) return;
+        if (liveModel.historyStateToken !== state) liveModel.jumpHistoryState(state);
+        reached = liveModel.historyStateToken === state
+          && liveModel.contentRevision === contentRevision;
+      });
+      return reached;
+    };
+
+    if (scopedEntry?.projectionCoverage && domain && session) {
+      const expectedState = direction === "undo"
+        ? scopedEntry.editorStateAfter
+        : scopedEntry.editorStateBefore;
+      const expectedContentRevision = direction === "undo"
+        ? scopedEntry.editorContentRevisionAfter
+        : scopedEntry.editorContentRevisionBefore;
+      if (editor.historyStateToken !== expectedState
+        || editor.contentRevision !== expectedContentRevision) {
+        let moved = false;
+        editorState.mutate((model) => { moved = model[direction](); });
+        if (!moved) setError("投影覆盖的 Editor 检查点已失效；未移动 Project。");
+        return;
+      }
+
+      const targetState = direction === "undo"
+        ? scopedEntry.editorStateBefore
+        : scopedEntry.editorStateAfter;
+      const targetContentRevision = direction === "undo"
+        ? scopedEntry.editorContentRevisionBefore
+        : scopedEntry.editorContentRevisionAfter;
+      if (!moveEditorToCheckpoint(targetState, targetContentRevision)) {
+        moveEditorToCheckpoint(expectedState, expectedContentRevision);
+        setError("投影覆盖的 Editor 目标检查点已淘汰；未移动 Project。");
+        return;
+      }
+
+      const projectionBefore = new Map(session.actorProjection);
+      let projectionUndoCount = 0;
+      try {
+        // A failed save and repeated saves may leave more than one derived
+        // synchronization above the same user Project command. Return to that
+        // non-projection baseline before deriving the newly selected Editor state.
+        while (domain.undoLabel === PROJECT_PROJECTION_HISTORY_LABEL) {
+          if (!domain.commands.undo()) throw new Error("Project projection history could not move.");
+          projectionUndoCount += 1;
+        }
+        session.actorProjection = actorProjectionForEditor(domain, editor, session.actorProjection);
+        session.actorProjection = synchronizeProjectMaterialization(
+          domain,
+          editor,
+          session.actorProjection,
+        );
+      } catch (caught) {
+        session.actorProjection = projectionBefore;
+        let projectionRestored = true;
+        while (projectionUndoCount > 0) {
+          if (domain.redoLabel !== PROJECT_PROJECTION_HISTORY_LABEL || !domain.commands.redo()) {
+            projectionRestored = false;
+            break;
+          }
+          projectionUndoCount -= 1;
+        }
+        const editorRestored = moveEditorToCheckpoint(expectedState, expectedContentRevision);
+        publishProjectSession(session);
+        setError(
+          `Project projection 重建失败；${editorRestored ? "场景已回滚" : "场景检查点无法恢复"}`
+          + `${projectionRestored ? "" : "，Project projection 也未能完整恢复"}：${projectCommandMessage(caught)}`,
+        );
+        return;
+      }
+
+      stack.pop();
+      (direction === "undo" ? bridge.redo : bridge.undo).push(scopedEntry);
+      publishProjectSession(session);
+      return;
+    }
+
+    if (scopedEntry && domain) {
+      const expectedState = direction === "undo"
+        ? scopedEntry.editorStateAfter
+        : scopedEntry.editorStateBefore;
+      const expectedContentRevision = direction === "undo"
+        ? scopedEntry.editorContentRevisionAfter
+        : scopedEntry.editorContentRevisionBefore;
+      const expectedDepth = direction === "undo"
+        ? scopedEntry.domainUndoDepthAfter
+        : scopedEntry.domainUndoDepthBefore;
+      const editorAtCheckpoint = editor.historyStateToken === expectedState
+        && editor.contentRevision === expectedContentRevision;
+      const checkpointDomainLabel = direction === "undo" ? domain.undoLabel : domain.redoLabel;
+      const exactDomainCheckpoint = domain.undoDepth === expectedDepth
+        && (!scopedEntry.domainChanged || checkpointDomainLabel === scopedEntry.label);
+      // Only projection-reconciliation commands may sit above the bridged
+      // Project checkpoint. They are inspected here but not moved until the
+      // Editor target has been proven retained and reached.
+      const projectionCoveredCheckpoint = direction === "undo"
+        && domain.undoDepth > expectedDepth
+        && domain.undoLabel === PROJECT_PROJECTION_HISTORY_LABEL;
+      const domainAtCheckpoint = exactDomainCheckpoint || projectionCoveredCheckpoint;
+
+      if (!editorAtCheckpoint) {
+        let moved = false;
+        editorState.mutate((model) => { moved = model[direction](); });
+        if (!moved) setError("统一历史检查点已失效；已停止以避免对 Project 单边 Undo/Redo。");
+        return;
+      }
+      if (!domainAtCheckpoint) {
+        setError("Project 历史不在统一操作的预期检查点；未移动场景或 Project。");
+        return;
+      }
+
+      const editorTarget = direction === "undo"
+        ? scopedEntry.editorStateBefore
+        : scopedEntry.editorStateAfter;
+      const editorTargetContentRevision = direction === "undo"
+        ? scopedEntry.editorContentRevisionBefore
+        : scopedEntry.editorContentRevisionAfter;
+
+      // The Editor branch is checked and moved first. Project undo/redo raises
+      // its monotonic revision even when immediately reversed, so touching it
+      // before proving the retained Editor checkpoint would not be zero-write.
+      if (!moveEditorToCheckpoint(editorTarget, editorTargetContentRevision)) {
+        moveEditorToCheckpoint(expectedState, expectedContentRevision);
+        setError("场景历史已不包含统一操作的目标检查点；已停止以避免状态分叉。");
+        return;
+      }
+
+      let domainMoved = !scopedEntry.domainChanged;
+      let projectionUndoCount = 0;
+      let projectHistoryAttempted = false;
+      const restoreProjectionHistory = (count: number): boolean => {
+        try {
+          while (count > 0) {
+            if (domain.redoLabel !== PROJECT_PROJECTION_HISTORY_LABEL || !domain.commands.redo()) {
+              return false;
+            }
+            count -= 1;
+          }
+          return true;
+        } catch {
+          return false;
+        }
+      };
+      try {
+        if (direction === "undo") {
+          while (domain.undoDepth > expectedDepth) {
+            if (domain.undoLabel !== PROJECT_PROJECTION_HISTORY_LABEL) {
+              throw new Error("Project checkpoint is covered by a non-projection command.");
+            }
+            projectHistoryAttempted = true;
+            if (!domain.commands.undo()) {
+              throw new Error("Project projection history could not move.");
+            }
+            projectionUndoCount += 1;
+          }
+        }
+        if (domain.undoDepth !== expectedDepth) {
+          throw new Error("Project history did not reach the bridged checkpoint.");
+        }
+        if (scopedEntry.domainChanged) {
+          const domainCommandLabel = direction === "undo" ? domain.undoLabel : domain.redoLabel;
+          if (domainCommandLabel !== scopedEntry.label) {
+            throw new Error("Project history reached a different command at the bridged checkpoint.");
+          }
+          projectHistoryAttempted = true;
+          domainMoved = direction === "undo" ? domain.commands.undo() : domain.commands.redo();
+        }
+      } catch (caught) {
+        const projectionRestored = restoreProjectionHistory(projectionUndoCount);
+        const editorRestored = moveEditorToCheckpoint(expectedState, expectedContentRevision);
+        if (projectHistoryAttempted) publishProjectSession(session);
+        setError(
+          `Project 历史移动失败；${editorRestored ? "场景已回滚" : "场景检查点无法恢复"}`
+          + `${projectionRestored ? "" : "，Project projection 也未能完整恢复"}：${projectCommandMessage(caught)}`,
+        );
+        return;
+      }
+      if (domainMoved) {
+        stack.pop();
+        (direction === "undo" ? bridge.redo : bridge.undo).push(scopedEntry);
+        session!.materializationBaseEditorState = direction === "undo"
+          ? scopedEntry.materializationBaseBefore ?? session!.materializationBaseEditorState
+          : scopedEntry.materializationBaseAfter ?? session!.materializationBaseEditorState;
+        publishProjectSession(session);
+        if (direction === "redo" && scopedEntry.projectedSelectionOwnerAfter) {
+          const ownerId = scopedEntry.projectedSelectionOwnerAfter;
+          editorState.mutate((liveModel) => {
+            if (liveModel !== editor) return;
+            const projectedIds = liveModel.projectedActorIds(ownerId);
+            if (projectedIds.length > 0) liveModel.select(projectedIds);
+          });
+        }
+        return;
+      }
+      const projectionRestored = restoreProjectionHistory(projectionUndoCount);
+      moveEditorToCheckpoint(expectedState, expectedContentRevision);
+      if (projectHistoryAttempted) publishProjectSession(session);
+      setError(projectionRestored
+        ? "Project 历史无法移动；场景与 projection 已回滚到原检查点。"
+        : "Project 历史无法移动，且 projection 未能完整回滚；已发布当前状态以避免静默分叉。");
+      return;
+    }
+
+    let moved = false;
+    editorState.mutate((model) => { moved = model[direction](); });
+    const domainLabel = direction === "undo" ? domain?.undoLabel : domain?.redoLabel;
+    if (!moved && domain && domainLabel !== PROJECT_PROJECTION_HISTORY_LABEL) {
+      moved = direction === "undo" ? domain.commands.undo() : domain.commands.redo();
+      if (moved && session) publishProjectSession(session);
+    }
+  }, [publishProjectSession, setError]);
 
   /** A timeline jump is history traversal, but never closes a live stroke/job. */
   const jumpHistory = useCallback((cursor: number) => {
+    if (projectSessionRef.current?.readOnlyReason) return;
     const editor = useEditorStore.getState();
     if (!historyJumpAvailable(editor.drag, editor.editJobActive)) return;
+    const session = projectSessionRef.current;
+    const model = editor.model;
+    if (!model) return;
+    const bridge = projectHistoryBridgeRef.current;
+    const scoped = (entry: ProjectHistoryBridgeEntry): boolean => (
+      entry.session === session && entry.editor === model
+    );
+    const currentView = combineHistoryTimeline(
+      model.historyTimeline,
+      model.historyCursor,
+      bridge.undo.filter(scoped),
+      bridge.redo.filter(scoped),
+      (state) => model.historyCursorForState(state),
+    );
+    if (currentView.requiresCoordinatedTraversal) return;
     editor.mutate((model) => model.jumpHistory(cursor));
   }, []);
+
+  /** Run one Object/Prefab command against the currently published project. */
+  const runProjectAction = useCallback((
+    label: string,
+    action: (session: AuthoringProjectSession, domain: ProjectModel, editor: EditorModel) => void,
+    options: {
+      readonly singleCommandWhenMaterialized?: boolean;
+      readonly appendedPrefabInstanceId?: () => string | null;
+      readonly appendedPrefabPlacementPlan?: () => PrefabPlacementPreviewPlan | null;
+      readonly affectedPrefabInstanceIds?: () => readonly string[] | null;
+    } = {},
+  ): boolean => {
+    const session = projectSessionRef.current;
+    const editorState = useEditorStore.getState();
+    const editor = editorState.model;
+    if (!session?.model || !editor || prefabEditSessionRef.current) return false;
+    if (session.readOnlyReason) {
+      setError(`项目为只读：${session.readOnlyReason}`);
+      return false;
+    }
+    if (editorState.drag || editorState.editJobActive || generatedUnsavedRef.current) return false;
+    const projectionBefore = new Map(session.actorProjection);
+    const editorStateBefore = editor.historyStateToken;
+    const editorContentRevisionBefore = editor.contentRevision;
+    const domainUndoDepthBefore = session.model.undoDepth;
+    const materializationBaseBefore = session.materializationBaseEditorState;
+    try {
+      setError(null);
+      const materializationCurrent = session.materializationBaseEditorState === editor.historyStateToken;
+      const execution = options.singleCommandWhenMaterialized && materializationCurrent
+        ? (() => {
+            // The action must contain exactly one atomic Project command. Its
+            // own history entry is already the desired user-visible step, so
+            // an outer transaction would only repeat whole-project snapshots.
+            const revisionBefore = session.model!.currentRevision;
+            action(session, session.model!, editor);
+            return { changed: session.model!.currentRevision !== revisionBefore };
+          })()
+        : session.model.commands.transaction(label, () => {
+        // Project-only commands do not change persistent Editor history. Keep
+        // the last materialization when its opaque state token is still exact;
+        // this is the common path for repeated Prefab placement.
+        if (session.materializationBaseEditorState !== editor.historyStateToken) {
+          session.actorProjection = synchronizeProjectMaterialization(
+            session.model!,
+            editor,
+            session.actorProjection,
+          );
+        }
+        action(session, session.model!, editor);
+      });
+      if (execution.changed) discardEditorRedoBranch(editor);
+      const editorStateAfter = editor.historyStateToken;
+      const editorContentRevisionAfter = editor.contentRevision;
+      if (execution.changed) {
+        clearProjectProjectionCoverage(projectHistoryBridgeRef.current, session, editor);
+        session.materializationBaseEditorState = editorStateAfter;
+      }
+      if (execution.changed || editorStateAfter !== editorStateBefore) {
+        projectHistoryBridgeRef.current.undo.push({
+          session,
+          editor,
+          label,
+          domainUndoDepthBefore,
+          domainUndoDepthAfter: session.model.undoDepth,
+          editorStateBefore,
+          editorStateAfter,
+          editorContentRevisionBefore,
+          editorContentRevisionAfter,
+          domainChanged: execution.changed,
+          materializationBaseBefore,
+          materializationBaseAfter: execution.changed ? editorStateAfter : materializationBaseBefore,
+        });
+        projectHistoryBridgeRef.current.redo = [];
+      }
+      const appendedPrefabInstanceId = options.appendedPrefabInstanceId?.() ?? undefined;
+      const appendedPrefabPlacementPlan = appendedPrefabInstanceId
+        ? options.appendedPrefabPlacementPlan?.() ?? undefined
+        : undefined;
+      const affectedPrefabInstanceIds = appendedPrefabInstanceId
+        ? undefined
+        : options.affectedPrefabInstanceIds?.() ?? undefined;
+      publishProjectSession(session, appendedPrefabInstanceId ? {
+        appendPrefabInstanceId: appendedPrefabInstanceId,
+        appendPrefabPlacementPlan: appendedPrefabPlacementPlan,
+      } : affectedPrefabInstanceIds !== undefined ? {
+        reconcilePrefabInstanceIds: affectedPrefabInstanceIds,
+      } : {});
+      return true;
+    } catch (caught) {
+      session.actorProjection = projectionBefore;
+      const needsEditorRollback = editor.historyStateToken !== editorStateBefore
+        || editor.contentRevision !== editorContentRevisionBefore;
+      let editorRolledBack = !needsEditorRollback;
+      if (needsEditorRollback) {
+        useEditorStore.getState().mutate((liveModel) => {
+          if (liveModel !== editor) return;
+          liveModel.jumpHistoryState(editorStateBefore);
+          editorRolledBack = liveModel.historyStateToken === editorStateBefore
+            && liveModel.contentRevision === editorContentRevisionBefore;
+          // Only discard the failed action's future after proving that the
+          // exact pre-action state was restored. Otherwise the retained branch
+          // is the only recovery path left to the user.
+          if (editorRolledBack) liveModel.discardRedo();
+        });
+      }
+      setError(editorRolledBack
+        ? projectCommandMessage(caught)
+        : `${projectCommandMessage(caught)}；场景历史已淘汰事务前检查点，未清除剩余恢复分支。`);
+      return false;
+    }
+  }, [publishProjectSession, setError]);
+
+  const createProjectObject = useCallback((name: string) => {
+    runProjectAction("创建对象", (session, domain, editor) => {
+      const memberIds = selectedProjectActorIds(domain, editor, session.actorProjection);
+      if (memberIds.length === 0) {
+        throw new ProjectDomainError("OBJECT_EMPTY_SELECTION", "请先在场景中选择至少一个结构体。");
+      }
+      for (const actorId of memberIds) {
+        const owner = domain.sceneObjects.find((object) => object.memberActorIds.includes(actorId));
+        if (owner) {
+          throw new ProjectDomainError(
+            "OBJECT_MEMBER_ALREADY_OWNED",
+            `结构体 ${actorId} 已属于对象「${owner.name}」。`,
+          );
+        }
+      }
+      domain.commands.createSceneObject({
+        name,
+        memberActorIds: memberIds,
+      });
+    });
+  }, [runProjectAction]);
+
+  const transformProjectObject = useCallback((
+    objectId: string,
+    kind: "translate" | "rotate" | "scale",
+  ) => {
+    const action = kind === "translate" ? "移动" : kind === "rotate" ? "旋转" : "缩放";
+    runProjectAction(`${action}对象`, (session, domain, editor) => {
+      const object = domain.sceneObject(objectId);
+      if (!object) throw new ProjectDomainError("PROJECT_ENTITY_NOT_FOUND", `对象 ${objectId} 不存在。`);
+      const members = object.memberActorIds
+        .map((id) => domain.actor(id))
+        .filter((actor): actor is ProjectActorRecord => actor !== null);
+      const editorIds = editorIdsForProjectActors(editor, members, session.actorProjection);
+
+      const operation: SceneObjectTransformOperation = kind === "translate"
+        ? { kind, delta: [100, 0, 0] }
+        : kind === "rotate"
+          ? { kind, rotation: [0, 90, 0] }
+          : { kind, factor: [2, 2, 2] };
+      const plan = domain.commands.planSceneObjectTransform(objectId, operation);
+      if (!plan.ok) {
+        const details = plan.incompatibleMembers
+          .map((member) => `${member.actorId}: ${member.missingCapabilities.join("/")}`)
+          .join("；");
+        throw new ProjectDomainError("OBJECT_TRANSFORM_UNSUPPORTED", details || "成员能力不兼容。");
+      }
+      domain.commands.applySceneObjectTransform(plan);
+      const afterById = new Map(plan.actorsAfter.map((actor) => [actor.id, actor]));
+      useEditorStore.getState().mutate((liveModel) => {
+        if (liveModel !== editor) return;
+        liveModel.transaction(`${action}对象`, (draft) => {
+          for (const [projectActorId, editorId] of editorIds) {
+            const current = draft.get(editorId);
+            const after = afterById.get(projectActorId);
+            if (current && after) draft.set(editorId, { ...current, transform: structuredClone(after.transform) });
+          }
+        });
+      });
+    });
+  }, [runProjectAction]);
+
+  const unpackProjectObject = useCallback((objectId: string) => {
+    runProjectAction("解散对象", (_session, domain) => { domain.commands.unpackSceneObject(objectId); });
+  }, [runProjectAction]);
+
+  const copyProjectObject = useCallback((objectId: string) => {
+    runProjectAction("复制对象", (session, domain, editor) => {
+      const copied = domain.commands.copySceneObject(objectId, { offset: [100, 0, 0] });
+      const object = domain.sceneObject(copied.objectId);
+      if (!object) throw new ProjectDomainError("PROJECT_ENTITY_NOT_FOUND", "对象副本未创建。");
+      const actors = object.memberActorIds.map((id) => domain.actor(id));
+      if (actors.some((actor) => actor === null)) {
+        throw new ProjectDomainError("PROJECT_ENTITY_NOT_FOUND", "对象副本包含缺失结构体。");
+      }
+      const memberIds = new Set(object.memberActorIds);
+      const links = domain.links.filter((link) => (
+        [link.mainActorId, ...link.childActorIds].every((id) => memberIds.has(id))
+      ));
+      let editorIds: readonly number[] = [];
+      useEditorStore.getState().mutate((liveModel) => {
+        if (liveModel === editor) {
+          editorIds = materializeProjectActors(
+            liveModel,
+            "复制对象",
+            actors as readonly ProjectActorRecord[],
+            links,
+          );
+        }
+      });
+      if (editorIds.length !== object.memberActorIds.length) {
+        throw new Error("对象副本未能完整放置到当前场景。");
+      }
+      object.memberActorIds.forEach((projectId, index) => {
+        session.actorProjection.set(editorIds[index], projectId);
+      });
+    });
+  }, [runProjectAction]);
+
+  const deleteProjectObject = useCallback((objectId: string) => {
+    void (async () => {
+      const session = projectSessionRef.current;
+      const object = session?.model?.sceneObject(objectId);
+      if (!session || !object) return;
+      const confirmed = await askConfirm({
+        title: `删除对象「${object.name}」？`,
+        message: `将同时删除 ${object.memberActorIds.length} 个成员结构体。`,
+        note: "该操作可通过统一 Undo 恢复。",
+        confirmLabel: "删除对象",
+        danger: true,
+      });
+      if (!confirmed || projectSessionRef.current !== session) return;
+        runProjectAction("删除对象", (active, domain, editor) => {
+        const current = domain.sceneObject(objectId);
+          if (!current) throw new ProjectDomainError("PROJECT_ENTITY_NOT_FOUND", `对象 ${objectId} 不存在。`);
+        const members = current.memberActorIds
+          .map((id) => domain.actor(id))
+          .filter((actor): actor is ProjectActorRecord => actor !== null);
+        const editorIds = [...editorIdsForProjectActors(editor, members, active.actorProjection).values()];
+        domain.commands.deleteSceneObject(objectId);
+        useEditorStore.getState().mutate((liveModel) => {
+            if (liveModel === editor) removeEditorActors(liveModel, "删除对象", editorIds);
+        });
+        for (const editorId of editorIds) active.actorProjection.delete(editorId);
+      });
+    })();
+  }, [runProjectAction]);
+
+  const createProjectPrefabFromObject = useCallback((objectId: string, replaceSourceWithInstance: boolean, name?: string) => {
+    runProjectAction(
+      replaceSourceWithInstance ? "将对象转换为预制件实例" : "创建预制件",
+      (session, domain, editor) => {
+        const object = domain.sceneObject(objectId);
+        if (!object) throw new ProjectDomainError("PROJECT_ENTITY_NOT_FOUND", `对象 ${objectId} 不存在。`);
+        const members = object.memberActorIds
+          .map((id) => domain.actor(id))
+          .filter((actor): actor is ProjectActorRecord => actor !== null);
+        const editorIds = [...editorIdsForProjectActors(editor, members, session.actorProjection).values()];
+        domain.commands.createPrefabDefinitionFromObject(objectId, {
+          replaceSourceWithInstance,
+          ...(name ? { name } : {}),
+        });
+        if (replaceSourceWithInstance) {
+          useEditorStore.getState().mutate((liveModel) => {
+            if (liveModel === editor) removeEditorActors(liveModel, "将对象转换为预制件实例", editorIds);
+          });
+          for (const editorId of editorIds) session.actorProjection.delete(editorId);
+        }
+      },
+    );
+  }, [runProjectAction]);
+
+  const createProjectPrefab = useCallback((objectId: string, name: string) => {
+    createProjectPrefabFromObject(objectId, false, name);
+  }, [createProjectPrefabFromObject]);
+
+  const createProjectPrefabFromSelection = useCallback((name: string) => {
+    runProjectAction("创建预制件", (session, domain, editor) => {
+      const memberActorIds = selectedProjectActorIds(domain, editor, session.actorProjection);
+      if (memberActorIds.length === 0) {
+        throw new ProjectDomainError("OBJECT_EMPTY_SELECTION", "请先完整选择对象或游离结构体。");
+      }
+      domain.commands.createPrefabDefinitionFromSelection(memberActorIds, { name });
+    });
+  }, [runProjectAction]);
+
+  const activatePrefabStage = useCallback((
+    stage: PrefabEditSession,
+    camera: CameraPose | null = null,
+  ): void => {
+    const editor = useEditorStore.getState();
+    const controller = controllerRef.current;
+    publishPrefabEditSession(stage);
+    editor.activateSession(stage.model);
+    if (!editor.enabled) editor.setEnabled(true);
+    if (!controller) return;
+    controller.ensurePrefabStageOverlay(
+      useViewerStore.getState().assetMap,
+      meshLibraryRef.current,
+      textureLibraryRef.current,
+      useViewerStore.getState().itemCatalog,
+      partialDyeMasks(),
+    );
+    controller.setMapGrid(stage.model.bounds);
+    controller.setPrefabStageActive(true);
+    controller.resetEditOverlay(
+      stage.model.editSessionId,
+      stage.model.revisions,
+      stage.model.overlayActors(),
+      stage.model.hiddenSourceIndices(),
+    );
+    controller.setEditSelection([]);
+    controller.setEditLinks(stage.model.links);
+    controller.setEditing(true, stage.model.bounds);
+    if (camera) {
+      controller.restoreCamera(camera);
+      return;
+    }
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      if (prefabEditSessionRef.current === stage) controllerRef.current?.home();
+    }));
+  }, [publishPrefabEditSession]);
+
+  const restoreMapFromPrefabStage = useCallback((stage: PrefabEditSession): boolean => {
+    const editor = useEditorStore.getState();
+    if (editor.model !== stage.model) return false;
+    const controller = controllerRef.current;
+    publishPrefabEditSession(null);
+    if (stage.mapModel) {
+      editor.activateSession(stage.mapModel);
+      editor.setEnabled(stage.mapEditing);
+    } else {
+      editor.endSession();
+    }
+    if (controller) {
+      controller.setPrefabStageActive(false);
+      controller.setMapGrid(stage.mapGrid);
+      if (stage.mapModel) {
+        controller.resetEditOverlay(
+          stage.mapModel.editSessionId,
+          stage.mapModel.revisions,
+          stage.mapModel.overlayActors(),
+          stage.mapModel.hiddenSourceIndices(),
+        );
+      } else {
+        controller.clearEditOverlay();
+      }
+      controller.setEditSelection([]);
+      controller.setEditLinks(stage.mapModel?.links ?? []);
+      controller.setEditing(stage.mapModel ? stage.mapEditing : false, stage.mapModel?.bounds ?? null);
+      controller.restoreCamera(stage.mapCamera);
+    }
+    return true;
+  }, [publishPrefabEditSession]);
+
+  const beginProjectPrefabEditing = useCallback((definitionId: string) => {
+    const session = projectSessionRef.current;
+    const editor = useEditorStore.getState();
+    const mapModel = editor.model;
+    const controller = controllerRef.current;
+    if (prefabEditSessionRef.current || !session?.model || !mapModel || !controller) return;
+    if (session.readOnlyReason || !editor.enabled || editor.drag || editor.editJobActive
+      || controller.hasActiveEditGesture() || session.editorModel !== mapModel) return;
+    const definition = session.model.prefabDefinition(definitionId);
+    if (!definition) {
+      setError(`预制件 ${definitionId} 不存在，无法编辑。`);
+      return;
+    }
+    try {
+      const catalog = useViewerStore.getState().itemCatalog;
+      const draft = createPrefabEditorDraft(definition.objectTemplate, mapModel.bounds, {
+        paintableItemIds: catalog?.paintableItemIds ?? null,
+        transformModes: catalog
+          ? new Map([...catalog.byId].map(([itemId, item]) => [itemId, item.transformMode] as [number, PersistentTransformMode]))
+          : null,
+      });
+      const stage: PrefabEditSession = {
+        ...draft,
+        kind: "project",
+        definitionId,
+        definitionName: definition.name,
+        baseContentRevision: definition.contentRevision,
+        mapModel,
+        mapGrid: mapModel.bounds,
+        mapCamera: controller.cameraPose(),
+        mapEditing: editor.enabled,
+      };
+      cancelPrefabPlacement();
+      useClipboardStore.getState().endPaste();
+      editor.setPendingPair(null);
+      editor.setConnecting(null);
+      setMapSettingsOpen(false);
+      setMapOptimizationKind(null);
+      setSelectionParametersSession(null);
+      setTowerModuleSettingsSession(null);
+      setImageToolOpen(false);
+      setModelToolOpen(false);
+      setEditMenu(null);
+      setPrefabObjectPreviewTarget(null);
+      setError(null);
+      activatePrefabStage(stage);
+    } catch (caught) {
+      setError(`无法打开预制件编辑：${projectCommandMessage(caught)}`);
+    }
+  }, [activatePrefabStage, cancelPrefabPlacement, setError]);
+
+  const closePrefabStage = useCallback(async (): Promise<boolean> => {
+    const stage = prefabEditSessionRef.current;
+    if (!stage) return false;
+    if (projectExchangeBusyRef.current || useEditorStore.getState().editJobActive) return false;
+    if (stage.model.dirty) {
+      const preview = stage.kind === "ugcp-preview";
+      const confirmed = await askConfirm({
+        title: preview ? `关闭 UGCP 编辑「${stage.definitionName}」？` : `取消编辑「${stage.definitionName}」？`,
+        message: preview ? "尚未保存到原 UGCP 文件的修改将在关闭时丢弃。" : "尚未应用的预制件修改将被丢弃。",
+        note: preview ? "原 UGCP、地图和项目内容不会改变。" : "地图和项目内容不会改变。",
+        confirmLabel: preview ? "关闭并丢弃" : "丢弃修改",
+        cancelLabel: "继续编辑",
+        danger: true,
+      });
+      if (!confirmed || prefabEditSessionRef.current !== stage) return false;
+    }
+    return restoreMapFromPrefabStage(stage);
+  }, [restoreMapFromPrefabStage]);
+
+  const applyProjectPrefabEditing = useCallback((): boolean => {
+    const stage = prefabEditSessionRef.current;
+    const session = projectSessionRef.current;
+    const editor = useEditorStore.getState();
+    if (!stage || stage.kind !== "project" || !session?.model || editor.model !== stage.model
+      || editor.drag || editor.editJobActive || controllerRef.current?.hasActiveEditGesture()) return false;
+    const definition = session.model.prefabDefinition(stage.definitionId);
+    if (!definition || definition.contentRevision !== stage.baseContentRevision) {
+      setError("预制件定义已发生变化；当前草稿仍保留，请取消后重新打开以避免覆盖较新的内容。");
+      return false;
+    }
+
+    let template: ReturnType<typeof prefabTemplateFromEditorDraft>;
+    try {
+      template = prefabTemplateFromEditorDraft(stage);
+    } catch (caught) {
+      setError(`无法应用预制件：${projectCommandMessage(caught)}`);
+      return false;
+    }
+
+    const stageCamera = controllerRef.current?.cameraPose() ?? null;
+    if (!restoreMapFromPrefabStage(stage)) return false;
+    let affectedInstanceIds: readonly string[] = [];
+    const committed = runProjectAction("编辑预制件", (_active, domain) => {
+      if (domain.prefabDefinitionContentRevision(stage.definitionId) !== stage.baseContentRevision) {
+        throw new ProjectDomainError("PROJECT_PLAN_STALE", "预制件定义版本已变化，请重新打开后编辑。");
+      }
+      const updated = domain.commands.updatePrefabDefinition(stage.definitionId, template);
+      affectedInstanceIds = updated.affectedInstanceIds;
+      setAutoSaveNotice({
+        text: `预制件已更新到版本 ${updated.contentRevision}，并刷新 ${updated.affectedInstanceIds.length} 个实例。`,
+      });
+    }, {
+      singleCommandWhenMaterialized: true,
+      affectedPrefabInstanceIds: () => affectedInstanceIds,
+    });
+    if (committed) return true;
+
+    if (projectSessionRef.current === session
+      && useEditorStore.getState().model === stage.mapModel) {
+      activatePrefabStage(stage, stageCamera);
+    }
+    return false;
+  }, [activatePrefabStage, restoreMapFromPrefabStage, runProjectAction, setError]);
+
+  const replaceProjectObjectWithPrefab = useCallback((objectId: string) => {
+    createProjectPrefabFromObject(objectId, true);
+  }, [createProjectPrefabFromObject]);
+
+  const beginProjectPrefabPlacement = useCallback((definitionId: string) => {
+    if (prefabEditSessionRef.current) return;
+    withoutActiveGesture(() => {
+      const session = projectSessionRef.current;
+      const editor = useEditorStore.getState();
+      if (!session?.model || !editor.enabled || !editor.model) return;
+      const current = pendingPrefabPlacementRef.current;
+      if (current?.definitionId === definitionId) {
+        cancelPrefabPlacement();
+        return;
+      }
+      const definition = session.model.prefabDefinition(definitionId);
+      if (!definition) {
+        setError(`预制件 ${definitionId} 不存在，无法开始放置。`);
+        return;
+      }
+      useClipboardStore.getState().endPaste();
+      editor.setPendingPair(null);
+      editor.setConnecting(null);
+      setPrefabObjectPreviewTarget(null);
+      setEditMenu(null);
+      setError(null);
+      setPendingPrefabPlacement({ definitionId, yawQuarterTurns: 0 });
+    });
+  }, [cancelPrefabPlacement, setError, setPendingPrefabPlacement, withoutActiveGesture]);
+
+  const commitProjectPrefabPlacement = useCallback((hit: EditHit, modifiers: EditModifiers): boolean => {
+    const pending = pendingPrefabPlacementRef.current;
+    if (!pending) return false;
+    let instanceId: string | null = null;
+    let committedEditor: EditorModel | null = null;
+    let committedPlan: PrefabPlacementPreviewPlan | null = null;
+    const committed = runProjectAction("放置预制件实例", (_session, domain, editor) => {
+      const currentDefinitionRevision = domain.prefabDefinitionContentRevision(pending.definitionId);
+      const reusableHoverPlan = prefabPlacementPlan
+        && prefabPlacementPlan.definitionId === pending.definitionId
+        && prefabPlacementPlan.definitionRevision === currentDefinitionRevision
+        && prefabPlacementPlan.editorRevision === editor.revision
+        && cellsEqual(prefabPlacementPlan.anchorCell, hit.cell)
+        ? prefabPlacementPlan
+        : null;
+      const prepared = preparedPrefabPlacement?.definitionId === pending.definitionId
+        && preparedPrefabPlacement.yawQuarterTurns === pending.yawQuarterTurns
+        && preparedPrefabPlacement.definitionRevision === currentDefinitionRevision
+        ? preparedPrefabPlacement
+        : preparePrefabPlacement(domain, pending);
+      const plan = reusableHoverPlan ?? planPreparedPrefabPlacement(
+        domain,
+        editor,
+        prepared,
+        hit.cell,
+        { detailedCellLimit: 0 },
+      );
+      if (!plan.valid) {
+        throw new ProjectDomainError(
+          "PROJECT_INVALID_INPUT",
+          plan.blockers.map((issue) => issue.message).join("；") || "当前目标不能放置该预制件。",
+          { blockers: plan.blockers },
+        );
+      }
+      committedPlan = plan;
+      committedEditor = editor;
+      instanceId = domain.commands.createPrefabInstance(pending.definitionId, {
+        transform: plan.transform,
+      });
+    }, {
+      singleCommandWhenMaterialized: true,
+      appendedPrefabInstanceId: () => instanceId,
+      appendedPrefabPlacementPlan: () => committedPlan,
+    });
+    if (!committed || instanceId === null || committedEditor === null) return false;
+
+    const editor = committedEditor as EditorModel;
+    const placedInstanceId = instanceId as string;
+    const bridgeUndo = projectHistoryBridgeRef.current.undo;
+    const bridgeEntry = bridgeUndo.at(-1);
+    if (bridgeEntry?.editor === editor && bridgeEntry.label === "放置预制件实例") {
+      bridgeUndo[bridgeUndo.length - 1] = {
+        ...bridgeEntry,
+        projectedSelectionOwnerAfter: placedInstanceId,
+      };
+    }
+    const projectedIds = editor.projectedActorIds(placedInstanceId);
+    useEditorStore.getState().mutate((liveModel) => {
+      if (liveModel === editor) liveModel.select(projectedIds);
+    });
+    setPrefabObjectPreviewTarget(null);
+    const warning = (committedPlan as PrefabPlacementPreviewPlan | null)?.warnings[0];
+    if (warning) setAutoSaveNotice({ text: `已放置预制件；${warning.message}` });
+    if (!modifiers.shift) {
+      setPendingPrefabPlacement(null);
+      setEditTool("transform");
+    }
+    return true;
+  }, [prefabPlacementPlan, preparedPrefabPlacement, runProjectAction, setEditTool, setPendingPrefabPlacement]);
+  commitPrefabPlacementRef.current = commitProjectPrefabPlacement;
+
+  const copyProjectPrefabInstance = useCallback((instanceId: string) => {
+    runProjectAction("复制预制件实例", (_session, domain) => {
+      domain.commands.copyPrefabInstance(instanceId, { offset: [100, 0, 0] });
+    });
+  }, [runProjectAction]);
+
+  const transformProjectPrefabInstanceBy = useCallback((
+    instanceId: string,
+    operation: SceneObjectTransformOperation,
+  ): boolean => {
+    const action = operation.kind === "translate" ? "移动" : operation.kind === "rotate" ? "旋转" : "缩放";
+    return runProjectAction(`${action}预制件实例`, (_session, domain) => {
+      domain.commands.transformPrefabInstance(instanceId, operation);
+    });
+  }, [runProjectAction]);
+  transformPrefabInstanceRef.current = transformProjectPrefabInstanceBy;
+
+  const transformProjectPrefabInstance = useCallback((
+    instanceId: string,
+    kind: "translate" | "rotate" | "scale",
+  ) => {
+    const operation: SceneObjectTransformOperation = kind === "translate"
+      ? { kind, delta: [100, 0, 0] }
+      : kind === "rotate"
+        ? { kind, rotation: [0, 90, 0] }
+        : { kind, factor: [2, 2, 2] };
+    transformProjectPrefabInstanceBy(instanceId, operation);
+  }, [transformProjectPrefabInstanceBy]);
+
+  const deleteProjectPrefabInstance = useCallback((instanceId: string) => {
+    runProjectAction("删除预制件实例", (_session, domain) => {
+      domain.commands.deletePrefabInstance(instanceId);
+    });
+  }, [runProjectAction]);
+
+  const detachProjectPrefabInstance = useCallback((instanceId: string) => {
+    runProjectAction("解除预制件实例关联", (session, domain, editor) => {
+      const instance = domain.prefabInstance(instanceId);
+      const definition = instance ? domain.prefabDefinition(instance.definitionId) : null;
+      if (!instance || !definition) {
+        throw new ProjectDomainError("PREFAB_BROKEN_REFERENCE", `预制件实例 ${instanceId} 无法解析。`);
+      }
+      const resolved = domain.resolvePrefabInstance(instanceId);
+      const detached = domain.commands.detachPrefabInstance(instanceId);
+      let editorIds: readonly number[] = [];
+      useEditorStore.getState().mutate((liveModel) => {
+        if (liveModel === editor) editorIds = materializeDetachedPrefab(liveModel, resolved);
+      });
+      if (editorIds.length !== definition.objectTemplate.actors.length) {
+        throw new Error("解除预制件关联后，未能完整放置到当前编辑场景。");
+      }
+      definition.objectTemplate.actors.forEach((actor, index) => {
+        const projectId = detached.actorIdMap[actor.id];
+        const editorId = editorIds[index];
+        if (projectId && editorId !== undefined) session.actorProjection.set(editorId, projectId);
+      });
+    });
+  }, [runProjectAction]);
+
+  const propagateProjectPrefab = useCallback((definitionId: string) => {
+    runProjectAction("刷新预制件实例", (_session, domain) => {
+      const instanceIds = domain.referenceIndex.byDefinition[definitionId] ?? [];
+      for (const instanceId of instanceIds) domain.resolvePrefabInstance(instanceId);
+      setAutoSaveNotice({ text: `已刷新该预制件的 ${instanceIds.length} 个实例。` });
+    });
+  }, [runProjectAction]);
+
+  const updateProjectPrefabFromSelection = useCallback((definitionId: string) => {
+    let affectedInstanceIds: readonly string[] = [];
+    runProjectAction("用所选内容更新预制件", (session, domain, editor) => {
+      const memberActorIds = selectedProjectActorIds(domain, editor, session.actorProjection);
+      if (memberActorIds.length === 0) {
+        throw new ProjectDomainError("OBJECT_EMPTY_SELECTION", "请先完整选择对象或游离结构体。");
+      }
+      const updated = domain.commands.updatePrefabDefinitionFromSelection(definitionId, memberActorIds);
+      affectedInstanceIds = updated.affectedInstanceIds;
+      setAutoSaveNotice({ text: `预制件已更新到版本 ${updated.contentRevision}，并刷新 ${updated.affectedInstanceIds.length} 个实例。` });
+    }, { affectedPrefabInstanceIds: () => affectedInstanceIds });
+  }, [runProjectAction]);
+
+  const deleteProjectPrefab = useCallback((definitionId: string) => {
+    void (async () => {
+      const session = projectSessionRef.current;
+      const definition = session?.model?.prefabDefinition(definitionId);
+      if (!session || !definition) return;
+      const instanceIds = session.model?.referenceIndex.byDefinition[definitionId] ?? [];
+      if (instanceIds.length > 0) {
+        const detachAll = await askConfirm({
+          title: `预制件「${definition.name}」仍有 ${instanceIds.length} 个实例`,
+          message: "删除预制件前必须先处理全部引用。",
+          details: [...instanceIds],
+          note: "继续会把每个实例转换为普通对象；取消后可在预览列表中定位实例。",
+          confirmLabel: "全部解除关联后删除",
+          cancelLabel: "定位实例 / 取消",
+          danger: true,
+        });
+        if (!detachAll || projectSessionRef.current !== session) {
+          setAutoSaveNotice({ text: `未删除预制件；请在预制件列表中处理 ${instanceIds.length} 个引用实例。` });
+          return;
+        }
+        runProjectAction("解除全部实例关联并删除预制件", (active, domain, editor) => {
+          for (const instanceId of instanceIds) {
+            const instance = domain.prefabInstance(instanceId);
+            const currentDefinition = instance ? domain.prefabDefinition(instance.definitionId) : null;
+            if (!instance || !currentDefinition) {
+              throw new ProjectDomainError("PREFAB_BROKEN_REFERENCE", `预制件实例 ${instanceId} 无法解析。`);
+            }
+            const resolved = domain.resolvePrefabInstance(instanceId);
+            const detached = domain.commands.detachPrefabInstance(instanceId);
+            let editorIds: readonly number[] = [];
+            useEditorStore.getState().mutate((liveModel) => {
+              if (liveModel === editor) editorIds = materializeDetachedPrefab(liveModel, resolved);
+            });
+            if (editorIds.length !== currentDefinition.objectTemplate.actors.length) {
+              throw new Error(`预制件实例 ${instanceId} 未能完整解除关联。`);
+            }
+            currentDefinition.objectTemplate.actors.forEach((actor, index) => {
+              const projectId = detached.actorIdMap[actor.id];
+              if (projectId) active.actorProjection.set(editorIds[index], projectId);
+            });
+          }
+          domain.commands.deletePrefabDefinition(definitionId);
+        });
+        return;
+      }
+      const confirmed = await askConfirm({
+        title: `删除预制件「${definition.name}」？`,
+        message: "预制件删除后无法直接恢复。",
+        note: "该操作可通过统一 Undo 恢复。",
+        confirmLabel: "删除预制件",
+        danger: true,
+      });
+      if (confirmed && projectSessionRef.current === session) {
+        runProjectAction("删除预制件", (_session, domain) => {
+          domain.commands.deletePrefabDefinition(definitionId);
+        });
+      }
+    })();
+  }, [runProjectAction, setAutoSaveNotice]);
+
+  const beginProjectExchange = useCallback((): boolean => {
+    if (prefabEditSessionRef.current || projectExchangeBusyRef.current || saveInFlightRef.current) return false;
+    projectExchangeBusyRef.current = true;
+    setProjectExchangeBusy(true);
+    return true;
+  }, []);
+
+  const finishProjectExchange = useCallback((): void => {
+    projectExchangeBusyRef.current = false;
+    setProjectExchangeBusy(false);
+  }, []);
+
+  const saveUgcpPrefabDraft = useCallback((): void => {
+    const stage = prefabEditSessionRef.current;
+    if (!stage || stage.kind !== "ugcp-preview") return;
+    const editor = useEditorStore.getState();
+    const controller = controllerRef.current;
+    if (projectExchangeBusyRef.current || saveInFlightRef.current) return;
+    if (editor.model !== stage.model || editor.drag || editor.editJobActive
+      || controller?.hasActiveEditGesture()) {
+      setError("请先完成当前编辑操作，再保存 UGCP。");
+      return;
+    }
+    if (!stage.model.dirty) {
+      setAutoSaveNotice({ text: "UGCP 已与原文件同步。" });
+      return;
+    }
+    if (!editor.beginEditJob(stage.model)) return;
+    projectExchangeBusyRef.current = true;
+    setProjectExchangeBusy(true);
+
+    void (async () => {
+      const savedContentRevision = stage.model.contentRevision;
+      let prepared: Awaited<ReturnType<typeof prepareUgcpPrefabDraftWrite>> | null = null;
+      let nextStage: UgcpPrefabPreviewSession | null = null;
+      try {
+        setError(null);
+        const versions = buildVersionManifest(CURRENT_PRODUCT_RELEASE);
+        prepared = await prepareUgcpPrefabDraftWrite(
+          stage,
+          stage.sourcePackage,
+          stage.packageLocalIdByTemplateActorId,
+          {
+            exportedAt: new Date().toISOString(),
+            exporter: {
+              productVersion: CURRENT_PRODUCT_RELEASE,
+              packageVersion: versions.packageVersion,
+              ugcpSchemaVersion: UGCP_SCHEMA_VERSION,
+              commit: import.meta.env.VITE_GIT_COMMIT || "development",
+            },
+          },
+        );
+        if (prefabEditSessionRef.current !== stage || useEditorStore.getState().model !== stage.model) return;
+
+        const currentArchive = new Uint8Array((await readMapFile(
+          stage.sourceId,
+          MAX_UGCP_COMPRESSED_BYTES,
+        )).bytes);
+        if (await ugcpArchiveDigest(currentArchive) !== stage.sourcePackage.packageDigest) {
+          throw new Error("原 UGCP 文件已在外部发生变化；为避免覆盖较新的内容，已停止写入。");
+        }
+        await writeMapFile(stage.sourceId, prepared.archive);
+        nextStage = {
+          ...stage,
+          packageId: prepared.package.manifest.packageId,
+          sourcePackage: prepared.package,
+          sourceTemplate: prepared.sourceTemplate,
+          templateActorIdByEditorId: prepared.templateActorIdByEditorId,
+          packageLocalIdByTemplateActorId: prepared.packageLocalIdByTemplateActorId,
+        };
+      } catch (caught) {
+        if (!prepared) {
+          setError(`UGCP 保存编码失败：${projectCommandMessage(caught)}`);
+          return;
+        }
+        const detail = projectCommandMessage(caught);
+        const saveCopy = await askConfirm({
+          title: "无法覆盖原 UGCP",
+          message: detail,
+          note: "草稿仍完整保留；可将已验证的修改另存为新的 .ugcp 副本。",
+          confirmLabel: "另存副本",
+          cancelLabel: "保留草稿",
+        });
+        if (!saveCopy || prefabEditSessionRef.current !== stage) {
+          setError(`UGCP 保存失败：${detail}`);
+          return;
+        }
+        try {
+          const saved = await saveMapFile(prepared.archive, stage.sourceName);
+          if (saved) {
+            setError(null);
+            setAutoSaveNotice({ text: "已另存 UGCP 副本；原文件未修改，当前草稿仍保留为未保存状态。" });
+          }
+        } catch (copyError) {
+          setError(`UGCP 另存失败：${projectCommandMessage(copyError)}`);
+        }
+      } finally {
+        editor.endEditJob(stage.model);
+        if (nextStage && prefabEditSessionRef.current === stage
+          && useEditorStore.getState().model === stage.model) {
+          useEditorStore.getState().markSaved(stage.model, savedContentRevision);
+          publishPrefabEditSession(nextStage);
+          setRootsRevision((revision) => revision + 1);
+          setAutoSaveNotice({ text: `已保存 UGCP「${stage.sourceName}」。` });
+        }
+        finishProjectExchange();
+      }
+    })();
+  }, [finishProjectExchange, publishPrefabEditSession, setError]);
+
+  /** Register a Project-only exchange command at the Editor cursor where it committed. */
+  const recordProjectExchangeHistory = useCallback((
+    session: AuthoringProjectSession,
+    editor: EditorModel,
+    label: string,
+    domainUndoDepthBefore: number,
+    changed: boolean,
+  ): void => {
+    const domain = session.model;
+    if (!domain || !changed) return;
+    discardEditorRedoBranch(editor);
+    const editorState = editor.historyStateToken;
+    const editorContentRevision = editor.contentRevision;
+    projectHistoryBridgeRef.current.undo.push({
+      session,
+      editor,
+      label,
+      domainUndoDepthBefore,
+      domainUndoDepthAfter: domain.undoDepth,
+      editorStateBefore: editorState,
+      editorStateAfter: editorState,
+      editorContentRevisionBefore: editorContentRevision,
+      editorContentRevisionAfter: editorContentRevision,
+      domainChanged: true,
+    });
+    projectHistoryBridgeRef.current.redo = [];
+  }, []);
+
+  const exportProjectPrefabDefinition = useCallback((definitionId: string) => {
+    void (async () => {
+      if (!beginProjectExchange()) return;
+      const session = projectSessionRef.current;
+      const domain = session?.model ?? null;
+      const editor = useEditorStore.getState().model;
+      try {
+        if (!session || !domain || !editor) throw new Error("当前没有可导出预制件的项目。");
+        if (session.readOnlyReason) throw new Error(`项目为只读：${session.readOnlyReason}`);
+        requireReleaseFeature(session.release, "ugcpExchange");
+        const definition = domain.prefabDefinition(definitionId);
+        if (!definition) throw new ProjectDomainError("PROJECT_ENTITY_NOT_FOUND", `预制件 ${definitionId} 不存在。`);
+        setError(null);
+        const versions = buildVersionManifest(session.release);
+        const prepared = await prepareProjectPrefabUgcp(domain, definitionId, {
+          exportedAt: new Date().toISOString(),
+          exporter: {
+            productVersion: session.release,
+            packageVersion: versions.packageVersion,
+            ugcpSchemaVersion: UGCP_SCHEMA_VERSION,
+            commit: import.meta.env.VITE_GIT_COMMIT || "development",
+          },
+        });
+        const writeCanBeConfirmed = typeof window.showSaveFilePicker === "function";
+        const saved = await saveMapFile(prepared.archive, `${exportStem(definition.name)}.ugcp`);
+        if (!saved) return;
+        if (!writeCanBeConfirmed) {
+          setAutoSaveNotice({ text: "已触发 .ugcp 下载；浏览器无法确认文件是否落盘，因此未记录导出结果。" });
+          return;
+        }
+        if (projectSessionRef.current !== session || session.model !== domain
+          || useEditorStore.getState().model !== editor) {
+          return;
+        }
+        const domainUndoDepthBefore = domain.undoDepth;
+        const result = await finalizeProjectPrefabUgcp(domain, prepared, prepared.archive);
+        recordProjectExchangeHistory(session, editor, "导出预制件 .ugcp", domainUndoDepthBefore, result.changed);
+        publishProjectSession(session);
+        setAutoSaveNotice({ text: `已导出预制件「${definition.name}」并记录导出结果。` });
+      } catch (caught) {
+        setError(`UGCP 导出失败：${projectCommandMessage(caught)}`);
+      } finally {
+        finishProjectExchange();
+      }
+    })();
+  }, [
+    beginProjectExchange, finishProjectExchange, publishProjectSession,
+    recordProjectExchangeHistory, setError,
+  ]);
+
+  const previewUgcpPrefabPackage = useCallback((input: MapSource) => {
+    const activeStage = prefabEditSessionRef.current;
+    if (activeStage) {
+      setError(prefabStageBlockingMessage(activeStage, "预览其他预制件"));
+      return;
+    }
+    void (async () => {
+      if (!beginProjectExchange()) return;
+      const editor = useEditorStore.getState();
+      const mapModel = editor.model;
+      const controller = controllerRef.current;
+      try {
+        if (!controller) throw new Error("查看器尚未初始化。");
+        if (editor.drag || editor.editJobActive || controller.hasActiveEditGesture()) {
+          throw new Error("请先完成当前编辑操作，再预览 UGCP 草稿。");
+        }
+        requireReleaseFeature(CURRENT_PRODUCT_RELEASE, "ugcpExchange");
+        setError(null);
+        const archive = await readBoundedUgcpArchive(input);
+        const prepared = await prepareUgcpPrefabPreview(archive);
+        await librariesRef.current?.ready;
+        const currentEditor = useEditorStore.getState();
+        if (currentEditor.model !== mapModel || controllerRef.current !== controller
+          || prefabEditSessionRef.current || currentEditor.drag || currentEditor.editJobActive
+          || controller.hasActiveEditGesture()) {
+          return;
+        }
+        const catalog = useViewerStore.getState().itemCatalog;
+        const layout = layoutStandalonePrefabEditor(prepared.template);
+        const draft = createPrefabEditorDraft(prepared.template, layout.grid, {
+          editorCellOffset: layout.editorCellOffset,
+          paintableItemIds: catalog?.paintableItemIds ?? null,
+          transformModes: catalog
+            ? new Map([...catalog.byId].map(([itemId, item]) => (
+              [itemId, item.transformMode] as [number, PersistentTransformMode]
+            )))
+            : null,
+        });
+        const stage: UgcpPrefabPreviewSession = {
+          ...draft,
+          kind: "ugcp-preview",
+          packageId: prepared.packageId,
+          sourceId: input.sourceId,
+          sourceName: input.name,
+          sourcePackage: prepared.sourcePackage,
+          packageLocalIdByTemplateActorId: prepared.packageLocalIdByTemplateActorId,
+          definitionName: prepared.definitionName,
+          mapModel,
+          mapGrid: mapModel?.bounds ?? mapGrid,
+          mapCamera: controller.cameraPose(),
+          mapEditing: currentEditor.enabled,
+        };
+        cancelPrefabPlacement();
+        useClipboardStore.getState().endPaste();
+        currentEditor.setPendingPair(null);
+        currentEditor.setConnecting(null);
+        setMapSettingsOpen(false);
+        setMapOptimizationKind(null);
+        setSelectionParametersSession(null);
+        setTowerModuleSettingsSession(null);
+        setImageToolOpen(false);
+        setModelToolOpen(false);
+        setEditMenu(null);
+        setPrefabObjectPreviewTarget(null);
+        activatePrefabStage(stage);
+        const missingItems = prepared.sourcePackage.dependencies.itemIds.filter((itemId) => !catalog?.byId.has(itemId));
+        if (missingItems.length > 0) {
+          setAutoSaveNotice({
+            text: `UGCP 已独立打开；${missingItems.length} 个物件资源不可用，当前以占位对象显示。`,
+          });
+        }
+      } catch (caught) {
+        setError(`UGCP 独立编辑打开失败：${projectCommandMessage(caught)}`);
+      } finally {
+        finishProjectExchange();
+      }
+    })();
+  }, [
+    activatePrefabStage, beginProjectExchange, cancelPrefabPlacement,
+    finishProjectExchange, mapGrid, setError,
+  ]);
+
+  const importProjectUgcp = useCallback((input: File | MapSource) => {
+    void (async () => {
+      if (!beginProjectExchange()) return;
+      const session = projectSessionRef.current;
+      const domain = session?.model ?? null;
+      const editor = useEditorStore.getState().model;
+      try {
+        if (!session || !domain || !editor) throw new Error("当前没有可接收 UGCP 的项目。");
+        if (session.readOnlyReason) throw new Error(`项目为只读：${session.readOnlyReason}`);
+        requireReleaseFeature(session.release, "ugcpExchange");
+        setError(null);
+        const archive = await readBoundedUgcpArchive(input);
+        const dependencyPolicy = projectUgcpDependencyPolicy(
+          domain,
+          useViewerStore.getState().itemCatalog,
+        );
+        const attempt = async (
+          lineageConflict: "reject" | "replace" | "fork",
+          forkLineageId?: string,
+        ) => {
+          const domainUndoDepthBefore = domain.undoDepth;
+          const result = await importProjectPrefabUgcp(domain, archive, dependencyPolicy, {
+            lineageConflict,
+            ...(forkLineageId === undefined ? {} : { forkLineageId }),
+          });
+          return { domainUndoDepthBefore, result };
+        };
+
+        let committed: Awaited<ReturnType<typeof attempt>>;
+        try {
+          committed = await attempt("reject");
+        } catch (caught) {
+          if (!(caught instanceof UgcpError) || caught.code !== "LINEAGE_CONTENT_CONFLICT") throw caught;
+          const replace = await askConfirm({
+            title: "UGCP 来源内容冲突",
+            message: "该来源已存在，但包内容不同。替换会更新既有预制件及其全部实例。",
+            note: "替换前会验证所有实例的变换能力；任何一个不兼容都不会写入项目。",
+            confirmLabel: "替换既有预制件",
+            cancelLabel: "不替换",
+            danger: true,
+          });
+          if (projectSessionRef.current !== session || session.model !== domain) return;
+          if (replace) {
+            committed = await attempt("replace");
+          } else {
+            const fork = await askConfirm({
+              title: "改为独立副本导入？",
+              message: "将保留既有预制件，并以新的来源标识创建独立副本。",
+              note: "取消将不更改项目。",
+              confirmLabel: "导入为新预制件",
+              cancelLabel: "取消导入",
+            });
+            if (!fork || projectSessionRef.current !== session || session.model !== domain) return;
+            committed = await attempt("fork", crypto.randomUUID());
+          }
+        }
+        if (projectSessionRef.current !== session || session.model !== domain
+          || useEditorStore.getState().model !== editor) {
+          return;
+        }
+        recordProjectExchangeHistory(
+          session,
+          editor,
+          "导入预制件 .ugcp",
+          committed.domainUndoDepthBefore,
+          committed.result.command.changed,
+        );
+        publishProjectSession(session);
+        const statusText: Record<typeof committed.result.plan.status, string> = {
+          "already-imported": "包已导入，无需重复处理",
+          idempotent: "已登记同内容的新导入记录",
+          inserted: "已创建预制件",
+          replaced: "已替换既有预制件",
+          forked: "已导入为新的独立预制件",
+        };
+        setAutoSaveNotice({ text: `UGCP 导入完成：${statusText[committed.result.plan.status]}。` });
+      } catch (caught) {
+        setError(`UGCP 导入失败：${projectCommandMessage(caught)}`);
+      } finally {
+        finishProjectExchange();
+      }
+    })();
+  }, [
+    beginProjectExchange, finishProjectExchange, publishProjectSession,
+    recordProjectExchangeHistory, setError,
+  ]);
+
+  const projectPreview = useMemo(() => {
+    void projectDomainUiRevision;
+    const preview = projectPreviewFromModel(projectSession?.model ?? null, projectSession?.readOnlyReason ?? undefined);
+    if (!prefabEditSession || prefabEditSession.kind !== "project") return preview;
+    return {
+      ...preview,
+      prefabs: preview.prefabs.map((item) => item.id === prefabEditSession.definitionId
+        ? { ...item, status: "editing" as const }
+        : item),
+    };
+  }, [prefabEditSession, projectDomainUiRevision, projectSession]);
+  const selectedProjectObject = useMemo(
+    () => prefabEditSession
+      ? undefined
+      : selectedWholeObjectPreview(projectPreview, projectPreviewSelection),
+    [prefabEditSession, projectPreview, projectPreviewSelection],
+  );
+
+  const mapStructureEditor = prefabEditSession?.model ?? editModel;
+  const mapStructureActorRevision = mapStructureEditor?.actorRevision ?? 0;
+  const currentMapStructure = useMemo(() => {
+    void mapStructureActorRevision;
+    void projectDomainUiRevision;
+    if (prefabEditSession && prefabStageStructure) {
+      return buildCurrentMapStructure({
+        projectKey: prefabEditSession.kind === "ugcp-preview"
+          ? `ugcp:${prefabEditSession.sourceId}`
+          : `project-prefab:${prefabEditSession.definitionId}`,
+        mapName: prefabEditSession.definitionName,
+        actors: prefabStageStructure.actors,
+        sceneObjects: prefabStageStructure.objects,
+      }, mapOptimizationItemNames);
+    }
+    if (!currentMap) return EMPTY_CURRENT_MAP_STRUCTURE;
+
+    const snapshot = projectSession?.model?.toSnapshot() ?? null;
+    const liveActors = mapStructureEditor?.savedActors().map((actor) => ({
+      id: projectSession?.actorProjection.get(actor.id) ?? `editor:${actor.id}`,
+      ...(actor.id >= 0 ? { nativeId: actor.id } : {}),
+      itemId: actor.itemId,
+      actorId: actor.actorId,
+    })) ?? snapshot?.actors ?? [];
+    return buildCurrentMapStructure({
+      projectKey: snapshot?.project.id ?? currentMap.sceneKey,
+      mapName: snapshot?.project.projectSettings.mapName || snapshot?.project.name || currentMap.name,
+      actors: liveActors,
+      sceneObjects: snapshot?.sceneObjects,
+      prefabDefinitions: snapshot?.prefabDefinitions,
+      prefabInstances: snapshot?.prefabInstances,
+      ...(projectSession?.readOnlyReason ? { readOnlyReason: projectSession.readOnlyReason } : {}),
+    }, mapOptimizationItemNames);
+  }, [
+    currentMap, mapOptimizationItemNames, mapStructureActorRevision, mapStructureEditor,
+    prefabEditSession, prefabStageStructure, projectDomainUiRevision, projectSession,
+  ]);
+
+  const selectCurrentMapEntity = useCallback((target: CurrentMapStructureSelectionTarget) => {
+    const activeStage = prefabEditSessionRef.current;
+    const editorState = useEditorStore.getState();
+    const editor = editorState.model;
+    if (!editor || editorState.drag || editorState.editJobActive) return;
+    if (activeStage && editor !== activeStage.model) return;
+    const session = projectSessionRef.current;
+    let editorIds: number[] = [];
+
+    if (activeStage) {
+      if (target.kind === "object") {
+        editorIds = prefabEditorObjectIds(activeStage, target.id);
+      } else if (target.kind === "actor") {
+        const parsedEditorId = target.id.startsWith("editor:")
+          ? Number(target.id.slice("editor:".length))
+          : target.editorId;
+        if (parsedEditorId !== undefined && Number.isInteger(parsedEditorId)
+          && editor.actor(parsedEditorId) !== null) editorIds = [parsedEditorId];
+      }
+    } else if (target.kind === "prefab-instance-object") {
+      editorIds = [...projectedEditorIdsForPrefabObject(editor, target.instanceId, target.memberActorIds)];
+    } else if (target.kind === "prefab-instance") {
+      editorIds = [...editor.projectedActorIds(target.id)];
+    } else if (target.kind === "object") {
+      const object = session?.model?.sceneObjects.find((candidate) => candidate.id === target.id);
+      if (object && session?.model) {
+        const actors = object.memberActorIds
+          .map((actorId) => session.model?.actor(actorId) ?? null)
+          .filter((actor): actor is ProjectActorRecord => actor !== null);
+        editorIds = [...editorIdsForProjectActors(editor, actors, session.actorProjection).values()];
+      }
+    } else if (session?.model) {
+      const actor = session.model.actor(target.id);
+      if (actor) {
+        editorIds = [...editorIdsForProjectActors(editor, [actor], session.actorProjection).values()];
+      }
+    } else {
+      const parsedEditorId = target.id.startsWith("editor:")
+        ? Number(target.id.slice("editor:".length))
+        : target.editorId;
+      if (parsedEditorId !== undefined && Number.isInteger(parsedEditorId)
+        && editor.actor(parsedEditorId) !== null) editorIds = [parsedEditorId];
+    }
+
+    if (editorIds.length === 0) {
+      setPrefabObjectPreviewTarget(null);
+      return;
+    }
+    editorState.mutate((current) => {
+      if (current === editor) current.select(editorIds);
+    });
+    setPrefabObjectPreviewTarget(target.kind === "prefab-instance-object" ? target : null);
+  }, []);
+
+  const projectAuthoringAvailable = Boolean(
+    projectSession?.model
+    && editModel
+    && editing
+    && !projectSession.readOnlyReason
+    && !generatedUnsaved
+    && !prefabEditSession
+  );
+
+  const projectCommands = useMemo<ProjectPreviewCommands>(() => ({
+    selection: projectPreviewSelection,
+    disabled: busy || !projectAuthoringAvailable,
+    onCreateObject: createProjectObject,
+    onCreatePrefabFromSelection: createProjectPrefabFromSelection,
+    onTransformObject: transformProjectObject,
+    onCopyObject: copyProjectObject,
+    onDeleteObject: deleteProjectObject,
+    onUnpackObject: unpackProjectObject,
+    onCreatePrefab: createProjectPrefab,
+    onReplaceObjectWithPrefab: replaceProjectObjectWithPrefab,
+    onBeginPrefabPlacement: beginProjectPrefabPlacement,
+    onEditPrefab: beginProjectPrefabEditing,
+    onDetachPrefabInstance: detachProjectPrefabInstance,
+    onCopyPrefabInstance: copyProjectPrefabInstance,
+    onTransformPrefabInstance: transformProjectPrefabInstance,
+    onDeletePrefabInstance: deleteProjectPrefabInstance,
+    onUpdatePrefabFromSelection: updateProjectPrefabFromSelection,
+    onPropagatePrefab: propagateProjectPrefab,
+    onDeletePrefab: deleteProjectPrefab,
+    onExportPrefabDefinition: exportProjectPrefabDefinition,
+    onImportUgcp: importProjectUgcp,
+  }), [
+    busy, copyProjectObject, copyProjectPrefabInstance, createProjectObject, createProjectPrefab,
+    beginProjectPrefabEditing, beginProjectPrefabPlacement, createProjectPrefabFromSelection,
+    deleteProjectObject, deleteProjectPrefab, deleteProjectPrefabInstance,
+    detachProjectPrefabInstance, exportProjectPrefabDefinition, importProjectUgcp,
+    projectAuthoringAvailable, projectPreviewSelection, propagateProjectPrefab, replaceProjectObjectWithPrefab,
+    transformProjectObject, transformProjectPrefabInstance,
+    unpackProjectObject, updateProjectPrefabFromSelection,
+  ]);
 
   /**
    * Write the current edit snapshot.
@@ -2677,83 +6310,162 @@ export function App() {
    * valid. A foreground save differs only in the progress and error UI it owns.
    */
   const saveEdits = useCallback(async (
-    mode: "overwrite" | "copy",
+    mode: "overwrite" | "copy" | "recovery",
     options: {
       background?: boolean;
       expectedModel?: EditorModel;
       onRepaired?: (count: number) => void;
     } = {},
   ): Promise<boolean> => {
-    if (saveInFlightRef.current) return false;
+    const activeStage = prefabEditSessionRef.current;
+    if (activeStage) {
+      if (!options.background) setError(prefabStageBlockingMessage(activeStage, "保存项目"));
+      return false;
+    }
+    if (saveInFlightRef.current || projectExchangeBusyRef.current) return false;
     const editor = useEditorStore.getState();
     if (editor.drag || editor.editJobActive) return false;
     const model = editor.model;
-    const source = sourceBytesRef.current;
+    const session = projectSessionRef.current;
     const map = useViewerStore.getState().currentMap;
-    if (!model || !source || !map) return false;
+    if (generatedUnsavedRef.current && !session) {
+      if (!options.background) setError("生成预览是仅导出会话；请使用“导出为 .data”，不能写入先前项目。");
+      return false;
+    }
+    if (!session || !session.model || !model || !map) return false;
     if (options.expectedModel && options.expectedModel !== model) return false;
-    const origin = originRef.current;
-    if (mode === "overwrite" && !origin) return false;
-    const generated = generatedUnsavedRef.current;
-    const generatedRevision = generatedUnsavedRevisionRef.current;
-    // A checkpoint already known to be on disk needs neither a whole-file copy
-    // nor a worker round trip. Copies still export clean maps by definition.
-    if (mode === "overwrite" && !model.dirty && !generated) return true;
+    if (session.readOnlyReason) {
+      if (!options.background) setError(`项目为只读：${session.readOnlyReason}`);
+      return false;
+    }
+    if (generatedUnsavedRef.current) {
+      if (!options.background) setError("当前生成预览尚未形成可重放 EditPlan；请先显式导出 .data，或撤回预览后保存项目。");
+      return false;
+    }
+    if (mode === "overwrite" && !session.coordinator.dirty) return true;
+    if (mode === "recovery" && (!session.recoveryTarget || session.recoveryProtected)) return false;
+    const domainUndoDepthBeforeSync = session.model.undoDepth;
+    session.actorProjection = synchronizeProjectMaterialization(
+      session.model,
+      model,
+      session.actorProjection,
+    );
+    // A changed synchronization is a real Project branch commit and has
+    // already discarded ProjectModel's redo stack. Cover every retained Editor
+    // content transition immediately, before encoding or I/O, so a failed save
+    // cannot strand the hidden Project command outside unified Undo/Redo.
+    if (session.model.undoDepth !== domainUndoDepthBeforeSync) {
+      replaceProjectProjectionCoverage(projectHistoryBridgeRef.current, session, model);
+      publishProjectSession(session);
+    }
     const contentRevision = model.contentRevision;
-    const plan = model.plan(useViewerStore.getState().itemCatalog?.itemParams);
+    const domainRevision = session.model.currentRevision;
+    const livePlan = model.plan(useViewerStore.getState().itemCatalog?.itemParams);
+    const editPlanChain = Object.freeze([...session.baseEditPlanChain, livePlan]);
+    const snapshotRevision = authoringRevision(session);
+    const commitId = crypto.randomUUID();
+    const versions = buildVersionManifest(session.release);
+    const payload = buildCugcProjectPayload(
+      session.model,
+      editPlanChain,
+      session.baseline,
+      {
+        persistedRevision: snapshotRevision,
+        commitId,
+        createdBy: {
+          app: "calabiyau-map-engine",
+          packageVersion: versions.packageVersion,
+          commit: import.meta.env.VITE_GIT_COMMIT || "development",
+        },
+        optionalEntries: session.optionalEntries,
+      },
+    );
     const background = options.background === true;
-    const sessionCurrent = (): boolean => useEditorStore.getState().model === model
-      && sourceBytesRef.current === source
-      && originRef.current?.sourceId === origin?.sourceId
+    const sessionCurrent = (): boolean => projectSessionRef.current === session
+      && useEditorStore.getState().model === model
       && useViewerStore.getState().currentMap?.sceneKey === map.sceneKey;
     saveInFlightRef.current = true;
+    setActiveSaveRevision(snapshotRevision);
     let settleSave = (): void => undefined;
     const settled = new Promise<void>((resolve) => { settleSave = resolve; });
     saveSettledRef.current = settled;
     if (!background) {
-      setSaving(true);
       setError(null);
-      setPhase("exporting-data");
+      setPhase("saving-project");
     }
+    let journalUnavailable = false;
     try {
-      const written = await editMapFile(
-        await copyMapSnapshot(source),
-        plan,
-      );
-      if (mode === "overwrite") {
-        // Encoding runs off-thread and can finish after the session changes. A
-        // stale snapshot must never reach the file, regardless of who started it.
-        if (!sessionCurrent()) return false;
-        await writeMapFile((origin as MapOrigin).sourceId, written.bytes);
-      } else if (!await saveMapFile(written.bytes, copyFileNameFor(map, effectiveSettingsRef.current))) {
-        if (!background) setPhase("ready");
-        return false;
-      }
-      if (mode !== "overwrite") {
-        // A directory-backed map stays dirty after exporting a copy: 保存 still
-        // means its mounted original. A picker-only/mobile map has no original
-        // we could write, so a successful download *is* its checkpoint. Keep
-        // origin null (future saves still download), while remembering exactly
-        // the revision that reached the copy so edits made during export remain.
-        if (!origin && sessionCurrent()) {
-          useEditorStore.getState().markSaved(model, contentRevision);
-          if (generated && generatedUnsavedRevisionRef.current === generatedRevision) markGenerated(false);
-        }
-        if (written.repairedCount) {
-          setAutoSaveNotice({ text: `已修复 ${written.repairedCount} 个游戏无法加载的方块记录` });
-        }
+      const candidate = await encodeCugc(payload);
+      if (!sessionCurrent()) return false;
+      if (mode !== "recovery" && (mode === "copy" || !session.target)) {
+        await session.coordinator.downloadCopy({
+          snapshotRevision,
+          commitId,
+          candidate,
+          download: cugcDownload(session.suggestedFileName),
+        });
+        if (!background) setAutoSaveNotice({ text: "已导出 .cugc 副本；当前项目仍为 Dirty，且未绑定下载位置。" });
         setPhase("export-ready");
         window.setTimeout(() => { if (useViewerStore.getState().phase === "export-ready") setPhase("ready"); }, 1200);
         return true;
       }
-      const editor = useEditorStore.getState();
-      if (!sessionCurrent() || !editor.markSaved(model, contentRevision)) return false;
-      // Do not clear a generated result that appeared while this snapshot was
-      // being encoded; only the generated state captured above reached disk.
-      if (generated && generatedUnsavedRevisionRef.current === generatedRevision) markGenerated(false);
-      if (written.repairedCount) {
-        if (background) options.onRepaired?.(written.repairedCount);
-        else setAutoSaveNotice({ text: `已修复 ${written.repairedCount} 个游戏无法加载的方块记录` });
+
+      const target = mode === "recovery" ? session.recoveryTarget : session.target;
+      if (!target) return false;
+      const result = await session.coordinator.save({
+        snapshotRevision,
+        commitId,
+        candidate,
+        target,
+        expectedFingerprint: mode === "recovery"
+          ? session.recoveryFingerprint
+          : session.expectedFingerprint,
+        ...(pendingSaveJournal
+          ? { onPendingRecord: (record) => {
+              try {
+                pendingSaveJournal.write(record);
+              } catch {
+                // localStorage is only restart evidence. Quota/privacy failures
+                // must not prevent SaveCoordinator from committing and verifying
+                // the user's actual target.
+                journalUnavailable = true;
+              }
+            } }
+          : {}),
+      });
+      if (!sessionCurrent()) return false;
+      try {
+        pendingSaveJournal?.clear(session.coordinator.projectId, target.identity);
+      } catch {
+        journalUnavailable = true;
+      }
+      if (mode === "recovery") {
+        session.recoveryFingerprint = result.fingerprint;
+        session.recoveryProtected = false;
+      } else {
+        session.expectedFingerprint = result.fingerprint;
+      }
+      if (mode !== "recovery" && result.acknowledged) {
+        useEditorStore.getState().markSaved(model, contentRevision);
+        session.model.commands.acknowledgeSaved(domainRevision);
+      }
+      if (mode !== "recovery" && isNewDirectoryCugcSaveTarget(target)) {
+        const created = target.createdSource();
+        if (created) {
+          const origin: WorkspaceMapOrigin = {
+            kind: "source",
+            sourceId: created.sourceId,
+            relativePath: created.relativePath ?? created.name,
+            fileKind: "cugc",
+          };
+          adoptOrigin(writableSource(origin));
+          openWorkspaceMap({ map, origin, openedAt: Date.now() });
+          setRootsRevision((revision) => revision + 1);
+        }
+      }
+      publishProjectSession(session);
+      if (journalUnavailable) {
+        setAutoSaveNotice({ text: "项目已写入并回读确认，但浏览器无法更新崩溃恢复日志。" });
       }
       if (!background) setPhase("ready");
       return true;
@@ -2776,15 +6488,104 @@ export function App() {
       saveInFlightRef.current = false;
       if (saveSettledRef.current === settled) saveSettledRef.current = null;
       settleSave();
-      if (!background) setSaving(false);
+      setActiveSaveRevision(null);
     }
-  }, [markGenerated, setError, setPhase]);
+  }, [adoptOrigin, openWorkspaceMap, pendingSaveJournal, publishProjectSession, setError, setPhase]);
+
+  /** Materialize the current authoring snapshot as a game `.data` export only. */
+  const exportNativeData = useCallback(async (): Promise<boolean> => {
+    const activeStage = prefabEditSessionRef.current;
+    if (activeStage) {
+      setError(prefabStageBlockingMessage(activeStage, "导出地图"));
+      return false;
+    }
+    if (saveInFlightRef.current || projectExchangeBusyRef.current) return false;
+    const editor = useEditorStore.getState();
+    const model = editor.model;
+    const session = projectSessionRef.current;
+    const source = sourceBytesRef.current;
+    const map = useViewerStore.getState().currentMap;
+    const generatedPreview = generatedUnsavedRef.current;
+    const domain = session?.model ?? null;
+    if (!model || !source || !map || editor.drag || editor.editJobActive) return false;
+    if (session?.readOnlyReason) {
+      setError(`项目为只读，不能使用当前写入配置导出：${session.readOnlyReason}`);
+      return false;
+    }
+    if (!generatedPreview && !domain) return false;
+    saveInFlightRef.current = true;
+    let settleSave = (): void => undefined;
+    const settled = new Promise<void>((resolve) => { settleSave = resolve; });
+    saveSettledRef.current = settled;
+    setError(null);
+    setPhase("exporting-data");
+    try {
+      if (!generatedPreview && session && domain) {
+        const domainUndoDepthBeforeSync = domain.undoDepth;
+        session.actorProjection = synchronizeProjectMaterialization(
+          domain,
+          model,
+          session.actorProjection,
+        );
+        if (domain.undoDepth !== domainUndoDepthBeforeSync) {
+          replaceProjectProjectionCoverage(projectHistoryBridgeRef.current, session, model);
+          publishProjectSession(session);
+        }
+        await validateNativeBaseline(session.baseline, {
+          parser: parseNativeBaselineBytes,
+          projectSettings: { gameMode: domain.project.projectSettings.gameMode },
+        });
+      }
+      // Freeze both plans only after Editor -> Project synchronization. A stale
+      // domain snapshot could otherwise re-materialize an Object Actor that the
+      // live Editor has just deleted.
+      const plan = model.plan(useViewerStore.getState().itemCatalog?.itemParams);
+      const editorWritten = await editMapFile(await copyMapSnapshot(source), plan);
+      const domainPlan = !generatedPreview && session && domain
+        ? projectDomainExportPlan(
+            domain,
+            model,
+            plan.links ?? { pairs: [], groups: [] },
+            session.actorProjection,
+          )
+        : null;
+      const written = domainPlan
+        ? await editMapFile(Uint8Array.from(editorWritten.bytes).buffer, domainPlan)
+        : editorWritten;
+      const verified = await parseNativeBaselineBytes(Uint8Array.from(written.bytes));
+      if (verified.actorCount !== written.actorCount) {
+        throw new Error(`导出回读 Actor 数不一致：写入 ${written.actorCount}，回读 ${verified.actorCount}。`);
+      }
+      const saved = await saveMapFile(written.bytes, copyFileNameFor(map, effectiveSettingsRef.current));
+      if (!saved) {
+        setPhase("ready");
+        return false;
+      }
+      const repairedCount = (editorWritten.repairedCount ?? 0) + (domainPlan ? written.repairedCount ?? 0 : 0);
+      setAutoSaveNotice({
+        text: repairedCount
+          ? `已导出 .data，并修复 ${repairedCount} 个游戏无法加载的记录；${generatedPreview ? "生成预览仍为未绑定状态。" : "项目保存状态未改变。"}`
+          : generatedPreview
+            ? "已导出生成预览 .data；预览仍未绑定项目文件。"
+            : "已导出游戏 .data；项目保存状态未改变。",
+      });
+      setPhase("export-ready");
+      window.setTimeout(() => { if (useViewerStore.getState().phase === "export-ready") setPhase("ready"); }, 1200);
+      return true;
+    } catch (caught) {
+      setError(messageFor(caught));
+      setPhase("error");
+      return false;
+    } finally {
+      saveInFlightRef.current = false;
+      if (saveSettledRef.current === settled) saveSettledRef.current = null;
+      settleSave();
+    }
+  }, [publishProjectSession, setError, setPhase]);
 
   /** The latest `saveEdits`, so the autosave clock is never rebuilt under itself. */
   const saveEditsRef = useRef(saveEdits);
   useEffect(() => { saveEditsRef.current = saveEdits; }, [saveEdits]);
-  /** Sources whose missing write permission has already been reported. */
-  const autoSaveBlockedRef = useRef<Set<string>>(new Set());
 
   // The autosave notice fades on its own; a save still running keeps its line up
   // until the save that follows replaces it.
@@ -2797,88 +6598,95 @@ export function App() {
   }, [autoSaveNotice]);
 
   /**
-   * 自动保存: write the open map back to its own file on the period set.
-   *
-   * A clock rather than a debounce on the model: a save here rewrites the whole
-   * file in the worker, so it belongs on a period the builder chose and not on
-   * the tail of their last click.
-   *
-   * Each guard is a case where saving would be wrong rather than merely
-   * unnecessary -- nothing changed, no file of its own to write to, or another
-   * read or write already in flight. The permission check is the one that has to
-   * happen here rather than in `writeMapFile`: granting it needs a click, so a
-   * timer that asked would be turned down by the browser rather than answered by
-   * anyone. It says so once and leaves the first save of a session to the user.
-   *
-   * It is a write-only checkpoint: the scene, live gesture, selection and undo
-   * stack remain in place; only the corner notice changes.
+   * Autosave prefers the bound main CUGC when its directory grant is already
+   * writable.  Missing permission, an unbound project, or a failed main commit
+   * falls back to the isolated OPFS recovery slot without acknowledging Clean.
    */
   useEffect(() => {
     if (!settings.autoSave) return;
     const timer = window.setInterval(() => {
-      const origin = originRef.current;
+      const session = projectSessionRef.current;
+      const mainTarget = session?.target ?? null;
+      const recoveryTarget = session?.recoveryTarget ?? null;
       const model = useEditorStore.getState().model;
       const map = useViewerStore.getState().currentMap;
       const source = sourceBytesRef.current;
-      if (saveInFlightRef.current || !origin || !model || !map || !source) return;
+      if (saveInFlightRef.current || !session || (!mainTarget && !recoveryTarget) || !model || !map || !source) return;
+      if (session.readOnlyReason || !session.coordinator.dirty) return;
       if (useEditorStore.getState().editJobActive) return;
       if (useViewerStore.getState().phase !== "ready") return;
       // A save is deliberately allowed while normal editing continues, but it
       // should not start in the middle of a pointer gesture.
       if (useEditorStore.getState().drag) return;
-      // A generated preview is unsaved without being staged in the model, and
-      // it is the change most worth writing back on its own: nothing else in
-      // the session remembers it.
-      if (!model.dirty && !generatedUnsavedRef.current) return;
+      // A generated preview cannot yet be represented by a replayable EditPlan.
+      // `saveEdits` reports this on a foreground save; autosave quietly waits.
+      if (generatedUnsavedRef.current) return;
       void (async () => {
-        const allowed = await writeAllowed(origin.sourceId);
-        // The permission query yields to the browser. A result for the map that
-        // used to be open must not start or report a save against the new one.
-        if (originRef.current?.sourceId !== origin.sourceId
-          || useEditorStore.getState().model !== model
-          || useViewerStore.getState().currentMap?.sceneKey !== map.sceneKey
-          || sourceBytesRef.current !== source) return;
-        if (saveInFlightRef.current || useViewerStore.getState().phase !== "ready") return;
-        if (!allowed) {
-          if (autoSaveBlockedRef.current.has(origin.sourceId)) return;
-          // Leave an existing, unrelated error alone and try this notice again
-          // on a later tick after that error has been dealt with.
-          if (useViewerStore.getState().error !== null) return;
-          autoSaveBlockedRef.current.add(origin.sourceId);
-          setError("自动保存需要该地图目录的写入授权：使用顶部的保存按钮手动保存一次即可授予，之后自动保存会照常进行。");
-          return;
-        }
-        autoSaveBlockedRef.current.delete(origin.sourceId);
-        // Re-checked after the round trip the permission query costs: a click can
-        // have started its own save, or undone the last edit, inside it.
-        if (saveInFlightRef.current || useViewerStore.getState().phase !== "ready") return;
-        if (useEditorStore.getState().model !== model || useEditorStore.getState().drag) return;
-        if (!model.dirty && !generatedUnsavedRef.current) return;
-        const pendingNotice: ToastNotice = { text: "正在自动保存…", pending: true };
-        setAutoSaveNotice(pendingNotice);
-        let repairedCount = 0;
-        const saved = await saveEditsRef.current("overwrite", {
-          background: true,
-          expectedModel: model,
-          onRepaired: (count) => { repairedCount = count; },
-        });
-        const sameSession = originRef.current?.sourceId === origin.sourceId
+        const sameSession = (): boolean => projectSessionRef.current === session
+          && projectSessionRef.current?.target === mainTarget
+          && projectSessionRef.current?.recoveryTarget === recoveryTarget
           && useEditorStore.getState().model === model
           && useViewerStore.getState().currentMap?.sceneKey === map.sceneKey
           && sourceBytesRef.current === source;
+        if (!sameSession()) return;
+        if (saveInFlightRef.current || useViewerStore.getState().phase !== "ready") return;
+        if (useEditorStore.getState().model !== model || useEditorStore.getState().drag) return;
+        if (projectSessionRef.current !== session || !session.coordinator.dirty || generatedUnsavedRef.current) return;
+
+        let mainAllowed = false;
+        if (mainTarget) {
+          const directoryTarget = mainTarget as Partial<NewDirectoryCugcSaveTarget>;
+          const permissionId = typeof directoryTarget.directoryId === "string"
+            ? directoryTarget.directoryId
+            : originRef.current?.sourceId ?? null;
+          mainAllowed = permissionId !== null && await writeAllowed(permissionId);
+          if (!sameSession() || saveInFlightRef.current || useViewerStore.getState().phase !== "ready") return;
+        }
+        if (!mainAllowed) {
+          const recoveryCurrent = session.coordinator.lastRecoveryRevision === authoringRevision(session);
+          if (!recoveryTarget || session.recoveryProtected || recoveryCurrent) return;
+        }
+
+        const pendingNotice: ToastNotice = {
+          text: mainAllowed ? "正在自动保存主项目…" : "正在写入自动恢复槽…",
+          pending: true,
+        };
+        setAutoSaveNotice(pendingNotice);
+        const mainSaved = mainAllowed && await saveEditsRef.current("overwrite", {
+          background: true,
+          expectedModel: model,
+        });
+        if (!sameSession()) {
+          setAutoSaveNotice((current) => current === pendingNotice ? null : current);
+          return;
+        }
+
+        let recoverySaved = false;
+        const recoveryCurrent = session.coordinator.lastRecoveryRevision === authoringRevision(session);
+        if (!mainSaved
+          && recoveryTarget
+          && !session.recoveryProtected
+          && !recoveryCurrent
+          && session.coordinator.dirty) {
+          recoverySaved = await saveEditsRef.current("recovery", {
+            background: true,
+            expectedModel: model,
+          });
+        }
+        const stillSameSession = sameSession();
         // Only the save that published this pending notice may replace it. A
         // repair, a newer command, or a new session owns whatever it put there.
         setAutoSaveNotice((current) => current === pendingNotice
-          ? !saved || !sameSession
+          ? !stillSameSession || (!mainSaved && !recoverySaved)
             ? null
-            : repairedCount
-              ? { text: `已修复 ${repairedCount} 个游戏无法加载的方块记录` }
-              : { text: `已自动保存 ${clockLabel(new Date())}` }
+            : mainSaved
+              ? { text: `已自动保存 ${clockLabel(new Date())}` }
+              : { text: `已写入 Recovery ${clockLabel(new Date())}；主项目仍为 Dirty` }
           : current);
       })();
     }, settings.autoSaveMinutes * 60_000);
     return () => window.clearInterval(timer);
-  }, [settings.autoSave, settings.autoSaveMinutes, setError]);
+  }, [settings.autoSave, settings.autoSaveMinutes]);
 
   /**
    * The editor's keyboard.
@@ -2894,6 +6702,12 @@ export function App() {
       const editor = useEditorStore.getState();
       const bindings = useShortcutStore.getState().bindings;
       const matches = (command: ShortcutCommandId): boolean => shortcutMatches(event, command, bindings);
+      if (projectSessionRef.current?.readOnlyReason) {
+        if (EDIT_GESTURE_BLOCKED_COMMANDS.find((command) => matches(command))) event.preventDefault();
+        cancelPrefabPlacement();
+        if (editor.enabled) editor.setEnabled(false);
+        return;
+      }
       // The controller is authoritative from pointer-down. Store mirroring is
       // intentionally frame-sized for some previews, so it cannot by itself
       // guard the first key pressed while a face, move or transform is held.
@@ -2917,7 +6731,11 @@ export function App() {
       }
       if (matches("edit-mode")) {
         event.preventDefault();
-        if (useViewerStore.getState().currentMap) editor.setEnabled(!editor.enabled);
+        if (prefabEditSessionRef.current) return;
+        if (useViewerStore.getState().currentMap) {
+          if (editor.enabled) cancelPrefabPlacement();
+          editor.setEnabled(!editor.enabled);
+        }
         return;
       }
       if (!editor.enabled || !editor.model) return;
@@ -2937,15 +6755,16 @@ export function App() {
         return;
       }
       const selection = editor.model.selection;
+      const prefabInstanceId = projectedSelectionOwnerId(editor.model, selection);
       const clipboard = useClipboardStore.getState();
       if (matches("editor-redo")) {
         event.preventDefault();
-        if (historyAvailable(editor.drag)) editor.mutate((model) => model.redo());
+        if (combinedCanRedo && historyAvailable(editor.drag)) runHistory("redo");
         return;
       }
       if (matches("editor-undo")) {
         event.preventDefault();
-        if (historyAvailable(editor.drag)) editor.mutate((model) => model.undo());
+        if (combinedCanUndo && historyAvailable(editor.drag)) runHistory("undo");
         return;
       }
       if (matches("editor-copy") && selection.length) {
@@ -2965,23 +6784,34 @@ export function App() {
       }
       if (matches("editor-paste")) {
         event.preventDefault();
+        cancelPrefabPlacement();
         clipboard.beginPaste();
         return;
       }
       if (matches("editor-duplicate") && selection.length) {
         event.preventDefault();
-        editor.mutate((model) => model.duplicate(selection, [0, 0, 1]));
+        if (prefabInstanceId) copyProjectPrefabInstance(prefabInstanceId);
+        else editor.mutate((model) => model.duplicate(selection, [0, 0, 1]));
         return;
       }
       if (matches("editor-save")) {
         event.preventDefault();
-        void saveEdits(originRef.current ? "overwrite" : "copy");
+        if (prefabEditSessionRef.current?.kind === "ugcp-preview") saveUgcpPrefabDraft();
+        else void saveEdits(projectSessionRef.current?.target ? "overwrite" : "copy");
         return;
       }
       const tool = EDIT_TOOL_COMMANDS.find(([command]) => matches(command))?.[1];
       if (tool) {
         event.preventDefault();
+        cancelPrefabPlacement();
         editor.setTool(tool);
+        return;
+      }
+      const rotateDirection = matches("editor-rotate-counterclockwise") ? -1
+        : matches("editor-rotate-clockwise") ? 1 : 0;
+      if (rotateDirection !== 0 && pendingPrefabPlacementRef.current) {
+        event.preventDefault();
+        rotatePrefabPlacement(rotateDirection);
         return;
       }
       // The transformer's own three, and only while it is armed. R already
@@ -3008,21 +6838,28 @@ export function App() {
           return;
         }
       }
-      const rotateDirection = matches("editor-rotate-counterclockwise") ? -1
-        : matches("editor-rotate-clockwise") ? 1 : 0;
       if (rotateDirection !== 0) {
         event.preventDefault();
         // Turning the thing that is about to land, whichever that is: the
         // pending stamp, the selection, or the block on the cursor.
         if (clipboard.pasting) clipboard.rotatePaste(rotateDirection);
+        else if (prefabInstanceId) transformProjectPrefabInstanceBy(prefabInstanceId, {
+          kind: "rotate",
+          rotation: [0, rotateDirection * 90, 0],
+        });
         else if (selection.length) editor.mutate((model) => model.rotate(selection, rotateDirection));
         else editor.rotatePlacement(rotateDirection);
         return;
       }
       if (matches("editor-delete")) {
-        if (!selection.length) return;
+        if (!selection.length && !editor.regionBox) return;
         event.preventDefault();
-        editor.mutate((model) => model.erase(selection));
+        // A standing region is the active editor selection. Keep the box after
+        // erasing so it can be reused, but do not queue one full scan per key repeat.
+        if (editor.regionBox) {
+          if (!event.repeat) applyRegion("erase");
+        } else if (prefabInstanceId) deleteProjectPrefabInstance(prefabInstanceId);
+        else editor.mutate((model) => model.erase(selection));
         return;
       }
       // A box does nothing to the map until it is pointed at a verb, and this
@@ -3041,13 +6878,18 @@ export function App() {
       // half-built group, then the box standing in the map, then the selection.
       // Each is one press further from being gone.
       if (matches("editor-cancel")) {
-        if (clipboard.pasting) clipboard.endPaste();
+        if (pendingPrefabPlacementRef.current) {
+          event.preventDefault();
+          cancelPrefabPlacement();
+        }
+        else if (clipboard.pasting) clipboard.endPaste();
         else if (editor.pendingPair) editor.setPendingPair(null);
         else if (editor.connecting) editor.setConnecting(null);
         else if (editor.drag?.kind === "region" && editor.drag.awaitingSecondPoint) {
           controllerRef.current?.cancelPointRegion();
         }
         else if (editor.regionBox) editor.setRegionBox(null);
+        else if (prefabEditSessionRef.current) void closePrefabStage();
         else editor.mutate((model) => model.clearSelection());
         return;
       }
@@ -3070,27 +6912,38 @@ export function App() {
           const actor = editor.model?.actor(id);
           return actor !== null && actor !== undefined && editor.model?.transformModeOf(actor) === 1;
         });
-        editor.mutate((model) => model.move(selection, scaledMoveDelta(delta, step, compactSelection)));
+        const moveDelta = scaledMoveDelta(delta, step, compactSelection);
+        if (prefabInstanceId) transformProjectPrefabInstanceBy(prefabInstanceId, {
+          kind: "translate",
+          delta: prefabTranslationForCellDelta(moveDelta),
+        });
+        else editor.mutate((model) => model.move(selection, moveDelta));
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
-    applyRegion, copyRegion, copySelection, cutSelection, openSelectionParameters,
-    openTowerModuleSettings, saveEdits, stepRegionFace,
+    applyRegion, cancelPrefabPlacement, closePrefabStage, combinedCanRedo, combinedCanUndo, copyProjectPrefabInstance, copyRegion, copySelection, cutSelection,
+    deleteProjectPrefabInstance, openSelectionParameters, openTowerModuleSettings, runHistory, saveEdits, saveUgcpPrefabDraft,
+    stepRegionFace, rotatePrefabPlacement, transformProjectPrefabInstanceBy,
   ]);
 
   const openEditMenu = useCallback((point: { x: number; y: number }) => {
+    if (pendingPrefabPlacementRef.current) {
+      cancelPrefabPlacement();
+      return;
+    }
     // The editor's existing right-click tools remain reachable without a
     // selection. In the read-only viewer there is nothing useful to show until
     // an Actor has first been selected with the primary button.
     if (!useEditorStore.getState().enabled && !useViewerStore.getState().selectedActor) return;
     setEditMenu(point);
-  }, []);
+  }, [cancelPrefabPlacement]);
 
   const callbacks = useMemo<SceneControllerCallbacks>(() => ({
     onMetrics: setMetrics,
     onSelection: setSelectedActor,
+    onGpuChanged: (report, accelerated) => setActiveGpu({ report, accelerated }),
     onContextState: (state) => {
       if (state === "lost") setError("WebGL 上下文已丢失，正在等待浏览器恢复。");
       if (state === "restored") setError(null);
@@ -3119,7 +6972,6 @@ export function App() {
     controllerRef.current?.setActorsVisible(next);
   }, [actorsVisible, setActorsVisible]);
 
-  const busy = editJobActive || ["listing-sources", "importing", "exporting-data"].includes(phase);
   const items = useMemo(() => (itemCatalog ? [...itemCatalog.byId.values()] : null), [itemCatalog]);
   /**
    * The box as it is right now.
@@ -3144,6 +6996,19 @@ export function App() {
   const hoverReadout = useMemo(() => {
     if (!editing) return null;
     const parts: string[] = [];
+    if (pendingPrefabPlacement) {
+      void projectDomainUiRevision;
+      const definitionName = prefabPlacementPlan?.definitionName
+        ?? preparedPrefabPlacement?.definitionName
+        ?? projectSession?.model?.prefabDefinition(pendingPrefabPlacement.definitionId)?.name
+        ?? pendingPrefabPlacement.definitionId;
+      const facing = pendingPrefabPlacement.yawQuarterTurns * 90;
+      parts.push(inputInterfaceMode === "touch"
+        ? `放置「${definitionName}」 · 朝向 ${facing}° · 轻触场景放置`
+        : `放置「${definitionName}」 · 朝向 ${facing}° · 左键放置 · Shift+左键连续 · R 旋转 · Esc/右键取消`);
+      if (prefabPlacementPlan?.blockers[0]) parts.push(`不可放置：${prefabPlacementPlan.blockers[0].message}`);
+      else if (prefabPlacementPlan?.warnings[0]) parts.push(`注意：${prefabPlacementPlan.warnings[0].message}`);
+    }
     if (editHover) parts.push(`格 ${editHover.cell.join(", ")}${editHover.onSurface
       ? ""
       : editHover.planeAxis === 0 ? " · YZ 面（X 限位）" : " · XY 面（Z 限位）"}`);
@@ -3173,10 +7038,14 @@ export function App() {
     }
     if (selectedActors.length) parts.push(`选中 ${selectedActors.length}`);
     return parts.length ? parts.join(" · ") : null;
-  }, [editing, editHover, editDrag, liveRegionBox, pasteStamp, selectedActors.length, pendingPair, connecting, itemCatalog, inputInterfaceMode]);
+  }, [
+    connecting, editDrag, editHover, editing, inputInterfaceMode, itemCatalog, liveRegionBox,
+    pasteStamp, pendingPair, pendingPrefabPlacement, prefabPlacementPlan, preparedPrefabPlacement, projectDomainUiRevision,
+    projectSession, selectedActors.length,
+  ]);
 
   const shortcutHints = useMemo(() => contextualShortcuts({
-    hasScene: currentMap !== null,
+    hasScene: currentMap !== null || prefabEditSession !== null,
     editing,
     tool: editTool,
     selectionCount: selectedActors.length,
@@ -3186,17 +7055,21 @@ export function App() {
     awaitingRegionPoint: editDrag?.kind === "region" && editDrag.awaitingSecondPoint,
     pasting,
     hasClipboard: clipboardStamp !== null,
+    prefabPlacement: pendingPrefabPlacement !== null,
     pendingPair: pendingPair !== null,
     connecting: connecting !== null,
-    canUndo: !editJobActive && historyAvailable(editDrag) && editModel?.canUndo === true,
-    canRedo: !editJobActive && historyAvailable(editDrag) && editModel?.canRedo === true,
+    canUndo: !editJobActive && historyAvailable(editDrag) && combinedCanUndo,
+    canRedo: !editJobActive && historyAvailable(editDrag) && combinedCanRedo,
     canOpenSelectionParameters,
     canOpenTowerModuleSettings,
+    objectDrillAvailable: (prefabStageStructure?.objects.length ?? 0) > 0
+      || (!prefabEditSession && (projectSession?.model?.sceneObjects.length ?? 0) > 0),
   }, shortcutBindings, inputInterfaceMode), [
     canOpenSelectionParameters, canOpenTowerModuleSettings, clipboardStamp, connecting, currentMap,
     editDrag?.kind, editDrag?.kind === "region" && editDrag.awaitingSecondPoint,
-    editJobActive, editModel?.canRedo, editModel?.canUndo, editTool, editing,
-    liveRegionBox, pasting, pendingPair, selectedActor, selectedActors.length, shortcutBindings, inputInterfaceMode,
+    combinedCanRedo, combinedCanUndo, editJobActive, editTool, editing,
+    liveRegionBox, pasting, pendingPair, pendingPrefabPlacement, prefabEditSession, prefabStageStructure,
+    projectSession, selectedActor, selectedActors.length, shortcutBindings, inputInterfaceMode,
   ]);
   const shortcutReference = useMemo(
     () => shortcutSections(shortcutBindings, inputInterfaceMode),
@@ -3206,7 +7079,7 @@ export function App() {
   return <div className="app-shell" data-input-mode={inputInterfaceMode}>
     <TopToolbar
       phase={phase}
-      hasScene={currentMap !== null}
+      hasScene={currentMap !== null || prefabEditSession !== null}
       mapSettingsOpen={mapSettingsOpen}
       navmeshAvailable={navmeshAvailable}
       navmeshVisible={navmeshVisible}
@@ -3214,24 +7087,36 @@ export function App() {
       actorsVisible={actorsVisible}
       editing={editing}
       editDirty={unsavedWork}
+      projectReadOnly={projectReadOnly}
+      prefabEditing={prefabEditSession !== null}
       canOverwrite={canOverwrite}
       tool={editTool}
-      canUndo={!editJobActive && historyAvailable(editDrag) && editModel?.canUndo === true}
-      canRedo={!editJobActive && historyAvailable(editDrag) && editModel?.canRedo === true}
-      undoLabel={editModel?.undoLabel ?? null}
-      redoLabel={editModel?.redoLabel ?? null}
+      canUndo={!projectReadOnly && !editJobActive && historyAvailable(editDrag) && combinedCanUndo}
+      canRedo={!projectReadOnly && !editJobActive && historyAvailable(editDrag) && combinedCanRedo}
+      undoLabel={combinedUndoLabel}
+      redoLabel={combinedRedoLabel}
+      onCreateProject={() => openCreateProject(null)}
       onOpen={() => setDialogOpen(true)}
-      onMapSettings={() => setMapSettingsOpen(!mapSettingsOpen)}
+      onMapSettings={() => { if (!projectReadOnly && !prefabEditSessionRef.current) setMapSettingsOpen(!mapSettingsOpen); }}
       onRefresh={() => void refreshSources()}
       onHome={() => controllerRef.current?.home()}
       onToggleNavmesh={toggleNavmesh}
       onToggleGrid={toggleGrid}
       onToggleActors={toggleActors}
-      onToggleEditing={() => withoutActiveGesture(() => setEditing(!editing))}
-      onTool={(tool) => withoutActiveGesture(() => setEditTool(tool))}
+      onToggleEditing={() => withoutActiveGesture(() => {
+        if (prefabEditSessionRef.current) return;
+        if (editing) cancelPrefabPlacement();
+        setEditing(!editing);
+      })}
+      onTool={(tool) => withoutActiveGesture(() => {
+        cancelPrefabPlacement();
+        setEditTool(tool);
+      })}
       onUndo={() => runHistory("undo")}
       onRedo={() => runHistory("redo")}
       onSave={() => void saveEdits(canOverwrite ? "overwrite" : "copy")}
+      onSaveCopy={() => void saveEdits("copy")}
+      onExportData={() => void exportNativeData()}
     />
     <div className="workspace">
       <ActivityBar
@@ -3254,42 +7139,53 @@ export function App() {
         activeSceneKey={currentMap?.sceneKey ?? null}
         expandedPaths={workspaceExpanded}
         width={workspaceWidth}
-        busy={busy}
+        busy={busy || prefabEditSession !== null}
         rootsRevision={rootsRevision}
         onToggleExpanded={setWorkspaceExpanded}
         onWidthChange={setWorkspaceWidth}
         onActivate={(entry) => void activateWorkspaceMap(entry)}
         onClose={(entry) => void closeWorkspaceEntry(entry)}
         onImportSource={(source) => void importSource(source)}
+        onPreviewPrefabPackage={previewUgcpPrefabPackage}
+        onImportPrefabPackage={projectAuthoringAvailable ? importProjectUgcp : undefined}
         onOpenDialog={() => setDialogOpen(true)}
         onError={setError}
         onPathsChanged={adoptPathChanges}
         onPathsRemoved={adoptPathRemovals}
-        onOpenProject={(source) => void openNewProject(source)}
+        onCreateProject={(directoryId) => openCreateProject(directoryId)}
       /> : null}
       {workspaceOpen && panelView === "edit" ? <EditorPanel
         width={workspaceWidth}
-        busy={busy}
-        hasScene={currentMap !== null}
+        busy={busy || projectReadOnly}
+        hasScene={currentMap !== null || prefabEditSession !== null}
         enabled={editing}
+        tool={editTool}
         itemId={editItemId}
         recentItemIds={recentItemIds}
         items={items}
         assets={assetMap}
         icons={iconLibrary}
-        counts={editCounts}
-        historyTimeline={editModel?.historyTimeline ?? []}
-        historyCursor={editModel?.historyCursor ?? 0}
-        historyDisabled={!historyJumpAvailable(editDrag, editJobActive) || editModel?.historyJumpAvailable !== true}
+        mapStructure={currentMapStructure}
+        projectPreview={projectPreview}
+        projectCommands={projectCommands}
+        activePrefabPlacementId={pendingPrefabPlacement?.definitionId}
         onWidthChange={setWorkspaceWidth}
-        onToggleEnabled={() => withoutActiveGesture(() => setEditing(!editing))}
-        onItem={(itemId) => withoutActiveGesture(() => setEditItemId(itemId))}
-        onHistoryJump={jumpHistory}
+        onToggleEnabled={() => withoutActiveGesture(() => {
+          if (prefabEditSessionRef.current) return;
+          if (editing) cancelPrefabPlacement();
+          setEditing(!editing);
+        })}
+        onItem={(itemId) => withoutActiveGesture(() => {
+          cancelPrefabPlacement();
+          setEditItemId(itemId);
+        })}
+        onOpenDialog={() => { if (!prefabEditSessionRef.current) setDialogOpen(true); }}
+        onSelectMapEntity={selectCurrentMapEntity}
       /> : null}
       {workspaceOpen && panelView === "tools" ? <ToolsPanel
         width={workspaceWidth}
         busy={busy}
-        hasScene={editModel !== null}
+        hasScene={editModel !== null && !projectReadOnly && !prefabEditSession}
         librariesMissing={librariesMissing}
         onWidthChange={setWorkspaceWidth}
         onOpenImageToMap={() => setImageToolOpen(true)}
@@ -3306,17 +7202,36 @@ export function App() {
           entries={workspaceEntries}
           activeSceneKey={currentMap?.sceneKey ?? null}
           dirty={unsavedWork}
-          busy={busy}
+          busy={busy || prefabEditSession !== null}
           onActivate={(entry) => void activateWorkspaceMap(entry)}
           onClose={(entry) => void closeWorkspaceEntry(entry)}
         />
+        {prefabEditSession ? <PrefabStageBar
+          name={prefabEditSession.definitionName}
+          dirty={prefabEditDirty}
+          busy={editJobActive || projectExchangeBusy}
+          mode={prefabEditSession.kind === "ugcp-preview" ? "preview" : "edit"}
+          onApply={prefabEditSession.kind === "project" ? applyProjectPrefabEditing : undefined}
+          onSave={prefabEditSession.kind === "ugcp-preview" ? saveUgcpPrefabDraft : undefined}
+          onCancel={() => { void closePrefabStage(); }}
+        /> : null}
         <div className="viewport-stage">
           <SceneViewport controllerRef={controllerRef} callbacks={callbacks} />
           <MobileFullscreenGuide />
           <LoadingState phase={phase} onCancel={cancelActiveLoad} />
           {/* Only while the viewport really is empty: opening anything at all,
               including a different map, answers the question it asks. */}
-          {restorable && !currentMap ? <RestorePrompt
+          {draftRecoveryOffer && !currentMap && !prefabEditSession ? <RestorePrompt
+            kind="recovery"
+            name={draftRecoveryOffer.entry.map.name}
+            detail={`Recovery r${draftRecoveryOffer.fingerprint.persistedRevision} · ${draftRecoveryOffer.intendedTarget.fileName}`}
+            busy={busy}
+            onRestore={() => void restoreDraftRecovery(draftRecoveryOffer)}
+            onDismiss={() => {
+              markWorkspaceUnavailable(draftRecoveryOffer.entry.map.sceneKey);
+              setDraftRecoveryOffer(null);
+            }}
+          /> : restorable && !currentMap && !prefabEditSession ? <RestorePrompt
             name={restorable.map.name}
             detail={restorable.origin.kind === "source"
               ? restorable.origin.relativePath
@@ -3325,13 +7240,13 @@ export function App() {
             onRestore={() => { setRestorable(null); void activateWorkspaceMap(restorable); }}
             onDismiss={() => setRestorable(null)}
           /> : null}
-          {editing && editTool === "transform" ? <TransformToggle
+          {editing && !projectReadOnly && !pendingPrefabPlacement && editTool === "transform" ? <TransformToggle
             mode={transformMode}
             snapping={transformSnapping}
             snap={transformSnap}
             moveStep={transformMoveStep}
             compactSelection={selectedModes.has(1)}
-            selectionCount={selectedActors.length}
+            selectionCount={transformSelectionActors.length}
             capabilities={selectedTransformCapabilities}
             onMode={(mode) => withoutActiveGesture(() => setTransformMode(mode))}
             onSnapping={(snapping) => withoutActiveGesture(() => setTransformSnapping(snapping))}
@@ -3341,8 +7256,34 @@ export function App() {
         </div>
       </div>
     </div>
-    <StatusBar phase={phase} metrics={metrics} edit={hoverReadout} />
+    <StatusBar phase={phase} metrics={metrics} edit={hoverReadout} project={projectStatus}>
+      {workspaceOpen && panelView === "edit" && (currentMap !== null || prefabEditSession !== null) ? <HistoryPanel
+        timeline={visibleHistory.timeline}
+        cursor={visibleHistory.cursor}
+        disabled={projectReadOnly || visibleHistory.requiresCoordinatedTraversal
+          || !historyJumpAvailable(editDrag, editJobActive) || editModel?.historyJumpAvailable !== true}
+        counts={editCounts}
+        onJump={jumpHistory}
+      /> : null}
+    </StatusBar>
     <KeyboardHelpDialog open={shortcutHelpOpen} sections={shortcutReference} onClose={closeShortcutHelp} />
+    {createProjectOpen ? <CreateProjectDialog
+      open
+      listing={sourceListing}
+      currentDirectoryId={currentSourceDirectoryId}
+      initialSettings={mapSettings}
+      busy={busy}
+      onClose={() => setCreateProjectOpen(false)}
+      onRefresh={() => void refreshSources()}
+      onBrowseDirectory={(directoryId) => void browseSourceDirectory(directoryId)}
+      onBrowseRoots={() => void browseSourceDirectory(null)}
+      onAddRoot={browseMapRoot}
+      onSubmit={async (location, nextSettings) => {
+        const created = await createNewProject(location, nextSettings);
+        if (created) useMapSettingsStore.getState().patch(nextSettings);
+        return created;
+      }}
+    /> : null}
     <OpenMapDialog
       open={dialogOpen}
       listing={sourceListing}
@@ -3357,7 +7298,7 @@ export function App() {
       onAddRoot={browseMapRoot}
     />
     <MapSettingsDialog
-      open={mapSettingsOpen}
+      open={mapSettingsOpen && !projectReadOnly}
       settings={effectiveMapSettings}
       current={currentMapSettings}
       map={currentMap}
@@ -3375,6 +7316,7 @@ export function App() {
     <SettingsDialog
       open={settingsOpen}
       settings={settings}
+      activeGpu={activeGpu}
       busy={busy}
       fileSystemSupported={config === null ? null : config.available}
       librariesMissing={librariesMissing}
@@ -3389,7 +7331,7 @@ export function App() {
       itemCatalog={itemCatalog}
       currentMap={currentMap}
       currentMapSize={currentMapSettings?.mapSize ?? null}
-      currentMapWritable={canOverwrite}
+      currentMapWritable={!projectReadOnly}
       blankMapSize={mapSettings.mapSize}
       onBlankMapSizeChange={(mapSize) => patchMapSettings({ mapSize })}
       onClose={() => setImageToolOpen(false)}
@@ -3401,14 +7343,14 @@ export function App() {
       itemCatalog={itemCatalog}
       currentMap={currentMap}
       currentMapSize={currentMapSettings?.mapSize ?? null}
-      currentMapWritable={canOverwrite}
+      currentMapWritable={!projectReadOnly}
       blankMapSize={mapSettings.mapSize}
       onBlankMapSizeChange={(mapSize) => patchMapSettings({ mapSize })}
       onClose={() => setModelToolOpen(false)}
       onSubmit={runModelTool}
     />
     <MapOptimizationDialog
-      open={mapOptimizationKind !== null}
+      open={mapOptimizationKind !== null && !projectReadOnly}
       kind={mapOptimizationKind ?? "deduplicate"}
       actors={mapOptimizationActors}
       selectedIds={editModel?.selection ?? []}
@@ -3422,6 +7364,7 @@ export function App() {
       busy={busy || editJobActive}
       onClose={() => setMapOptimizationKind(null)}
       onApply={(ids, label) => {
+        if (projectSessionRef.current?.readOnlyReason) return false;
         const editor = useEditorStore.getState();
         if (!editor.model || editor.editJobActive) return false;
         let changed = false;
@@ -3430,7 +7373,7 @@ export function App() {
       }}
     />
     <SelectionParametersDialog
-      open={selectionParametersSession !== null}
+      open={selectionParametersSession !== null && !projectReadOnly}
       item={selectionParametersSession?.item ?? null}
       actors={selectionParametersSession?.actors ?? []}
       gameMode={selectionParametersSession?.gameMode ?? effectiveMapSettings.gameMode}
@@ -3440,6 +7383,7 @@ export function App() {
         current ? { ...current, draft } : null
       ))}
       onApply={(actorIds, values) => {
+        if (projectSessionRef.current?.readOnlyReason) return;
         const session = selectionParametersSession;
         const editor = useEditorStore.getState();
         if (!session || editor.model !== session.model) return;
@@ -3448,9 +7392,10 @@ export function App() {
       onClose={() => setSelectionParametersSession(null)}
     />
     <TowerModuleSettingsDialog
-      open={towerModuleSettingsSession !== null}
+      open={towerModuleSettingsSession !== null && !projectReadOnly}
       initial={towerModuleSettingsSession?.initial ?? null}
       onApply={(settings) => {
+        if (projectSessionRef.current?.readOnlyReason) return false;
         const session = towerModuleSettingsSession;
         const editor = useEditorStore.getState();
         if (!session || editor.model !== session.model || effectiveSettingsRef.current.gameMode !== 21) return false;
@@ -3478,29 +7423,40 @@ export function App() {
       />}
       onClose={closeEditMenu}
     /> : null}
-    {editing && editMenu ? <EditMenu
+    {editing && !projectReadOnly && editMenu ? <EditMenu
       editing
       x={editMenu.x}
       y={editMenu.y}
-      details={selectedActors.length ? <SelectionInspector
-        actors={selectedActors}
-        itemFor={(itemId) => itemCatalog?.byId.get(itemId) ?? null}
-        transformModeFor={(actor) => itemCatalog?.byId.get(actor.itemId)?.transformMode ?? actor.transform.mode}
-        linkFor={(id) => editModel?.linkFor(id) ?? null}
-        onDisconnect={(id) => runEdit((model) => model.disconnect([id]))}
-        onPaint={(color) => runEdit((model) => model.paint(model.selection, color))}
-        onMoveTo={(id, cell) => runEdit((model) => model.moveTo(id, cell))}
-        onTransform={(id, transform) => runEdit((model) => model.replaceTransform(id, transform))}
-        onMove={(delta) => runEdit((model) => model.move(model.selection, delta))}
-        onRotate={(turns) => runEdit((model) => model.rotate(model.selection, turns))}
-        onFlip={(axis) => runEdit((model) => model.flip(model.selection, axis))}
-        onMirrorSlopeHorizontal={() => runEdit((model) => model.mirrorSlopeHorizontal(model.selection))}
-        onDuplicate={() => runEdit((model) => model.duplicate(model.selection, [0, 0, 1]))}
-        onCopy={() => copySelection()}
-        onDelete={() => runEdit((model) => model.erase(model.selection))}
-        onClearSelection={() => runEdit((model) => model.clearSelection())}
-        onFocus={(id) => controllerRef.current?.focusOnActor(id)}
-      /> : undefined}
+      details={selectedPrefabInstanceObject ? <PrefabInstanceObjectDetail
+        selection={selectedPrefabInstanceObject}
+        item={projectPreview.prefabs.find((item) => item.instanceIds?.includes(selectedPrefabInstanceObject.instanceId))}
+        commands={projectCommands}
+      /> : selectedPrefabInstanceId ? <PrefabInstanceDetail
+        item={projectPreview.prefabs.find((item) => item.instanceIds?.includes(selectedPrefabInstanceId))}
+        instanceId={selectedPrefabInstanceId}
+        commands={projectCommands}
+      /> : selectedProjectObject ? <ObjectDetail
+        item={selectedProjectObject}
+        commands={projectCommands}
+      /> : selectedActors.length ? <SelectionInspector
+          actors={selectedActors}
+          itemFor={(itemId) => itemCatalog?.byId.get(itemId) ?? null}
+          transformModeFor={(actor) => itemCatalog?.byId.get(actor.itemId)?.transformMode ?? actor.transform.mode}
+          linkFor={(id) => editModel?.linkFor(id) ?? null}
+          onDisconnect={(id) => runEdit((model) => model.disconnect([id]))}
+          onPaint={(color) => runEdit((model) => model.paint(model.selection, color))}
+          onMoveTo={(id, cell) => runEdit((model) => model.moveTo(id, cell))}
+          onTransform={(id, transform) => runEdit((model) => model.replaceTransform(id, transform))}
+          onMove={(delta) => runEdit((model) => model.move(model.selection, delta))}
+          onRotate={(turns) => runEdit((model) => model.rotate(model.selection, turns))}
+          onFlip={(axis) => runEdit((model) => model.flip(model.selection, axis))}
+          onMirrorSlopeHorizontal={() => runEdit((model) => model.mirrorSlopeHorizontal(model.selection))}
+          onDuplicate={() => runEdit((model) => model.duplicate(model.selection, [0, 0, 1]))}
+          onCopy={() => copySelection()}
+          onDelete={() => runEdit((model) => model.erase(model.selection))}
+          onClearSelection={() => runEdit((model) => model.clearSelection())}
+          onFocus={(id) => controllerRef.current?.focusOnActor(id)}
+        /> : undefined}
       tool={editTool}
       itemId={editItemId}
       color={editColor}
@@ -3513,15 +7469,16 @@ export function App() {
       brushConstrained={brushConstrained}
       regionBox={liveRegionBox}
       regionFace={regionFace}
-      grid={mapGrid}
+      grid={activeEditGrid}
       selectionCount={selectedActors.length}
+      showClipboard={!selectedPrefabInstanceId && !selectedProjectObject}
       stamp={clipboardStamp}
       pasting={pasting}
       onColor={(color) => withoutActiveGesture(() => setEditColor(color))}
       onRotation={(rotation) => withoutActiveGesture(() => setEditRotation(rotation))}
       onBuildPlaneValue={(axis, value) => withoutActiveGesture(() => {
-        if (axis === 0) setBuildX(clampBuildPlaneValue(value, mapGrid, 0));
-        else setBuildHeight(clampBuildPlaneValue(value, mapGrid, 2));
+        if (axis === 0) setBuildX(clampBuildPlaneValue(value, activeEditGrid, 0));
+        else setBuildHeight(clampBuildPlaneValue(value, activeEditGrid, 2));
       })}
       onFillMode={(mode) => withoutActiveGesture(() => setEditFillMode(mode))}
       onBrushSettings={(patch) => {
@@ -3532,7 +7489,10 @@ export function App() {
       onRegionApply={applyRegion}
       onCopy={() => copySelection()}
       onCut={cutSelection}
-      onPaste={() => withoutActiveGesture(() => useClipboardStore.getState().beginPaste())}
+      onPaste={() => withoutActiveGesture(() => {
+        cancelPrefabPlacement();
+        useClipboardStore.getState().beginPaste();
+      })}
       onCancelPaste={() => withoutActiveGesture(() => useClipboardStore.getState().endPaste())}
       onRotatePaste={() => withoutActiveGesture(() => useClipboardStore.getState().rotatePaste(1))}
       onClearClipboard={() => withoutActiveGesture(() => useClipboardStore.getState().clear())}

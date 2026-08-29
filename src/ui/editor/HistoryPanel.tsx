@@ -5,13 +5,13 @@ import {
   useRef,
   useState,
   type CSSProperties,
-  type RefObject,
 } from "react";
-import { GripHorizontal, History as HistoryIcon } from "lucide-react";
+import { ChevronDown, ChevronUp, GripHorizontal, History as HistoryIcon } from "lucide-react";
 import type { EditCounts, EditorHistoryTimelineEntry } from "../../editor/model";
 import { useInputInterfaceMode } from "../inputInterface";
 
 const VIEWPORT_MARGIN = 8;
+const DOCK_GAP = 8;
 const DOCK_SNAP_DISTANCE = 32;
 const DRAG_THRESHOLD = 3;
 const KEYBOARD_MOVE = 16;
@@ -109,7 +109,6 @@ interface DragState {
 }
 
 export interface HistoryPanelProps {
-  dockRef: RefObject<HTMLElement | null>;
   timeline: readonly EditorHistoryTimelineEntry[];
   cursor: number;
   disabled: boolean;
@@ -129,6 +128,11 @@ function entrySummary(entry: EditorHistoryTimelineEntry): string {
   if (entry.actorChangeCount > 0) changes.push(`${entry.actorChangeCount} 个物件`);
   if (entry.selectionChanged) changes.push("选区");
   if (entry.linksChanged) changes.push("连接");
+  if (entry.kind === "project") {
+    return changes.length > 0
+      ? `项目 · ${changes.join(" · ")}${entry.byteSize > 0 ? ` · ${formatBytes(entry.byteSize)}` : ""}`
+      : "项目变更";
+  }
   return `${changes.join(" · ") || "状态变更"} · ${formatBytes(entry.byteSize)}`;
 }
 
@@ -150,8 +154,12 @@ function timelineSemanticKey(timeline: readonly EditorHistoryTimelineEntry[]): s
   ]));
 }
 
-function dockTarget(panel: DOMRect, height: number): HistoryPanelPosition {
-  return { left: panel.left, top: panel.bottom - height, width: panel.width };
+function dockTarget(anchor: DOMRect, panel: HistoryPanelBounds): HistoryPanelPosition {
+  return {
+    left: anchor.right - panel.width,
+    top: anchor.top - DOCK_GAP - panel.height,
+    width: panel.width,
+  };
 }
 
 function cssPixels(style: CSSStyleDeclaration, property: string): number {
@@ -198,10 +206,13 @@ function releaseDragCapture(drag: DragState): void {
 /** The retained undo/redo branch, docked in the editor or floating over the viewport. */
 export function HistoryPanel(props: HistoryPanelProps) {
   const descriptionId = useId();
+  const panelId = useId();
+  const anchorRef = useRef<HTMLButtonElement>(null);
   const rootRef = useRef<HTMLElement>(null);
   const currentEntryRef = useRef<HTMLLIElement>(null);
   const dragRef = useRef<DragState | null>(null);
   const locatedHistoryStateRef = useRef<string | null>(null);
+  const [expanded, setExpanded] = useState(false);
   const [floating, setFloating] = useState<HistoryPanelPosition | null>(null);
   const inputMode = useInputInterfaceMode();
 
@@ -270,169 +281,213 @@ export function HistoryPanel(props: HistoryPanelProps) {
 
   const historyStateKey = `${props.cursor}:${timelineSemanticKey(props.timeline)}`;
   useLayoutEffect(() => {
+    if (!expanded) {
+      locatedHistoryStateRef.current = null;
+      return;
+    }
     const currentEntry = currentEntryRef.current;
     if (!currentEntry || locatedHistoryStateRef.current === historyStateKey) return;
     locatedHistoryStateRef.current = historyStateKey;
     currentEntry.scrollIntoView?.({ block: "nearest", inline: "nearest" });
-  }, [historyStateKey]);
+  }, [expanded, historyStateKey]);
 
   const style: CSSProperties | undefined = floating
     ? { left: floating.left, top: floating.top, width: floating.width }
     : undefined;
   const commandCount = Math.max(0, props.timeline.length - 1);
+  const currentEntry = props.timeline.find((entry) => entry.cursor === props.cursor)
+    ?? props.timeline.at(-1);
 
-  return <footer
-    className={`editor-history-panel${floating ? " is-floating" : " is-docked"}`}
-    style={style}
-    ref={rootRef}
-    aria-label="历史操作记录"
-  >
-    <div className="editor-history-header">
-      <button
-        type="button"
-        className="editor-history-handle"
-        aria-describedby={descriptionId}
-        title={inputMode === "touch"
-          ? floating ? "单指拖动面板；轻触停靠按钮放回底部" : "单指拖动历史记录到任意位置"
-          : floating ? "拖动面板；按 Home 或 Escape 停靠到底部" : "拖动历史记录到任意位置"}
-        onPointerDown={(event) => {
-          if (event.button !== 0 || event.isPrimary === false || dragRef.current) return;
-          const bounds = currentBounds();
-          const panel = props.dockRef.current?.getBoundingClientRect();
-          if (!bounds || !panel) return;
-          const target = event.currentTarget;
-          dragRef.current = {
-            pointerId: event.pointerId,
-            clientX: event.clientX,
-            clientY: event.clientY,
-            bounds,
-            dockTarget: dockTarget(panel, bounds.height),
-            target,
-          };
-          try {
-            target.setPointerCapture?.(event.pointerId);
-          } catch {
-            // Continue while the pointer remains over the handle on older WebViews.
-          }
-          event.preventDefault();
-        }}
-        onPointerMove={(event) => {
-          const drag = dragRef.current;
-          if (!drag || drag.pointerId !== event.pointerId) return;
-          const dx = event.clientX - drag.clientX;
-          const dy = event.clientY - drag.clientY;
-          if (Math.hypot(dx, dy) < DRAG_THRESHOLD) return;
-          const viewport = viewportMetrics();
-          const next = clampHistoryPanelPosition(
-            { ...drag.bounds, left: drag.bounds.left + dx, top: drag.bounds.top + dy },
-            viewport.width,
-            viewport.height,
-            VIEWPORT_MARGIN,
-            safeAreaInsets(rootRef.current),
-            viewport.left,
-            viewport.top,
-          );
-          setFloating(shouldDockHistoryPanel(next, drag.dockTarget) ? null : next);
-          event.preventDefault();
-        }}
-        onPointerUp={(event) => finishDrag(event.pointerId)}
-        onPointerCancel={(event) => finishDrag(event.pointerId)}
-        onLostPointerCapture={(event) => {
-          if (dragRef.current?.pointerId === event.pointerId) dragRef.current = null;
-        }}
-        onKeyDown={(event) => {
-          if ((event.key === "Home" || event.key === "Escape") && floating) {
+  return <div className="editor-history-anchor">
+    <button
+      type="button"
+      className="editor-history-summary"
+      ref={anchorRef}
+      aria-controls={panelId}
+      aria-expanded={expanded}
+      aria-label={`历史记录，当前状态：${currentEntry?.label ?? "暂无历史"}`}
+      title={expanded ? "收起历史记录" : `打开历史记录；当前状态：${currentEntry?.label ?? "暂无历史"}`}
+      onClick={() => {
+        finishDrag();
+        setFloating(null);
+        setExpanded((current) => !current);
+      }}
+    >
+      <HistoryIcon size={13} aria-hidden="true" />
+      <span className="editor-history-summary-label">{currentEntry?.label ?? "暂无历史"}</span>
+      <span className="editor-history-summary-position">{props.cursor}/{commandCount}</span>
+      {expanded
+        ? <ChevronDown size={13} aria-hidden="true" />
+        : <ChevronUp size={13} aria-hidden="true" />}
+    </button>
+
+    <section
+      id={panelId}
+      className={`editor-history-panel${floating ? " is-floating" : " is-docked"}`}
+      style={style}
+      ref={rootRef}
+      hidden={!expanded}
+      aria-label="历史操作记录"
+    >
+      <div className="editor-history-header">
+        <button
+          type="button"
+          className="editor-history-handle"
+          aria-describedby={descriptionId}
+          title={inputMode === "touch"
+            ? floating ? "单指拖动面板；轻触停靠按钮放回右下角" : "单指拖动历史记录到任意位置"
+            : floating ? "拖动面板；按 Home 或 Escape 停靠到右下角" : "拖动历史记录到任意位置"}
+          onPointerDown={(event) => {
+            if (event.button !== 0 || event.isPrimary === false || dragRef.current) return;
+            const bounds = currentBounds();
+            const anchor = anchorRef.current?.getBoundingClientRect();
+            if (!bounds || !anchor) return;
+            const target = event.currentTarget;
+            dragRef.current = {
+              pointerId: event.pointerId,
+              clientX: event.clientX,
+              clientY: event.clientY,
+              bounds,
+              dockTarget: dockTarget(anchor, bounds),
+              target,
+            };
+            try {
+              target.setPointerCapture?.(event.pointerId);
+            } catch {
+              // Continue while the pointer remains over the handle on older WebViews.
+            }
             event.preventDefault();
-            setFloating(null);
-            return;
-          }
-          const step = event.shiftKey ? 1 : KEYBOARD_MOVE;
-          const delta = event.key === "ArrowLeft" ? [-step, 0]
-            : event.key === "ArrowRight" ? [step, 0]
-              : event.key === "ArrowUp" ? [0, -step]
-                : event.key === "ArrowDown" ? [0, step]
-                  : null;
-          if (!delta) return;
-          event.preventDefault();
-          const bounds = currentBounds();
-          if (bounds) floatAt(bounds.left + delta[0], bounds.top + delta[1]);
-        }}
-      >
-        <GripHorizontal size={14} aria-hidden="true" />
-        <HistoryIcon size={14} aria-hidden="true" />
-        <span>历史记录</span>
-      </button>
-      <span className="editor-history-position" aria-live="polite">
-        {props.cursor}/{commandCount} · {floating ? "浮动" : "已停靠"}
-      </span>
-      {floating ? <button
-        type="button"
-        className="editor-history-dock"
-        onClick={() => setFloating(null)}
-        title="吸附回编辑器底部"
-      >停靠</button> : null}
-    </div>
-
-    <p className="visually-hidden" id={descriptionId}>
-      {inputMode === "touch"
-        ? "单指拖动此标题可移动面板，轻触停靠按钮可放回底部；轻触每行右侧的跳转按钮可恢复该状态。"
-        : "拖动此标题可移动面板；方向键移动，Home 或 Escape 停靠。双击历史状态，或聚焦后按 Enter 跳转。"}
-    </p>
-
-    <dl className="editor-counts">
-      <div><dt>新增</dt><dd>{props.counts?.added ?? 0}</dd></div>
-      <div><dt>删除</dt><dd>{props.counts?.removed ?? 0}</dd></div>
-      <div><dt>修改</dt><dd>{props.counts?.modified ?? 0}</dd></div>
-    </dl>
-
-    {commandCount === 0
-      ? <div className="editor-history-empty" role="status">
-        <strong>还没有历史操作</strong>
-        <span>完成编辑后，操作会按时间顺序显示在这里。</span>
+          }}
+          onPointerMove={(event) => {
+            const drag = dragRef.current;
+            if (!drag || drag.pointerId !== event.pointerId) return;
+            const dx = event.clientX - drag.clientX;
+            const dy = event.clientY - drag.clientY;
+            if (Math.hypot(dx, dy) < DRAG_THRESHOLD) return;
+            const viewport = viewportMetrics();
+            const next = clampHistoryPanelPosition(
+              { ...drag.bounds, left: drag.bounds.left + dx, top: drag.bounds.top + dy },
+              viewport.width,
+              viewport.height,
+              VIEWPORT_MARGIN,
+              safeAreaInsets(rootRef.current),
+              viewport.left,
+              viewport.top,
+            );
+            setFloating(shouldDockHistoryPanel(next, drag.dockTarget) ? null : next);
+            event.preventDefault();
+          }}
+          onPointerUp={(event) => finishDrag(event.pointerId)}
+          onPointerCancel={(event) => finishDrag(event.pointerId)}
+          onLostPointerCapture={(event) => {
+            if (dragRef.current?.pointerId === event.pointerId) dragRef.current = null;
+          }}
+          onKeyDown={(event) => {
+            if (event.key === "Home" || (event.key === "Escape" && floating)) {
+              event.preventDefault();
+              setFloating(null);
+              return;
+            }
+            if (event.key === "Escape") {
+              event.preventDefault();
+              setExpanded(false);
+              return;
+            }
+            const step = event.shiftKey ? 1 : KEYBOARD_MOVE;
+            const delta = event.key === "ArrowLeft" ? [-step, 0]
+              : event.key === "ArrowRight" ? [step, 0]
+                : event.key === "ArrowUp" ? [0, -step]
+                  : event.key === "ArrowDown" ? [0, step]
+                    : null;
+            if (!delta) return;
+            event.preventDefault();
+            const bounds = currentBounds();
+            if (bounds) floatAt(bounds.left + delta[0], bounds.top + delta[1]);
+          }}
+        >
+          <GripHorizontal size={14} aria-hidden="true" />
+          <HistoryIcon size={14} aria-hidden="true" />
+          <span>历史记录</span>
+        </button>
+        <span className="editor-history-position" aria-live="polite">
+          {props.cursor}/{commandCount} · {floating ? "浮动" : "右下角"}
+        </span>
+        {floating ? <button
+          type="button"
+          className="editor-history-dock"
+          onClick={() => setFloating(null)}
+          title="停靠到右下角"
+        >停靠</button> : <button
+          type="button"
+          className="editor-history-collapse"
+          onClick={() => setExpanded(false)}
+          aria-label="收起历史记录"
+          title="收起历史记录"
+        ><ChevronDown size={14} aria-hidden="true" /></button>}
       </div>
-      : <ol className="editor-history-list" aria-label="可恢复的历史状态">
-        {props.timeline.map((entry) => {
-          const current = entry.cursor === props.cursor;
-          const blocked = props.disabled || current;
-          const activate = (): void => { if (!blocked) props.onJump(entry.cursor); };
-          return <li
-            className={`${current ? "is-current" : entry.cursor > props.cursor ? "is-future" : "is-past"}`}
-            key={entry.cursor}
-            ref={current ? currentEntryRef : undefined}
-          >
-            <button
-              type="button"
-              className="editor-history-entry"
-              aria-current={current ? "step" : undefined}
-              aria-disabled={blocked}
-              title={current
-                ? "当前状态"
-                : props.disabled
-                  ? "请先结束当前编辑操作"
-                  : inputMode === "touch" ? "轻触右侧按钮跳转到此状态" : "双击跳转到此状态"}
-              onDoubleClick={activate}
-              onKeyDown={(event) => {
-                if (event.key !== "Enter" && event.key !== " ") return;
-                event.preventDefault();
-                activate();
-              }}
+
+      <p className="visually-hidden" id={descriptionId}>
+        {inputMode === "touch"
+          ? "单指拖动此标题可移动面板，轻触停靠按钮可放回右下角；轻触每行右侧的跳转按钮可恢复该状态。"
+          : "拖动此标题可移动面板；方向键移动，Home 或 Escape 停靠。双击历史状态，或聚焦后按 Enter 跳转。"}
+      </p>
+
+      <dl className="editor-counts">
+        <div><dt>新增</dt><dd>{props.counts?.added ?? 0}</dd></div>
+        <div><dt>删除</dt><dd>{props.counts?.removed ?? 0}</dd></div>
+        <div><dt>修改</dt><dd>{props.counts?.modified ?? 0}</dd></div>
+        <div><dt>持久 Actor</dt><dd>{props.counts?.total ?? 0}</dd></div>
+      </dl>
+
+      {commandCount === 0
+        ? <div className="editor-history-empty" role="status">
+          <strong>还没有历史操作</strong>
+          <span>完成编辑后，操作会按时间顺序显示在这里。</span>
+        </div>
+        : <ol className="editor-history-list" aria-label="可恢复的历史状态">
+          {props.timeline.map((entry) => {
+            const current = entry.cursor === props.cursor;
+            const blocked = props.disabled || current;
+            const activate = (): void => { if (!blocked) props.onJump(entry.cursor); };
+            return <li
+              className={`${current ? "is-current" : entry.cursor > props.cursor ? "is-future" : "is-past"}`}
+              key={entry.cursor}
+              ref={current ? currentEntryRef : undefined}
             >
-              <span className="editor-history-index">{entry.cursor}</span>
-              <span className="editor-history-copy">
-                <strong>{entry.label}</strong>
-                <small>{entrySummary(entry)}</small>
-              </span>
-              {current ? <span className="editor-history-current">当前</span> : null}
-            </button>
-            <button
-              type="button"
-              className="editor-history-touch-jump"
-              disabled={blocked}
-              aria-label={current ? `${entry.label}，当前状态` : `跳转到${entry.label}`}
-              onClick={activate}
-            >{current ? "当前" : "跳转"}</button>
-          </li>;
-        })}
-      </ol>}
-  </footer>;
+              <button
+                type="button"
+                className="editor-history-entry"
+                aria-current={current ? "step" : undefined}
+                aria-disabled={blocked}
+                title={current
+                  ? "当前状态"
+                  : props.disabled
+                    ? "请先结束当前编辑操作"
+                    : inputMode === "touch" ? "轻触右侧按钮跳转到此状态" : "双击跳转到此状态"}
+                onDoubleClick={activate}
+                onKeyDown={(event) => {
+                  if (event.key !== "Enter" && event.key !== " ") return;
+                  event.preventDefault();
+                  activate();
+                }}
+              >
+                <span className="editor-history-index">{entry.cursor}</span>
+                <span className="editor-history-copy">
+                  <strong>{entry.label}</strong>
+                  <small>{entrySummary(entry)}</small>
+                </span>
+                {current ? <span className="editor-history-current">当前</span> : null}
+              </button>
+              <button
+                type="button"
+                className="editor-history-touch-jump"
+                disabled={blocked}
+                aria-label={current ? `${entry.label}，当前状态` : `跳转到${entry.label}`}
+                onClick={activate}
+              >{current ? "当前" : "跳转"}</button>
+            </li>;
+          })}
+        </ol>}
+    </section>
+  </div>;
 }

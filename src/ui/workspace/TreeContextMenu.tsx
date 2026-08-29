@@ -20,6 +20,8 @@ interface TreeContextMenuProps {
   items: TreeMenuItem[];
   /** The menu button or row that should regain keyboard focus on dismissal. */
   returnFocusTo?: HTMLElement | null;
+  /** Accessible name when the shared menu is used outside the file tree. */
+  ariaLabel?: string;
   onClose(): void;
 }
 
@@ -111,7 +113,7 @@ function viewportMetrics(): TreeMenuViewport {
  * a resize, a click elsewhere -- because a menu pointing at the wrong file is
  * worse than no menu.
  */
-export function TreeContextMenu({ x, y, items, returnFocusTo, onClose }: TreeContextMenuProps) {
+export function TreeContextMenu({ x, y, items, returnFocusTo, ariaLabel = "地图文件操作", onClose }: TreeContextMenuProps) {
   const menuRef = useRef<HTMLDivElement>(null);
   const [placement, setPlacement] = useState<{
     left: number;
@@ -191,7 +193,7 @@ export function TreeContextMenu({ x, y, items, returnFocusTo, onClose }: TreeCon
   return <div
     className="tree-menu"
     role="menu"
-    aria-label="地图文件操作"
+    aria-label={ariaLabel}
     ref={menuRef}
     style={{
       left: placement.left,

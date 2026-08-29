@@ -56,6 +56,7 @@ export const DEFAULT_SHORTCUT_BINDINGS = {
   "editor-move-backward": [bind("ArrowDown")],
   "editor-move-up": [bind("PageUp")],
   "editor-move-down": [bind("PageDown")],
+  "selection-drill": [bind("KeyC")],
   "selection-parameters": [bind("KeyG")],
   "tower-module-settings": [bind("KeyV")],
   "region-apply": [bind("Enter"), bind("NumpadEnter")],
@@ -76,6 +77,7 @@ const COMMAND_IDS = Object.keys(DEFAULT_SHORTCUT_BINDINGS) as ShortcutCommandId[
 const HOLD_COMMANDS = new Set<ShortcutCommandId>([
   "camera-forward", "camera-left", "camera-backward", "camera-right",
   "camera-up", "camera-down", "camera-boost",
+  "selection-drill",
 ]);
 const MODIFIER_CODES = new Set([
   "AltLeft", "AltRight", "ControlLeft", "ControlRight", "MetaLeft", "MetaRight", "ShiftLeft", "ShiftRight",
@@ -83,7 +85,7 @@ const MODIFIER_CODES = new Set([
 const HOLD_RESERVED_CODES = new Set(["ControlLeft", "ControlRight", "MetaLeft", "MetaRight"]);
 const BROWSER_RESERVED_CODES = new Set(["F11", "F12", "Tab"]);
 const OPTIONAL_MIGRATED_COMMANDS = new Set<ShortcutCommandId>([
-  "selection-parameters", "tower-module-settings",
+  "selection-drill", "selection-parameters", "tower-module-settings",
 ]);
 
 function cloneDefaults(): ShortcutBindings {
@@ -271,9 +273,9 @@ function isOldHelpDefault(value: unknown): boolean {
     && sameBinding(value[0], OLD_HELP_DEFAULT);
 }
 
-/** Upgrade the former F2 help default without rewriting user-chosen bindings. */
+/** Add newer defaults without rewriting user-chosen bindings. */
 export function migrateShortcutState(persistedState: unknown, version: number): unknown {
-  if (version >= 2 || !persistedState || typeof persistedState !== "object") return persistedState;
+  if (version >= 3 || !persistedState || typeof persistedState !== "object") return persistedState;
   const state = persistedState as { bindings?: unknown };
   if (!state.bindings || typeof state.bindings !== "object") return persistedState;
   const bindings = state.bindings as Record<string, unknown>;
@@ -287,15 +289,24 @@ export function migrateShortcutState(persistedState: unknown, version: number): 
       && Array.isArray(entries)
       && entries.some((entry) => validBinding(entry) && sameBinding(entry, binding)));
 
-  if (isOldHelpDefault(bindings.help)
-    && !usedByLegacyCommand(DEFAULT_SHORTCUT_BINDINGS.help[0], "help")) {
-    migrated.help = DEFAULT_SHORTCUT_BINDINGS.help.map((binding) => ({ ...binding }));
-    changed = true;
+  if (version < 2) {
+    if (isOldHelpDefault(bindings.help)
+      && !usedByLegacyCommand(DEFAULT_SHORTCUT_BINDINGS.help[0], "help")) {
+      migrated.help = DEFAULT_SHORTCUT_BINDINGS.help.map((binding) => ({ ...binding }));
+      changed = true;
+    }
+    for (const command of ["selection-parameters", "tower-module-settings"] as const) {
+      if (command in bindings) continue;
+      const defaults = DEFAULT_SHORTCUT_BINDINGS[command];
+      migrated[command] = defaults.some((binding) => usedByLegacyCommand(binding, command))
+        ? []
+        : defaults.map((binding) => ({ ...binding }));
+      changed = true;
+    }
   }
-  for (const command of OPTIONAL_MIGRATED_COMMANDS) {
-    if (command in bindings) continue;
-    const defaults = DEFAULT_SHORTCUT_BINDINGS[command];
-    migrated[command] = defaults.some((binding) => usedByLegacyCommand(binding, command))
+  if (version < 3 && !("selection-drill" in bindings)) {
+    const defaults = DEFAULT_SHORTCUT_BINDINGS["selection-drill"];
+    migrated["selection-drill"] = defaults.some((binding) => usedByLegacyCommand(binding, "selection-drill"))
       ? []
       : defaults.map((binding) => ({ ...binding }));
     changed = true;
@@ -323,7 +334,7 @@ export const useShortcutStore = create<ShortcutState>()(
     }),
     {
       name: "map-engine.shortcuts.v1",
-      version: 2,
+      version: 3,
       migrate: migrateShortcutState,
       partialize: (state) => ({ bindings: state.bindings }),
       merge: (persisted, current) => ({

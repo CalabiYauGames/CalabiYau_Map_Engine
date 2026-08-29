@@ -94,7 +94,7 @@ export function ToolsPanel(props: ToolsPanelProps) {
   </ul>;
 
   return <aside className="workspace-panel" style={{ width: props.width }} ref={panelRef} aria-label="工具">
-    <header>
+    <header className="tool-panel-header">
       <h2>工具</h2>
     </header>
 

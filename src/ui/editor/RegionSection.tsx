@@ -96,7 +96,7 @@ export function RegionSection(props: RegionSectionProps) {
         type="button"
         className="secondary-command is-danger"
         disabled={!props.enabled}
-        title="删除区域里的所有方块"
+        title={inputMode === "touch" ? "删除区域里的所有方块" : "删除区域里的所有方块（Delete / Backspace）"}
         onClick={() => props.onApply("erase")}
       ><Eraser size={14} />删除</button>
     </div>

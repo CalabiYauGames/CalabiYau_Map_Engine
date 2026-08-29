@@ -68,7 +68,7 @@ interface ImageToMapDialogProps {
   currentMap: ImportedMap | null;
   /** `mapSize` of the open map, so an append is bounded by that map's grid. */
   currentMapSize: number | null;
-  /** Whether the open map has a file this app can write an append back to. */
+  /** Whether policy allows appending to the open map (false for read-only projects). */
   currentMapWritable: boolean;
   /**
    * `mapSize` a new map is written with -- the sidebar's map setting.
@@ -175,6 +175,10 @@ export function ImageToMapDialog(props: ImageToMapDialogProps) {
   const [plan, setPlan] = useState<AnyPlan | null>(null);
   const [planError, setPlanError] = useState<string | null>(null);
   const [working, setWorking] = useState<null | "loading" | "planning" | "building">(null);
+
+  useEffect(() => {
+    if (target === "append" && (props.currentMap === null || !props.currentMapWritable)) setTarget("blank");
+  }, [props.currentMap, props.currentMapWritable, target]);
 
   const full = mode === "full";
   // Full-size mode is the plate's mode: the placement maths encodes that one
@@ -383,7 +387,7 @@ export function ImageToMapDialog(props: ImageToMapDialogProps) {
 
   if (!open) return null;
 
-  const appendable = props.currentMap !== null;
+  const appendable = props.currentMap !== null && props.currentMapWritable;
   const mapLabel = props.currentMap?.name ?? "";
   /**
    * What an append does to the open map's own file.
@@ -391,10 +395,9 @@ export function ImageToMapDialog(props: ImageToMapDialogProps) {
    * The difference the footer's two save buttons turn on, said once here in the
    * words of the panel rather than only in a tooltip.
    */
-  const appendNote = props.currentMapWritable
-    ? "把方块加进当前地图：可以写回它自己的文件，也可以另存为同目录下的副本。"
-    : "把方块加进当前地图。这张地图没有可写回的源文件，只能另存为新文件。";
-  const canSubmit = plan !== null && plan.stats.blocks > 0 && bounds.ok && working === null && !props.busy;
+  const appendNote = "把方块加进当前地图预览；写出时只导出新的 .data 副本，不覆盖项目或来源文件。";
+  const canSubmit = plan !== null && plan.stats.blocks > 0 && bounds.ok && working === null && !props.busy
+    && (target !== "append" || appendable);
   const unitName = full ? "斜板" : "方块";
 
   return <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (isPrimaryButton(event) && working === null) onClose(); }}>
@@ -661,7 +664,9 @@ export function ImageToMapDialog(props: ImageToMapDialogProps) {
               <div className="setting-control">
                 <select id={`${fieldId}-target`} className="setting-select" value={target} onChange={(event) => setTarget(event.target.value as BuildTarget)}>
                   <option value="blank">新建空白地图</option>
-                  <option value="append" disabled={!appendable}>追加到当前地图{appendable ? `：${props.currentMap?.name}` : "（需先打开一张地图）"}</option>
+                  <option value="append" disabled={!appendable}>追加到当前地图{appendable
+                    ? `：${props.currentMap?.name}`
+                    : props.currentMap ? "（项目只读）" : "（需先打开一张地图）"}</option>
                 </select>
               </div>
             </div>

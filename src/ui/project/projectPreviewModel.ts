@@ -1,0 +1,76 @@
+import {
+  prefabTemplateObjects,
+  type ProjectModel,
+  type SceneObjectTransformOperation,
+} from "../../project/model";
+import type {
+  ObjectPreviewItem,
+  ObjectTransformCapability,
+  PrefabPreviewItem,
+  ProjectPreviewModel,
+} from "./ProjectPreviews";
+
+const CAPABILITY_PROBES: readonly SceneObjectTransformOperation[] = Object.freeze([
+  { kind: "translate", delta: [100, 0, 0] },
+  // Unreal rotators are pitch/yaw/roll. Compact Actors support yaw in 90° steps.
+  { kind: "rotate", rotation: [0, 90, 0] },
+  { kind: "scale", factor: [2, 2, 2] },
+]);
+
+function objectPreview(model: ProjectModel, objectId: string): ObjectPreviewItem {
+  const object = model.sceneObject(objectId)!;
+  const plans = CAPABILITY_PROBES.map((operation) => model.planSceneObjectTransform(objectId, operation));
+  const supported = plans.filter((plan) => plan.ok).length;
+  const transformCapabilities: readonly ObjectTransformCapability[] = Object.freeze(plans.map((plan, index) => Object.freeze({
+    kind: CAPABILITY_PROBES[index].kind,
+    unavailableCount: plan.ok ? 0 : plan.incompatibleMembers.length,
+  })));
+  return Object.freeze({
+    id: object.id,
+    name: object.name,
+    memberCount: object.memberActorIds.length,
+    transformStatus: supported === CAPABILITY_PROBES.length ? "full" : supported > 0 ? "limited" : "blocked",
+    transformCapabilities,
+  });
+}
+
+function prefabPreview(model: ProjectModel, definitionId: string): PrefabPreviewItem {
+  const definition = model.prefabDefinition(definitionId)!;
+  const instanceIds = model.referenceIndex.byDefinition[definitionId] ?? [];
+  const broken = instanceIds.some((instanceId) => model.prefabInstance(instanceId)?.status === "broken");
+  const objects = prefabTemplateObjects(definition.objectTemplate);
+  const ownedActorIds = new Set(objects.flatMap((object) => [...object.memberActorIds]));
+  return Object.freeze({
+    id: definition.id,
+    name: definition.name,
+    memberCount: definition.objectTemplate.actors.length,
+    objectCount: objects.length,
+    looseStructureCount: definition.objectTemplate.actors.filter((actor) => !ownedActorIds.has(actor.id)).length,
+    instanceCount: instanceIds.length,
+    instanceIds: Object.freeze([...instanceIds]),
+    contentRevision: definition.contentRevision,
+    status: broken ? "broken" : "ready",
+    ...(broken ? { message: "至少一个实例引用的预制件定义缺失。" } : {}),
+  });
+}
+
+/** Derive previews from the authoritative reference index, never UI-local counters. */
+export function projectPreviewFromModel(
+  model: ProjectModel | null,
+  readOnlyReason?: string,
+): ProjectPreviewModel {
+  if (!model) {
+    return Object.freeze({
+      state: readOnlyReason ? "error" : "ready",
+      ...(readOnlyReason ? { error: readOnlyReason } : {}),
+      objects: Object.freeze([]),
+      prefabs: Object.freeze([]),
+    });
+  }
+  return Object.freeze({
+    state: "ready",
+    ...(readOnlyReason ? { readOnlyReason } : {}),
+    objects: Object.freeze(model.sceneObjects.map((object) => objectPreview(model, object.id))),
+    prefabs: Object.freeze(model.prefabDefinitions.map((definition) => prefabPreview(model, definition.id))),
+  });
+}

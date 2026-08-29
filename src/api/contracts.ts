@@ -9,6 +9,7 @@ export type ViewerPhase =
   | "decoding"
   | "building-scene"
   | "ready"
+  | "saving-project"
   | "exporting-data"
   | "export-ready"
   | "error";

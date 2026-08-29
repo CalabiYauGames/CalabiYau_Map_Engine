@@ -30,7 +30,7 @@ interface ActivityBarProps {
 export function ActivityBar({ panelOpen, panelView, workspaceCount, settingsOpen, editing, onShowPanel, onToggleSettings }: ActivityBarProps) {
   const views: { view: SidePanelView; icon: React.ReactNode; name: string; badge?: number; lit?: boolean }[] = [
     { view: "maps", icon: <FolderTree size={19} />, name: "工作区", badge: workspaceCount },
-    { view: "edit", icon: <PencilRuler size={19} />, name: "编辑器", lit: editing },
+    { view: "edit", icon: <PencilRuler size={19} />, name: "世界编辑器", lit: editing },
     { view: "tools", icon: <Wrench size={19} />, name: "工具" },
   ];
   return <nav className="activity-bar" aria-label="侧边栏">

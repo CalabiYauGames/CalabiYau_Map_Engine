@@ -1,6 +1,10 @@
+import { useEffect, useRef, useState } from "react";
 import {
   Box,
+  ChevronDown,
   Eraser,
+  FileDown,
+  FilePlus2,
   FolderOpen,
   Grid3X3,
   Home,
@@ -13,6 +17,7 @@ import {
   Redo2,
   RefreshCw,
   Save,
+  SaveAll,
   SlidersHorizontal,
   Undo2,
   Waypoints,
@@ -33,6 +38,28 @@ const TOOL_ICONS: Record<EditTool, React.ReactNode> = {
   connect: <Waypoints size={17} />,
 };
 
+const FILE_MENU_WIDTH = 252;
+const FILE_MENU_GAP = 8;
+
+interface FileMenuPlacement {
+  left: number;
+  top: number;
+  maxHeight: number;
+}
+
+function placeFileMenu(trigger: HTMLButtonElement | null): FileMenuPlacement {
+  if (!trigger) return { left: FILE_MENU_GAP, top: 48, maxHeight: 320 };
+  const bounds = trigger.getBoundingClientRect();
+  const viewportWidth = document.documentElement.clientWidth || window.innerWidth;
+  const viewportHeight = document.documentElement.clientHeight || window.innerHeight;
+  const top = bounds.bottom + 4;
+  return {
+    left: Math.max(FILE_MENU_GAP, Math.min(bounds.left, viewportWidth - FILE_MENU_WIDTH - FILE_MENU_GAP)),
+    top,
+    maxHeight: Math.max(120, viewportHeight - top - FILE_MENU_GAP),
+  };
+}
+
 interface TopToolbarProps {
   phase: ViewerPhase;
   hasScene: boolean;
@@ -44,6 +71,9 @@ interface TopToolbarProps {
   actorsVisible: boolean;
   editing: boolean;
   editDirty: boolean;
+  projectReadOnly?: boolean;
+  /** Map/file commands pause while a standalone Prefab draft owns the stage. */
+  prefabEditing?: boolean;
   /** A real directory handle exists; false means 保存 creates a copy/download. */
   canOverwrite?: boolean;
   /** Which tool a click in the viewport is armed with. */
@@ -53,6 +83,7 @@ interface TopToolbarProps {
   /** What the next undo would take back, so the button can name it. */
   undoLabel: string | null;
   redoLabel: string | null;
+  onCreateProject?(): void;
   onOpen(): void;
   onMapSettings(): void;
   onRefresh(): void;
@@ -65,6 +96,9 @@ interface TopToolbarProps {
   onUndo(): void;
   onRedo(): void;
   onSave(): void;
+  /** Always writes an unbound copy; it never acknowledges or changes the main target. */
+  onSaveCopy?(): void;
+  onExportData?(): void;
 }
 
 interface ToolButtonProps {
@@ -81,6 +115,7 @@ interface ToolButtonProps {
 
 function ToolButton({ title, active, disabled, expanded, pressed, onClick, children }: ToolButtonProps) {
   return <button
+    type="button"
     className={`tool-button${active ? " is-active" : ""}`}
     title={title}
     aria-label={title}
@@ -93,7 +128,11 @@ function ToolButton({ title, active, disabled, expanded, pressed, onClick, child
 }
 
 export function TopToolbar(props: TopToolbarProps) {
-  const busy = props.phase === "importing" || props.phase === "exporting-data";
+  const busy = props.phase === "importing" || props.phase === "saving-project" || props.phase === "exporting-data";
+  const [fileMenuOpen, setFileMenuOpen] = useState(false);
+  const [fileMenuPlacement, setFileMenuPlacement] = useState<FileMenuPlacement>({ left: FILE_MENU_GAP, top: 48, maxHeight: 320 });
+  const fileMenuRootRef = useRef<HTMLDivElement>(null);
+  const fileMenuTriggerRef = useRef<HTMLButtonElement>(null);
   const bindings = useShortcutStore((state) => state.bindings);
   const inputMode = useInputInterfaceMode();
   const fileAccessMode = useMapFileAccessMode();
@@ -101,6 +140,47 @@ export function TopToolbar(props: TopToolbarProps) {
   const commandTitle = (label: string, command: ShortcutCommandId): string => (
     inputMode === "desktop" ? `${label} (${key(command)})` : label
   );
+  const openTitle = "打开项目";
+  const saveLabel = props.canOverwrite
+    ? "保存 .cugc 项目"
+    : fileAccessMode === "picker"
+      ? "另存或下载 .cugc 项目副本"
+      : "另存 .cugc 项目";
+  const saveTitle = commandTitle(saveLabel, "editor-save");
+
+  useEffect(() => {
+    if (!fileMenuOpen) return;
+    const updatePlacement = () => setFileMenuPlacement(placeFileMenu(fileMenuTriggerRef.current));
+    const closeFromOutside = (event: PointerEvent) => {
+      if (!fileMenuRootRef.current?.contains(event.target as Node)) setFileMenuOpen(false);
+    };
+    const closeFromKeyboard = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      setFileMenuOpen(false);
+      fileMenuTriggerRef.current?.focus();
+    };
+    updatePlacement();
+    document.addEventListener("pointerdown", closeFromOutside);
+    document.addEventListener("keydown", closeFromKeyboard);
+    document.addEventListener("scroll", updatePlacement, true);
+    window.addEventListener("resize", updatePlacement);
+    return () => {
+      document.removeEventListener("pointerdown", closeFromOutside);
+      document.removeEventListener("keydown", closeFromKeyboard);
+      document.removeEventListener("scroll", updatePlacement, true);
+      window.removeEventListener("resize", updatePlacement);
+    };
+  }, [fileMenuOpen]);
+
+  const toggleFileMenu = () => {
+    if (!fileMenuOpen) setFileMenuPlacement(placeFileMenu(fileMenuTriggerRef.current));
+    setFileMenuOpen((open) => !open);
+  };
+  const runFileCommand = (command: () => void) => {
+    setFileMenuOpen(false);
+    command();
+  };
+
   return (
     <header className="top-toolbar">
       <div className="brand-mark" aria-label="CalabiYau Map Engine">
@@ -108,12 +188,83 @@ export function TopToolbar(props: TopToolbarProps) {
         <img className="brand-mark-icon" src="/map-engine-mark.png" alt="" draggable={false} />
       </div>
       <div className="toolbar-group">
-        <ToolButton title={fileAccessMode === "picker" ? "选择地图文件" : "地图目录"} disabled={busy} onClick={props.onOpen}><FolderOpen size={17} /><span>打开</span></ToolButton>
+        <div className="file-menu-root" ref={fileMenuRootRef}>
+          <button
+            ref={fileMenuTriggerRef}
+            type="button"
+            className="tool-button file-menu-trigger"
+            title="文件"
+            aria-label="文件"
+            aria-haspopup="menu"
+            aria-expanded={fileMenuOpen}
+            disabled={busy || props.prefabEditing}
+            onClick={toggleFileMenu}
+          >
+            <FolderOpen size={17} />
+            <span>文件</span>
+            <ChevronDown className="file-menu-chevron" size={14} aria-hidden="true" />
+          </button>
+          <div
+            className="file-menu"
+            role="menu"
+            aria-label="文件"
+            hidden={!fileMenuOpen}
+            style={{
+              left: fileMenuPlacement.left,
+              top: fileMenuPlacement.top,
+              maxHeight: fileMenuPlacement.maxHeight,
+            }}
+          >
+            <button className="file-menu-item" type="button" role="menuitem" title="创建项目" disabled={busy || props.prefabEditing} onClick={() => runFileCommand(() => props.onCreateProject?.())}>
+              <FilePlus2 size={17} aria-hidden="true" />
+              <span>创建项目</span>
+            </button>
+            <button className="file-menu-item" type="button" role="menuitem" title={openTitle} disabled={busy || props.prefabEditing} onClick={() => runFileCommand(props.onOpen)}>
+              <FolderOpen size={17} aria-hidden="true" />
+              <span>打开项目</span>
+            </button>
+            <div className="file-menu-separator" role="separator" />
+            <button
+              className={`file-menu-item${props.editDirty ? " is-active" : ""}`}
+              type="button"
+              role="menuitem"
+              title={saveTitle}
+              disabled={!props.editDirty || props.projectReadOnly || props.prefabEditing || busy}
+              onClick={() => runFileCommand(props.onSave)}
+            >
+              <Save size={17} aria-hidden="true" />
+              <span>{saveLabel}</span>
+              {inputMode === "desktop" ? <kbd>{key("editor-save")}</kbd> : null}
+            </button>
+            {props.canOverwrite ? <button
+              className={`file-menu-item${props.editDirty ? " is-active" : ""}`}
+              type="button"
+              role="menuitem"
+              title="另存 .cugc 项目副本"
+              disabled={!props.editDirty || props.projectReadOnly || props.prefabEditing || busy}
+              onClick={() => runFileCommand(() => props.onSaveCopy?.())}
+            >
+              <SaveAll size={17} aria-hidden="true" />
+              <span>另存 .cugc 项目副本</span>
+            </button> : null}
+            <button
+              className="file-menu-item"
+              type="button"
+              role="menuitem"
+              title="导出为 .data"
+              disabled={!props.hasScene || props.projectReadOnly || props.prefabEditing || busy}
+              onClick={() => runFileCommand(() => props.onExportData?.())}
+            >
+              <FileDown size={17} aria-hidden="true" />
+              <span>导出为 .data</span>
+            </button>
+          </div>
+        </div>
         {fileAccessMode === "directory" ? <ToolButton title="刷新目录" disabled={busy} onClick={props.onRefresh}><RefreshCw size={17} /></ToolButton> : null}
       </div>
       <div className="toolbar-group toolbar-group--divided">
         <ToolButton title={commandTitle("返回默认视角", "home")} disabled={!props.hasScene} onClick={props.onHome}><Home size={17} /></ToolButton>
-        <ToolButton title="NavMesh" active={props.navmeshVisible} disabled={!props.navmeshAvailable} onClick={props.onToggleNavmesh}><Navigation size={17} /></ToolButton>
+        <ToolButton title="NavMesh" active={props.navmeshVisible} disabled={!props.navmeshAvailable || props.prefabEditing} onClick={props.onToggleNavmesh}><Navigation size={17} /></ToolButton>
         <ToolButton title="网格" active={props.gridVisible} onClick={props.onToggleGrid}><Grid3X3 size={17} /></ToolButton>
         <ToolButton title="Actor 占位对象" active={props.actorsVisible} onClick={props.onToggleActors}><Box size={17} /></ToolButton>
       </div>
@@ -121,7 +272,7 @@ export function TopToolbar(props: TopToolbarProps) {
           the file commands: what it changes is what a click in the viewport
           means, which is a property of the view, not of the file. */}
       <div className="toolbar-group toolbar-group--divided">
-        <ToolButton title={commandTitle("编辑模式", "edit-mode")} active={props.editing} disabled={!props.hasScene} onClick={props.onToggleEditing}>
+        <ToolButton title={commandTitle("编辑模式", "edit-mode")} active={props.editing} disabled={!props.hasScene || props.projectReadOnly || props.prefabEditing} onClick={props.onToggleEditing}>
           <PencilRuler size={17} /><span>编辑</span>
         </ToolButton>
       </div>
@@ -142,12 +293,13 @@ export function TopToolbar(props: TopToolbarProps) {
               : `${tool.label}（${key(`tool-${tool.id}` as ShortcutCommandId)}）：左键操作`}
           active={props.tool === tool.id}
           pressed={props.tool === tool.id}
+          disabled={props.projectReadOnly}
           onClick={() => props.onTool(tool.id)}
         >{TOOL_ICONS[tool.id]}<span>{tool.label}</span></ToolButton>)}
       </div> : null}
       <div className="toolbar-spacer" />
-      {/* Undo, redo and save are about the file, so they keep the far end of the
-          bar with 地图设置 rather than sitting among the view toggles.
+      {/* Undo and redo stay at the far end as editing-history commands. File
+          persistence and export live in the 文件 menu at the start of the bar.
 
           This is the only place undo and redo appear. The editor panel used to
           carry a second pair with its own disabled rule, which meant the same
@@ -155,20 +307,14 @@ export function TopToolbar(props: TopToolbarProps) {
       <div className="toolbar-group">
         <ToolButton
           title={commandTitle(props.undoLabel ? `撤销${props.undoLabel}` : "撤销", "editor-undo")}
-          disabled={!props.editing || !props.canUndo}
+          disabled={props.projectReadOnly || !props.editing || !props.canUndo}
           onClick={props.onUndo}
         ><Undo2 size={17} /></ToolButton>
         <ToolButton
           title={commandTitle(props.redoLabel ? `重做${props.redoLabel}` : "重做", "editor-redo")}
-          disabled={!props.editing || !props.canRedo}
+          disabled={props.projectReadOnly || !props.editing || !props.canRedo}
           onClick={props.onRedo}
         ><Redo2 size={17} /></ToolButton>
-        <ToolButton
-          title={commandTitle(props.canOverwrite ? "保存修改" : fileAccessMode === "picker" ? "另存或下载修改" : "另存修改", "editor-save")}
-          active={props.editDirty}
-          disabled={!props.editDirty || busy}
-          onClick={props.onSave}
-        ><Save size={17} /></ToolButton>
       </div>
       {/* The far end of the bar is where the map itself is described, rather
           than any one view of it: what the file is called, how big it is, which
@@ -179,6 +325,7 @@ export function TopToolbar(props: TopToolbarProps) {
           title="地图设置"
           active={props.mapSettingsOpen}
           expanded={props.mapSettingsOpen}
+          disabled={props.projectReadOnly || props.prefabEditing}
           onClick={props.onMapSettings}
         ><SlidersHorizontal size={17} /><span>地图设置</span></ToolButton>
       </div>

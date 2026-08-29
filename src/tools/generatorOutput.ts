@@ -2,13 +2,9 @@
  * Where a generator's output goes, and what the buttons that send it there say.
  *
  * Both generators ask the same question -- new map, or into the one that is open
- * -- and the answer decides what "save" can even mean. A new map has no file
- * yet, so the only save is a picker. An append does have one: the map on screen
- * came from a file, and the whole point of appending to it is that the blocks
- * end up *in* that map. So the append offers both, named for what they do to
- * that file rather than both called 保存 -- which is the bug this table exists to
- * make impossible: a button labelled 生成并保存 that wrote a fresh file somewhere
- * else and left the map it claimed to append to untouched.
+ * -- and every generated `.data` is an explicit game export. Project Save owns
+ * `.cugc`; neither a container nor an imported `.data` source may be overwritten
+ * by generator output.
  *
  * A map with no file behind it -- a generated preview, or an entry from the old
  * uploader -- can be appended to but not written back to, and then the picker is
@@ -26,10 +22,9 @@ export type BuildTarget = "blank" | "append";
  *
  * - `preview` writes nothing: the file is compiled straight back into the
  *   viewer, and saving it is left to the ordinary 保存 that any open map has.
- * - `save` puts it in a file of its own -- beside the current map for an append,
- *   or wherever the picker lands for a new map -- and leaves the original alone.
- * - `overwrite` writes it back over the map it was appended to, which is what
- *   保存 means everywhere else in this app.
+ * - `save` exports a standalone `.data` copy and leaves project state unchanged.
+ * - `overwrite` is retained only as an input compatibility value; current UI
+ *   never offers it and the app routes it through the same export-only path.
  */
 export type GeneratorAction = "preview" | "save" | "overwrite";
 
@@ -45,7 +40,7 @@ export interface GeneratorActionButton {
 const PREVIEW: GeneratorActionButton = {
   action: "preview",
   label: "生成并预览",
-  title: "只在查看器里打开，不写任何文件；之后可以保存或另存为",
+  title: "只在查看器里打开，不写任何文件；需要文件时请显式导出 .data",
   primary: false,
 };
 
@@ -69,23 +64,10 @@ export function generatorActions(
       primary: true,
     }];
   }
-  if (!writable) {
-    return [PREVIEW, {
-      action: "save",
-      label: "生成并保存",
-      title: "当前地图没有可写回的源文件，将保存为新的 .data 文件",
-      primary: true,
-    }];
-  }
   return [PREVIEW, {
     action: "save",
-    label: "另存副本",
-    title: `在「${mapLabel}」旁边新建一个地图文件并打开它，原文件不变`,
-    primary: false,
-  }, {
-    action: "overwrite",
-    label: "写回地图",
-    title: `把方块写回「${mapLabel}」自己的文件，与编辑器的保存（Ctrl+S）一样`,
+    label: "导出 .data",
+    title: `导出包含生成内容的「${mapLabel}」游戏副本，项目与来源文件不变`,
     primary: true,
   }];
 }
@@ -93,7 +75,6 @@ export function generatorActions(
 /** The one line the footer says about where this is going. */
 export function generatorTargetNote(target: BuildTarget, writable: boolean, mapLabel: string): string {
   if (target === "blank") return "保存时选择位置，写出一个新的 .data 文件。";
-  return writable
-    ? `写回「${mapLabel}」自己的文件，或另存为同目录下的副本。`
-    : "当前地图没有可写回的源文件，只能另存为新文件。";
+  void writable;
+  return `导出包含生成内容的「${mapLabel}」.data 副本；项目与来源文件不变。`;
 }
