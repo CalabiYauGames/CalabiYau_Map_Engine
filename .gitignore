@@ -12,6 +12,8 @@ wasm/ugc-core/target/
 generated/
 .claude/
 e2e/
+!e2e/
+!e2e/*.mjs
 
 # Bytecode written while running the offline asset bakers.
 tools/**/__pycache__/
