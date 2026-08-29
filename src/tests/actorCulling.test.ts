@@ -333,6 +333,41 @@ describe("actor chunk culling", () => {
     expect(computeBounds.every((spy) => spy.mock.calls.length === 0)).toBe(true);
   });
 
+  it("moves a cached batch without rewriting instances and keeps bounds and culling aligned", () => {
+    const { batch, camera } = twoChunkBatch();
+    const [mesh] = batch.meshes;
+    const getMatrixAt = vi.spyOn(mesh, "getMatrixAt");
+    const setMatrixAt = vi.spyOn(mesh, "setMatrixAt");
+
+    batch.updateCulling(look(camera, new Vector3(0, 0, 0)));
+    expect(batch.visibleChunkCount).toBe(1);
+    batch.setSceneOffset([100, 2, -3]);
+
+    expect(mesh.position.toArray()).toEqual([100, 2, -3]);
+    expect(setMatrixAt).not.toHaveBeenCalled();
+    expect(batch.worldBounds()?.min.toArray()).toEqual([99.5, 2, -3.5]);
+    expect(batch.worldBounds()?.max.toArray()).toEqual([200.5, 3, -2.5]);
+
+    const matrix = batch.matrixAt(mesh, 0, new Matrix4());
+    expect(matrix?.elements.slice(12, 15)).toEqual([100, 2, -3]);
+    const recordBounds = new Box3();
+    expect(batch.worldBoundsOf(0, recordBounds)).toBe(true);
+    expect(recordBounds.min.toArray()).toEqual([99.5, 2, -3.5]);
+    expect(recordBounds.max.toArray()).toEqual([100.5, 3, -2.5]);
+    expect(batch.placementBoundsOf(0, recordBounds)).toBe(true);
+    expect(recordBounds.min.toArray()).toEqual([99.5, 2, -3.5]);
+    expect(getMatrixAt).toHaveBeenCalled();
+
+    // The camera matrix is unchanged. Moving the batch must still invalidate
+    // the custom chunk cull and publish the chunks' translated positions.
+    batch.updateCulling(camera);
+    expect(batch.visibleChunkCount).toBe(0);
+    batch.updateCulling(look(camera, new Vector3(100, 2, -3)));
+    expect(batch.visibleChunkCount).toBe(1);
+    expect(mesh.getVisibleAt(0)).toBe(true);
+    expect(mesh.getVisibleAt(1)).toBe(false);
+  });
+
   it("matches Three's layer bounds for rotated and non-uniformly scaled instances", () => {
     const batch = new ActorBatch(new Scene());
     const transform = new Matrix4().compose(
@@ -532,6 +567,22 @@ describe("actor chunk culling", () => {
     batch.updateCulling(look(camera, new Vector3(0, 0, 0)));
     expect(mesh.getVisibleAt(0)).toBe(true);
     expect(mesh.getVisibleAt(1)).toBe(false);
+  });
+
+  it("does not rescan instances when the normalized preview prefix is unchanged", () => {
+    const { batch } = twoChunkBatch();
+    const [mesh] = batch.meshes;
+    const setVisibleAt = vi.spyOn(mesh, "setVisibleAt");
+
+    batch.showRecordPrefix(null);
+    expect(setVisibleAt).not.toHaveBeenCalled();
+
+    batch.showRecordPrefix(1);
+    expect(setVisibleAt).toHaveBeenCalledTimes(2);
+    setVisibleAt.mockClear();
+
+    batch.showRecordPrefix(1.9);
+    expect(setVisibleAt).not.toHaveBeenCalled();
   });
 
   it("intersects preview prefixes with editor-hidden records in either update order", () => {

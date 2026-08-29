@@ -463,6 +463,15 @@ export class EditableActorOverlay {
     return !target.isEmpty();
   }
 
+  /** Union of every live overlay page, for standalone draft framing. */
+  worldBounds(target: Box3 = new Box3()): Box3 | null {
+    target.makeEmpty();
+    for (const page of this.pages) {
+      if (page.active > 0) target.union(page.bounds);
+    }
+    return target.isEmpty() ? null : target;
+  }
+
   /** Physical actor bounds for placement, excluding visual effect parts. */
   placementBoundsOf(id: number, target: Box3): boolean {
     const entry = this.actors.get(id);

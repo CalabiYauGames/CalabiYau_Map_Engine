@@ -95,7 +95,12 @@ import type { RoundBrushOutline, SceneAxis } from "./edit/roundBrushGeometry";
 import { ghostVisible } from "./edit/ghostVisibility";
 import { createEnvironment, createProbeEnvironment, measureProbeRadiance, type ProbeRadiance, type RadianceProbe } from "./environment";
 import { EnvironmentLayer } from "./EnvironmentLayer";
-import { gpuAccelerationAvailable } from "./gpuSupport";
+import {
+  gpuAccelerationAvailable,
+  gpuReportFromContext,
+  type GpuPreference,
+  type GpuReport,
+} from "./gpuSupport";
 import { AxesLayer } from "./helpers/AxesLayer";
 import { GridLayer } from "./helpers/GridLayer";
 import { skyAmbientColor, skyAmbientTint, SceneLighting } from "./lighting";
@@ -204,6 +209,8 @@ export interface SceneControllerCallbacks {
   onMetrics(metrics: ViewerMetrics): void;
   onSelection(actor: ActorRecord | null): void;
   onContextState(state: "lost" | "restored"): void;
+  /** The adapter behind the main viewport's live WebGL context. */
+  onGpuChanged?(report: GpuReport, accelerated: boolean): void;
   /** Edit mode only: what the pointer is over, once per frame at most. */
   onEditHover?(hit: EditHit | null): void;
   /** Edit mode only: a left click, or a stroke that reached a new target. */
@@ -369,6 +376,61 @@ type BrushOutline =
   | { kind: "boxes"; boxes: Box3[] }
   | { kind: "round"; outline: RoundBrushOutline };
 
+interface RendererRequest {
+  gpuAcceleration: boolean;
+  gpuPreference: GpuPreference;
+  antialias: boolean;
+}
+
+interface ConfiguredRenderer {
+  renderer: WebGLRenderer;
+  accelerated: boolean;
+  report: GpuReport;
+}
+
+function rendererRequest(settings: ViewerSettings): RendererRequest {
+  if (!settings.gpuAcceleration) {
+    return { gpuAcceleration: false, gpuPreference: "low-power", antialias: false };
+  }
+  return {
+    gpuAcceleration: true,
+    gpuPreference: settings.gpuPreference,
+    antialias: settings.antialiasing > 0,
+  };
+}
+
+function sameRendererRequest(left: RendererRequest, right: RendererRequest): boolean {
+  return left.gpuAcceleration === right.gpuAcceleration
+    && left.gpuPreference === right.gpuPreference
+    && left.antialias === right.antialias;
+}
+
+function discardRenderer(renderer: WebGLRenderer): void {
+  renderer.dispose();
+  renderer.forceContextLoss();
+}
+
+function configuredRenderer(request: RendererRequest): ConfiguredRenderer {
+  let accelerated = request.gpuAcceleration && gpuAccelerationAvailable(request.gpuPreference);
+  let antialiased = accelerated && request.antialias;
+  let preference: GpuPreference = accelerated ? request.gpuPreference : "low-power";
+  let renderer = createRenderer(accelerated, antialiased, preference);
+  let report = gpuReportFromContext(renderer.getContext());
+
+  // A probe is only a prediction. If the live context itself resolves to a
+  // software rasteriser, rebuild immediately with compatibility quality so a
+  // masked or context-specific adapter choice cannot enable the expensive path.
+  if (accelerated && report.status !== "hardware") {
+    discardRenderer(renderer);
+    accelerated = false;
+    antialiased = false;
+    preference = "low-power";
+    renderer = createRenderer(false, false, preference);
+    report = gpuReportFromContext(renderer.getContext());
+  }
+  return { renderer, accelerated, report };
+}
+
 export class SceneController {
   private renderer: WebGLRenderer;
   private readonly scene = new Scene();
@@ -409,8 +471,8 @@ export class SceneController {
   private frameOnLoad = DEFAULT_SETTINGS.frameOnLoad;
   /** Whether the live context was created for the GPU or for the fallback. */
   private accelerated: boolean;
-  /** Whether it was created with a multisampled default framebuffer. */
-  private antialiased: boolean;
+  /** Context-creation inputs, kept apart from what the browser actually gave us. */
+  private rendererRequest: RendererRequest;
   /** How sharp the baked maps are kept at grazing angles; see `applyAnisotropy`. */
   private anisotropy = DEFAULT_SETTINGS.anisotropy;
   /** Whether the effects are allowed the depth prepass they fade against. */
@@ -422,6 +484,9 @@ export class SceneController {
   private ambientOcclusion = DEFAULT_SETTINGS.ambientOcclusion;
   private bloom = DEFAULT_SETTINGS.bloom;
   private actorsVisible = true;
+  private navmeshVisible = false;
+  /** Standalone Prefab editing keeps the shared renderer but hides map layers. */
+  private prefabStageActive = false;
   /** Kept so a renderer swap can re-apply filtering to the same textures. */
   private textures: TextureLibrary | null = null;
   private animationFrame = 0;
@@ -463,6 +528,8 @@ export class SceneController {
   private sourceFreeActorIds = new Set<number>();
   /** The actors the place tool is about to write. */
   private readonly ghost: ActorBatch;
+  /** Identity of the artifact currently decoded into `ghost`. */
+  private ghostArtifact: OverlayArtifact | null = null;
   /** Number of leading kit actors that stay drawn without a valid hover cell. */
   private ghostPersistentCount = 0;
   /** A locked stroke validates its own target instead of the live scene hover. */
@@ -944,6 +1011,7 @@ export class SceneController {
     this.contextLost = false;
     this.invalidation.contextChanged();
     this.callbacks.onContextState("restored");
+    this.callbacks.onGpuChanged?.(gpuReportFromContext(this.renderer.getContext()), this.accelerated);
     this.clock.start();
     this.animate();
   };
@@ -953,10 +1021,12 @@ export class SceneController {
     private readonly callbacks: SceneControllerCallbacks,
     settings: ViewerSettings = DEFAULT_SETTINGS,
   ) {
-    this.accelerated = settings.gpuAcceleration && gpuAccelerationAvailable();
-    this.antialiased = this.accelerated && settings.antialiasing > 0;
-    this.renderer = createRenderer(this.accelerated, this.antialiased);
+    this.rendererRequest = rendererRequest(settings);
+    const configured = configuredRenderer(this.rendererRequest);
+    this.accelerated = configured.accelerated;
+    this.renderer = configured.renderer;
     this.attachCanvas();
+    this.callbacks.onGpuChanged?.(configured.report, configured.accelerated);
     const home = homeCameraPose(this.homeGrid);
     this.camera.position.set(...home.position);
     this.camera.lookAt(...home.target);
@@ -1038,7 +1108,7 @@ export class SceneController {
    * graph, the batches and the textures are untouched, and three re-uploads
    * them to the new context on the first frame from the copies it already holds.
    */
-  private rebuildRenderer(accelerated: boolean, antialias: boolean): void {
+  private rebuildRenderer(request: RendererRequest): void {
     cancelAnimationFrame(this.animationFrame);
     // Pointer capture belongs to the old canvas. End its gesture while that
     // canvas still exists so the app can close a grouped brush transaction.
@@ -1054,15 +1124,16 @@ export class SceneController {
     // attached would report the deliberate swap to the user as a crash.
     this.detachCanvas();
     const previous = this.renderer;
-    previous.dispose();
     // Hands the old context's buffers back now rather than at the next
     // collection; a page is allowed only a handful of live contexts.
-    previous.forceContextLoss();
+    discardRenderer(previous);
 
-    this.accelerated = accelerated;
-    this.antialiased = antialias;
-    this.renderer = createRenderer(accelerated, antialias);
+    this.rendererRequest = request;
+    const configured = configuredRenderer(request);
+    this.accelerated = configured.accelerated;
+    this.renderer = configured.renderer;
     this.attachCanvas();
+    this.callbacks.onGpuChanged?.(configured.report, configured.accelerated);
     this.post = new ScenePost(this.renderer, this.scene, this.camera);
     // A radiance map belongs to the context that produced it, so the old one
     // dies with the old renderer.
@@ -1080,6 +1151,43 @@ export class SceneController {
     this.viewportWidth = 0;
     this.viewportHeight = 0;
     this.clock.start();
+  }
+
+  /**
+   * Supply the lightweight editable layer when no compiled map has been loaded.
+   *
+   * A standalone Prefab uses only this overlay. Missing libraries are accepted
+   * by `EditableActorOverlay` and degrade per item to the existing marker box,
+   * so opening a package never needs a synthetic map or a second renderer.
+   */
+  ensurePrefabStageOverlay(
+    assets: AssetLookup | null = null,
+    library: MeshLibrary | null = null,
+    textures: TextureLibrary | null = null,
+    catalog: ItemLookup | null = null,
+    dyeMasks: [number, number][] | null = null,
+  ): void {
+    if (this.overlay) return;
+    this.assets = assets;
+    this.library = library;
+    this.textures = textures;
+    this.catalog = catalog;
+    this.dyeMasks = dyeMasks;
+    this.categories = catalog ? new Map([...catalog.byId].map(([id, item]) => [id, item.category])) : null;
+    this.overlay = new EditableActorOverlay(this.scene, {
+      assets,
+      library,
+      textures,
+      catalog,
+      dyeMasks,
+    });
+    this.overlay.setVisible(this.actorsVisible);
+    this.overlaySession = null;
+    this.overlayRevisions = { actors: 0, selection: 0, links: 0, header: 0 };
+    this.overlayActorIds.clear();
+    if (textures) this.applyAnisotropy(textures);
+    this.setGhost(null);
+    this.invalidation.invalidateGeometry();
   }
 
   load(
@@ -1144,7 +1252,7 @@ export class SceneController {
       this.categories,
       partScaleResolver(catalog?.byId ?? null, (record) => this.customParams.get(record)),
     );
-    this.actors.setVisible(this.actorsVisible);
+    this.actors.setVisible(this.actorsVisible && !this.prefabStageActive);
     this.sourceFreeActorIds = new Set(decoded.chunks.flatMap((chunk) => Array.from(chunk.recordIndexes)));
     this.rebuildFreeActorIndexes(this.sourceFreeActorIds);
     if (decoded.voxelBatches?.length) {
@@ -1160,12 +1268,13 @@ export class SceneController {
           onError: (error) => console.error("Voxel meshing failed", error),
         },
       );
-      this.voxels.setVisible(this.actorsVisible);
+      this.voxels.setVisible(this.actorsVisible && !this.prefabStageActive);
     }
     this.setGhost(null);
     this.resetHoverAfterSceneReplacement();
     if (loaded.navmesh) this.navmesh.load(loaded.navmesh);
     else this.navmesh.dispose();
+    this.navmesh.setVisible(this.navmeshVisible && !this.prefabStageActive);
     this.invalidation.invalidateGeometry();
     this.updateDepthPass();
     this.clearSelection();
@@ -1188,7 +1297,10 @@ export class SceneController {
     const depthWasHeight = depthWasActive ? this.depth.resolution.y : 0;
     const occlusionWasActive = this.occlusion.active;
     const occluding = this.ambientOcclusion && this.gamePost !== null;
-    const fading = this.softParticles && (this.actors.needsSceneDepth || (this.overlay?.needsSceneDepth ?? false));
+    const fading = this.softParticles && (
+      (!this.prefabStageActive && this.actors.needsSceneDepth)
+      || (this.overlay?.needsSceneDepth ?? false)
+    );
     this.depth.setEnabled(this.accelerated && (fading || occluding));
     this.occlusion.setEnabled(this.accelerated && occluding);
     // Sized unconditionally: the target is allocated by the first `setSize`
@@ -1257,6 +1369,7 @@ export class SceneController {
 
   /** Include voxel actors retained only by the manifest after decode splitting. */
   private shadowCasterBounds(): Box3 | null {
+    if (this.prefabStageActive) return this.overlay?.worldBounds(this.scratchBox) ?? null;
     const actors = this.actors.worldBounds();
     if (!this.sceneBounds) return actors;
     const manifest = boundsToBox(this.sceneBounds);
@@ -1385,7 +1498,7 @@ export class SceneController {
     this.freeActors.clear();
     this.freePlacementSurfaces.clear();
     this.sourceFreeActorIds.clear();
-    this.ghost.dispose();
+    this.setGhost(null);
     this.navmesh.dispose();
     this.setEditing(false, null);
     this.overlaySession = null;
@@ -1396,6 +1509,7 @@ export class SceneController {
     this.clearSelection();
     this.actorBuffer = null;
     this.sceneBounds = null;
+    this.prefabStageActive = false;
     this.textures = null;
     this.assets = null;
     this.library = null;
@@ -2068,8 +2182,12 @@ export class SceneController {
     const overlay = this.overlay;
     if (!overlay) return false;
     const hidden = [...hiddenSourceRecords];
+    const useVoxelEdits = !this.prefabStageActive;
     try {
-      this.voxels?.resetEdits(actors, hidden);
+      // A standalone Prefab is intentionally tiny and must remain independent
+      // from the loaded map's chunk worker. Keeping every member in the overlay
+      // makes the draft visible immediately and gives Home one complete bound.
+      this.voxels?.resetEdits(useVoxelEdits ? actors : [], useVoxelEdits ? hidden : []);
     } catch {
       // Voxel reset validation is atomic. Keep the last valid scene intact and
       // require a later full reset instead of letting one bad snapshot escape
@@ -2080,19 +2198,21 @@ export class SceneController {
     overlay.clear();
     this.overlayActorIds.clear();
     for (const actor of actors) {
-      if (this.voxels?.has(actor.id)) continue;
+      if (useVoxelEdits && this.voxels?.has(actor.id)) continue;
       overlay.upsert(actor);
       this.overlayActorIds.set(actor.id, actor.actorId);
     }
     this.actors.setHiddenRecords(hidden);
     const hiddenSet = new Set(hidden);
     const freeIds = new Set<number>();
-    for (const id of this.sourceFreeActorIds) {
-      if (hiddenSet.has(id)) continue;
-      freeIds.add(id);
+    if (!this.prefabStageActive) {
+      for (const id of this.sourceFreeActorIds) {
+        if (hiddenSet.has(id)) continue;
+        freeIds.add(id);
+      }
     }
     for (const actor of actors) {
-      if (this.voxels?.has(actor.id)) continue;
+      if (useVoxelEdits && this.voxels?.has(actor.id)) continue;
       freeIds.add(actor.id);
     }
     this.rebuildFreeActorIndexes(freeIds);
@@ -2118,16 +2238,17 @@ export class SceneController {
     const hide: number[] = [];
     const show: number[] = [];
     const voxelizedBefore = new Set<number>();
+    const useVoxelEdits = !this.prefabStageActive;
     let immediateGeometryChanged = false;
     try {
-      if (this.voxels) {
+      if (useVoxelEdits && this.voxels) {
         for (const change of delta.actors) {
           if (this.voxels.has(change.id)) voxelizedBefore.add(change.id);
         }
+        this.voxels.applyChanges(delta.actors);
       }
-      this.voxels?.applyChanges(delta.actors);
       for (const change of delta.actors) {
-        const voxelized = this.voxels?.has(change.id) ?? false;
+        const voxelized = useVoxelEdits && (this.voxels?.has(change.id) ?? false);
         // Voxel ownership changes the world immediately but keeps the previous
         // GPU page visible until its Worker result commits. Ordinary source or
         // overlay geometry, by contrast, changes synchronously in this loop.
@@ -2206,10 +2327,20 @@ export class SceneController {
   }
 
   /** Draw the actor the place tool would write, faded, at the hovered cell. */
-  setGhost(artifact: OverlayArtifact | null, persistentCount = 0, targetValid: boolean | null = null): void {
+  setGhost(
+    artifact: OverlayArtifact | null,
+    persistentCount = 0,
+    targetValid: boolean | null = null,
+    sceneOffset: readonly [number, number, number] = [0, 0, 0],
+  ): void {
     this.ghostPersistentCount = Math.min(persistentCount, artifact?.ids.length ?? 0);
     this.ghostTargetValid = targetValid;
-    if (this.buildInto(this.ghost, artifact)) this.ghost.makePreview(GHOST_OPACITY);
+    if (artifact !== this.ghostArtifact) {
+      const built = this.buildInto(this.ghost, artifact);
+      this.ghostArtifact = artifact;
+      if (built) this.ghost.makePreview(GHOST_OPACITY);
+    }
+    this.ghost.setSceneOffset(artifact ? sceneOffset : [0, 0, 0]);
     this.ghost.showRecordPrefix(ghostVisible(targetValid ?? this.canShowGhostAt(this.lastHover), this.ghostPersistentCount));
   }
 
@@ -2404,13 +2535,14 @@ export class SceneController {
     // The dynamic AABB broadphases replace a full mesh walk. Placement gets a
     // narrower index because range readouts and visual effects are statements
     // about an actor rather than solid surfaces to build against.
-    const voxelHit = this.voxels?.raycast(this.raycaster.ray) ?? null;
+    const voxelHit = this.prefabStageActive ? null : this.voxels?.raycast(this.raycaster.ray) ?? null;
     // Placement alone passes through visual effects. Selection, paint, erase,
     // and transforms still resolve the actor's complete visible bounds so a
     // pure-effect prefab such as the new flight ring remains editable.
     const freeHit = (this.hoverTone === "add" ? this.freePlacementSurfaces : this.freeActors).raycastNearest(
       this.raycaster.ray,
       voxelHit?.distance ?? Number.POSITIVE_INFINITY,
+      this.prefabStageActive ? (id) => this.overlay?.has(id) === true : undefined,
     );
     if (freeHit) {
       this.raycaster.ray.at(freeHit.distance, this.scratchPoint);
@@ -2949,14 +3081,30 @@ export class SceneController {
     this.homeGrid = grid;
     this.grid.setGrid(grid);
   }
-  setNavmeshVisible(value: boolean): void { this.navmesh.setVisible(value); }
+  setNavmeshVisible(value: boolean): void {
+    this.navmeshVisible = value;
+    this.navmesh.setVisible(value && !this.prefabStageActive);
+  }
   setActorsVisible(value: boolean): void {
     if (this.actorsVisible === value) return;
     this.actorsVisible = value;
-    this.actors.setVisible(value);
+    this.actors.setVisible(value && !this.prefabStageActive);
     this.overlay?.setVisible(value);
-    this.voxels?.setVisible(value);
+    this.voxels?.setVisible(value && !this.prefabStageActive);
     this.invalidation.invalidateGeometry();
+  }
+  setPrefabStageActive(value: boolean): void {
+    if (this.prefabStageActive === value) return;
+    if (this.hasActiveEditGesture()) this.abortGesture();
+    this.prefabStageActive = value;
+    this.actors.setVisible(this.actorsVisible && !value);
+    this.overlay?.setVisible(this.actorsVisible);
+    this.voxels?.setVisible(this.actorsVisible && !value);
+    this.navmesh.setVisible(this.navmeshVisible && !value);
+    if (value) this.setGhost(null);
+    this.invalidation.invalidateGeometry();
+    this.updateDepthPass();
+    this.invalidateHover();
   }
   get navmeshAvailable(): boolean { return this.navmesh.available; }
   get speed(): number { return this.controls.currentSpeed; }
@@ -2970,21 +3118,18 @@ export class SceneController {
    * it has to be idempotent and cheap: the pixel ratio is the one field whose
    * setter reallocates the drawing buffer, so it is compared before assignment.
    *
-   * Two of them are the exception to cheap, and for the same reason:
-   * `gpuAcceleration` and whether antialiasing is on at all are both fixed at
-   * context creation, so changing either costs a renderer. Acceleration is also
-   * the one preference the machine can veto -- with no hardware adapter behind
-   * the browser the flag is honoured as "off", and everything it gates goes with
-   * it, the quality settings below included.
+   * Three inputs are exceptions to cheap for the same reason: the GPU policy,
+   * `gpuAcceleration`, and whether antialiasing is on at all are fixed at
+   * context creation, so changing their effective values costs a renderer.
+   * Acceleration is also the one preference the machine can veto -- with no
+   * hardware adapter behind the browser the flag is honoured as "off", and
+   * everything it gates goes with it, the quality settings below included.
    */
   applySettings(settings: ViewerSettings): void {
-    const accelerated = settings.gpuAcceleration && gpuAccelerationAvailable();
-    // The effective value rather than the preference: with acceleration off
-    // there is no multisampling either way, and comparing the preference would
-    // rebuild the context every time the dropdown moved under a veto.
-    const antialiased = accelerated && settings.antialiasing > 0;
-    const rebuilt = accelerated !== this.accelerated || antialiased !== this.antialiased;
-    if (rebuilt) this.rebuildRenderer(accelerated, antialiased);
+    const request = rendererRequest(settings);
+    const rebuilt = !sameRendererRequest(request, this.rendererRequest);
+    if (rebuilt) this.rebuildRenderer(request);
+    const accelerated = this.accelerated;
     this.frameOnLoad = settings.frameOnLoad;
     this.controls.setSpeed(settings.moveSpeed);
     this.controls.setBoostMultiplier(settings.boostMultiplier);
@@ -3085,6 +3230,18 @@ export class SceneController {
   }
 
   home(): void {
+    if (this.prefabStageActive) {
+      const bounds = this.overlay?.worldBounds(this.scratchBox) ?? null;
+      if (bounds) {
+        bounds.getCenter(this.scratchCenter);
+        bounds.getSize(this.scratchExtent);
+        this.focusOn(
+          this.scratchCenter,
+          Math.hypot(this.scratchExtent.x, this.scratchExtent.y, this.scratchExtent.z) / 2,
+        );
+      }
+      return;
+    }
     const pose = homeCameraPose(this.homeGrid);
     this.placeCamera(pose.position, pose.target);
     const bounds = this.drawnBounds();
@@ -3099,6 +3256,10 @@ export class SceneController {
    * actors have not been built into anything yet.
    */
   private drawnBounds(): Bounds | null {
+    if (this.prefabStageActive) {
+      const overlay = this.overlay?.worldBounds(this.scratchBox) ?? null;
+      return overlay ? { min: overlay.min.toArray(), max: overlay.max.toArray() } : null;
+    }
     const drawn = this.actors.worldBounds();
     if (drawn && !drawn.isEmpty()) return { min: drawn.min.toArray(), max: drawn.max.toArray() };
     return this.sceneBounds;
@@ -3155,11 +3316,11 @@ export class SceneController {
     const rect = this.renderer.domElement.getBoundingClientRect();
     this.pointer.set(((event.clientX - rect.left) / rect.width) * 2 - 1, -((event.clientY - rect.top) / rect.height) * 2 + 1);
     this.raycaster.setFromCamera(this.pointer, this.camera);
-    const voxelHit = this.voxels?.raycast(this.raycaster.ray) ?? null;
+    const voxelHit = this.prefabStageActive ? null : this.voxels?.raycast(this.raycaster.ray) ?? null;
     const freeHit = this.freeActors.raycastNearest(
       this.raycaster.ray,
       voxelHit?.distance ?? Number.POSITIVE_INFINITY,
-      (id) => id >= 0,
+      this.prefabStageActive ? (id) => this.overlay?.has(id) === true : (id) => id >= 0,
     );
     const recordIndex = freeHit?.id ?? voxelHit?.id;
     if (recordIndex === undefined || recordIndex < 0 || !this.boundsOf(recordIndex, this.scratchBox)) {

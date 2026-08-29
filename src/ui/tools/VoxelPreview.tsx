@@ -33,6 +33,8 @@ import {
   Vector3,
   WebGLRenderer,
 } from "three";
+import { gpuAccelerationAvailable } from "../../scene/gpuSupport";
+import { useSettingsStore } from "../../state/settingsStore";
 import { PLATE_ITEM_ID } from "../../tools/imageMap/plate";
 import type { ModelPlan } from "../../tools/modelVoxel/planModel";
 import { expandPreviewBounds, previewPrimitiveMatrix } from "./voxelPreviewTransform";
@@ -75,6 +77,10 @@ function colouredBox(size: [number, number, number], offset: [number, number, nu
 }
 
 export function VoxelPreview({ plan, label, shaded }: VoxelPreviewProps) {
+  const gpuAcceleration = useSettingsStore((state) => state.settings.gpuAcceleration);
+  const requestedGpu = useSettingsStore((state) => state.settings.gpuPreference);
+  const accelerated = gpuAcceleration && gpuAccelerationAvailable(requestedGpu);
+  const gpuPreference = accelerated ? requestedGpu : "low-power";
   const holderRef = useRef<HTMLDivElement>(null);
   const stateRef = useRef<{
     renderer: WebGLRenderer;
@@ -100,12 +106,17 @@ export function VoxelPreview({ plan, label, shaded }: VoxelPreviewProps) {
       // `preserveDrawingBuffer` so the canvas can be read back after the frame:
       // it costs nothing on a preview this size, and it is what lets the colour
       // actually reaching the screen be checked rather than assumed.
-      renderer = new WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
+      renderer = new WebGLRenderer({
+        antialias: accelerated,
+        alpha: true,
+        powerPreference: gpuPreference,
+        preserveDrawingBuffer: true,
+      });
     } catch {
       return;
     }
     renderer.outputColorSpace = SRGBColorSpace;
-    renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
+    renderer.setPixelRatio(accelerated ? Math.min(2, window.devicePixelRatio || 1) : 1);
     holder.append(renderer.domElement);
 
     const scene = new Scene();
@@ -167,10 +178,11 @@ export function VoxelPreview({ plan, label, shaded }: VoxelPreviewProps) {
       state.geometries.cube.dispose();
       state.geometries.plate.dispose();
       renderer.dispose();
+      renderer.forceContextLoss();
       renderer.domElement.remove();
       stateRef.current = null;
     };
-  }, []);
+  }, [accelerated, gpuPreference]);
 
   // Rebuild the instances whenever the plan does.
   useEffect(() => {
@@ -231,7 +243,7 @@ export function VoxelPreview({ plan, label, shaded }: VoxelPreviewProps) {
       (low[2] + high[2]) / 2,
     );
     state.radius = Math.max(0.5, Math.hypot(high[0] - low[0], high[1] - low[1], high[2] - low[2]) / 2);
-  }, [plan, shaded]);
+  }, [accelerated, gpuPreference, plan, shaded]);
 
   /** Drag to orbit: the one interaction a silhouette check actually needs. */
   useEffect(() => {

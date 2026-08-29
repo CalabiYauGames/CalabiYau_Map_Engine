@@ -33,6 +33,25 @@ export interface GpuReport {
 }
 
 /**
+ * The adapter policies WebGL lets a page request.
+ *
+ * They are preferences rather than stable hardware ids: the browser and the
+ * operating system make the final choice. Probing each one shows whether this
+ * browser currently resolves the policies to distinct adapters.
+ */
+export const GPU_PREFERENCES = ["default", "high-performance", "low-power"] as const;
+export type GpuPreference = (typeof GPU_PREFERENCES)[number];
+
+export interface GpuPreferenceOption {
+  preference: GpuPreference;
+  report: GpuReport;
+}
+
+export function isGpuPreference(value: unknown): value is GpuPreference {
+  return typeof value === "string" && (GPU_PREFERENCES as readonly string[]).includes(value);
+}
+
+/**
  * Adapter names that mean "the CPU is drawing this".
  *
  * SwiftShader is Chrome's and Edge's fallback (and `SwANGLE` is Safari's),
@@ -42,13 +61,15 @@ export interface GpuReport {
  */
 const SOFTWARE_ADAPTER = /swiftshader|swangle|llvmpipe|softpipe|software (?:adapter|rasterizer)|basic render/i;
 
-const CONTEXT_ATTRIBUTES: WebGLContextAttributes = {
-  alpha: false,
-  antialias: false,
-  depth: false,
-  stencil: false,
-  powerPreference: "high-performance",
-};
+function contextAttributes(powerPreference: GpuPreference): WebGLContextAttributes {
+  return {
+    alpha: false,
+    antialias: false,
+    depth: false,
+    stencil: false,
+    powerPreference,
+  };
+}
 
 const CANNOT_ACCELERATE_REMEDY =
   "请在浏览器设置中开启「使用图形加速功能」（chrome://settings/system 或 edge://settings/system）并重启浏览器；若仍未生效，请更新显卡驱动。远程桌面与虚拟机通常也无法提供硬件加速。";
@@ -91,8 +112,12 @@ function releaseContext(gl: WebGL2RenderingContext): void {
  * library decides which cooked formats to decompress while the viewport is
  * still empty -- so they cannot borrow the renderer's own context.
  */
-export function withProbeContext<T>(read: (gl: WebGL2RenderingContext) => T, fallback: T): T {
-  const gl = probeContext(CONTEXT_ATTRIBUTES);
+export function withProbeContext<T>(
+  read: (gl: WebGL2RenderingContext) => T,
+  fallback: T,
+  powerPreference: GpuPreference = "high-performance",
+): T {
+  const gl = probeContext(contextAttributes(powerPreference));
   if (!gl) return fallback;
   try {
     return read(gl);
@@ -101,7 +126,7 @@ export function withProbeContext<T>(read: (gl: WebGL2RenderingContext) => T, fal
   }
 }
 
-function readAdapter(gl: WebGL2RenderingContext): string | null {
+function readAdapter(gl: WebGLRenderingContext | WebGL2RenderingContext): string | null {
   try {
     const debug = gl.getExtension("WEBGL_debug_renderer_info");
     const name = debug
@@ -113,21 +138,7 @@ function readAdapter(gl: WebGL2RenderingContext): string | null {
   }
 }
 
-function inspect(): GpuReport {
-  // The browser's own verdict first. Chrome returns null here, rather than a
-  // context, precisely when it would have to fall back to SwiftShader.
-  let caveat = false;
-  let gl = probeContext({ ...CONTEXT_ATTRIBUTES, failIfMajorPerformanceCaveat: true });
-  if (!gl) {
-    caveat = true;
-    // A failed `getContext` creates no context, so the canvas that call was made
-    // on is spent; this one starts fresh with the constraint relaxed.
-    gl = probeContext(CONTEXT_ATTRIBUTES);
-  }
-  if (!gl) return UNAVAILABLE;
-  const adapter = readAdapter(gl);
-  releaseContext(gl);
-
+function classifyAdapter(adapter: string | null, caveat: boolean): GpuReport {
   const software = caveat || (adapter !== null && SOFTWARE_ADAPTER.test(adapter));
   if (!software) return { status: "hardware", adapter, reason: null, remedy: null };
   return {
@@ -138,25 +149,57 @@ function inspect(): GpuReport {
   };
 }
 
-let cached: GpuReport | null = null;
+/** Inspect the context that is actually attached to a live renderer. */
+export function gpuReportFromContext(gl: WebGLRenderingContext | WebGL2RenderingContext): GpuReport {
+  return classifyAdapter(readAdapter(gl), false);
+}
+
+function inspect(powerPreference: GpuPreference): GpuReport {
+  const attributes = contextAttributes(powerPreference);
+  // The browser's own verdict first. Chrome returns null here, rather than a
+  // context, precisely when it would have to fall back to SwiftShader.
+  let caveat = false;
+  let gl = probeContext({ ...attributes, failIfMajorPerformanceCaveat: true });
+  if (!gl) {
+    caveat = true;
+    // A failed `getContext` creates no context, so the canvas that call was made
+    // on is spent; this one starts fresh with the constraint relaxed.
+    gl = probeContext(attributes);
+  }
+  if (!gl) return UNAVAILABLE;
+  const adapter = readAdapter(gl);
+  releaseContext(gl);
+  return classifyAdapter(adapter, caveat);
+}
+
+const cached = new Map<GpuPreference, GpuReport>();
 
 /**
  * The verdict, probed once per page.
  *
- * Hardware acceleration cannot change without restarting the browser, and the
- * probe costs a context creation, so the first answer is the only one.
+ * Hardware acceleration cannot change without restarting the browser, and a
+ * policy is resolved when its context is created. Each policy is therefore
+ * probed once and cached independently.
  */
-export function gpuReport(): GpuReport {
-  cached ??= inspect();
-  return cached;
+export function gpuReport(powerPreference: GpuPreference = "high-performance"): GpuReport {
+  const known = cached.get(powerPreference);
+  if (known) return known;
+  const report = inspect(powerPreference);
+  cached.set(powerPreference, report);
+  return report;
 }
 
 /** Whether the "GPU 加速" preference can be honoured at all. */
-export function gpuAccelerationAvailable(): boolean {
-  return gpuReport().status === "hardware";
+export function gpuAccelerationAvailable(powerPreference: GpuPreference = "high-performance"): boolean {
+  return gpuReport(powerPreference).status === "hardware";
+}
+
+/** The adapters the browser actually returns for every selectable policy. */
+export function gpuPreferenceOptions(): readonly GpuPreferenceOption[] {
+  return GPU_PREFERENCES.map((preference) => ({ preference, report: gpuReport(preference) }));
 }
 
 /** Forget the cached verdict. Tests only. */
 export function resetGpuReport(): void {
-  cached = null;
+  cached.clear();
 }

@@ -1,6 +1,7 @@
 import { ClampToEdgeWrapping, type Texture } from "three";
 import { requestBuffer, requestJson } from "./client";
-import { availableFormats, averageOf, facesOf, outOfRange, textureFrom } from "./compressedTexture";
+import type { GpuPreference } from "../scene/gpuSupport";
+import { averageOf, facesOf, outOfRange, switchSafeFormats, textureFrom } from "./compressedTexture";
 import { failureFrom, invalid, isAbort, loaded, REVALIDATE, versionMismatch, type ArtifactResult } from "./artifact";
 import type { EnvironmentGroundPreset, EnvironmentLibraryIndex, EnvironmentSkyPreset } from "./contracts";
 import { sha256Hex } from "./sha256";
@@ -40,7 +41,7 @@ export interface EnvironmentLibrary {
    * `map` slot uploads as nothing at all.
    */
   cubesByPath: Map<string, Texture>;
-  /** Formats the index asked for that this browser cannot sample. */
+  /** Formats not shared by every selectable GPU policy. */
   unsupportedFormats: string[];
 }
 
@@ -58,7 +59,10 @@ function hasPresets(index: EnvironmentLibraryIndex | null): boolean {
  * edge for everything below and relies on the clamp to hold the horizon row
  * there. Wrapping instead would fold the zenith back under the map.
  */
-export async function loadEnvironmentLibrary(signal?: AbortSignal): Promise<ArtifactResult<EnvironmentLibrary>> {
+export async function loadEnvironmentLibrary(
+  signal?: AbortSignal,
+  gpuPreference: GpuPreference = "high-performance",
+): Promise<ArtifactResult<EnvironmentLibrary>> {
   try {
     const index = await requestJson<EnvironmentLibraryIndex>(ENVIRONMENT_INDEX_URL, REVALIDATE, signal);
     if (index?.schemaVersion !== SCHEMA_VERSION) {
@@ -83,7 +87,7 @@ export async function loadEnvironmentLibrary(signal?: AbortSignal): Promise<Arti
     }
 
     const panoramas = new Set(index.skies.map((sky) => sky.panorama));
-    const available = availableFormats();
+    const available = switchSafeFormats(gpuPreference);
     const byPath = new Map<string, Texture>();
     const cubesByPath = new Map<string, Texture>();
     const averageByPath = new Map<string, [number, number, number]>();

@@ -1,6 +1,7 @@
 import { type Texture } from "three";
 import { requestBuffer, requestJson } from "./client";
-import { availableFormats, averageOf, outOfRange, textureFrom } from "./compressedTexture";
+import type { GpuPreference } from "../scene/gpuSupport";
+import { averageOf, outOfRange, switchSafeFormats, textureFrom } from "./compressedTexture";
 import { failureFrom, invalid, isAbort, loaded, REVALIDATE, versionMismatch, type ArtifactResult } from "./artifact";
 import type { TextureLibraryIndex } from "./contracts";
 import { sha256Hex } from "./sha256";
@@ -20,7 +21,7 @@ export interface TextureLibrary {
    * scene exists. Paths whose texture ships no average are simply absent.
    */
   averageByPath: Map<string, [number, number, number]>;
-  /** Formats the index asked for that this browser cannot sample. */
+  /** Formats not shared by every selectable GPU policy. */
   unsupportedFormats: string[];
 }
 
@@ -31,7 +32,10 @@ export interface TextureLibrary {
  * surface keeps its paint colour on white, which is what the viewer showed
  * before textures existed.
  */
-export async function loadTextureLibrary(signal?: AbortSignal): Promise<ArtifactResult<TextureLibrary>> {
+export async function loadTextureLibrary(
+  signal?: AbortSignal,
+  gpuPreference: GpuPreference = "high-performance",
+): Promise<ArtifactResult<TextureLibrary>> {
   try {
     const index = await requestJson<TextureLibraryIndex>(TEXTURE_INDEX_URL, REVALIDATE, signal);
     if (index?.schemaVersion !== 4) return invalid(versionMismatch("贴图库", index, 4, "textures"));
@@ -54,7 +58,7 @@ export async function loadTextureLibrary(signal?: AbortSignal): Promise<Artifact
       if (mismatched) return invalid(`贴图库索引中 ${mismatched} 的分级范围超出数据长度`);
     }
 
-    const available = availableFormats();
+    const available = switchSafeFormats(gpuPreference);
     const byPath = new Map<string, Texture>();
     const averageByPath = new Map<string, [number, number, number]>();
     const unsupported = new Set<string>();

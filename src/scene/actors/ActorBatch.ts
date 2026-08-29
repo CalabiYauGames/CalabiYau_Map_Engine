@@ -333,6 +333,10 @@ export class ActorBatch {
   private chunks: ActorChunkRange[] = [];
   /** Exact layer bounds captured once after the batch is built. */
   private readonly builtBounds = new Box3().makeEmpty();
+  /** Whole-batch translation used by cached placement previews. */
+  private readonly sceneOffset = new Vector3();
+  private readonly sceneOffsetMatrix = new Matrix4();
+  private readonly offsetChunkBounds = new Box3();
   private instances = 0;
   private assets = 0;
   private markers = 0;
@@ -643,6 +647,7 @@ export class ActorBatch {
     const layer = this.layerOf(mesh);
     if (!layer || instanceId < 0 || instanceId >= layer.recordIndexes.length) return null;
     layer.mesh.getMatrixAt(instanceId, target);
+    target.premultiply(this.sceneOffsetMatrix);
     return target;
   }
 
@@ -650,7 +655,20 @@ export class ActorBatch {
   worldBounds(): Box3 | null {
     // Return a copy so callers cannot corrupt the cache shared by shadow fitting
     // and camera framing.
-    return this.builtBounds.isEmpty() ? null : this.builtBounds.clone();
+    return this.builtBounds.isEmpty() ? null : this.builtBounds.clone().translate(this.sceneOffset);
+  }
+
+  /** Move the complete batch without rewriting any per-instance matrices. */
+  setSceneOffset(offset: readonly [number, number, number]): void {
+    const [x, y, z] = offset;
+    if (this.sceneOffset.x === x && this.sceneOffset.y === y && this.sceneOffset.z === z) return;
+    this.sceneOffset.set(x, y, z);
+    this.sceneOffsetMatrix.makeTranslation(x, y, z);
+    for (const layer of this.layers) {
+      layer.mesh.position.copy(this.sceneOffset);
+      layer.mesh.updateMatrixWorld(true);
+    }
+    this.cullingReady = false;
   }
 
   /**
@@ -686,7 +704,9 @@ export class ActorBatch {
     this.frustum.setFromProjectionMatrix(this.viewProjection);
     let visible = 0;
     for (let chunkIndex = 0; chunkIndex < this.chunks.length; chunkIndex += 1) {
-      const inside = this.frustum.intersectsBox(this.chunks[chunkIndex].bounds);
+      const inside = this.frustum.intersectsBox(
+        this.offsetChunkBounds.copy(this.chunks[chunkIndex].bounds).translate(this.sceneOffset),
+      );
       if (inside) visible += 1;
       if (inside === (this.chunkVisible[chunkIndex] === 1)) continue;
       this.chunkVisible[chunkIndex] = inside ? 1 : 0;
@@ -727,7 +747,9 @@ export class ActorBatch {
 
   /** Show every record, or only the leading records that remain meaningful. */
   showRecordPrefix(count: number | null): void {
-    this.recordPrefix = count === null ? null : Math.max(0, Math.floor(count));
+    const next = count === null ? null : Math.max(0, Math.floor(count));
+    if (this.recordPrefix === next) return;
+    this.recordPrefix = next;
     for (const layer of this.layers) {
       layer.mesh.visible = this.recordPrefix === null || this.recordPrefix > 0;
       for (let instanceId = 0; instanceId < layer.recordIndexes.length; instanceId += 1) {
@@ -843,6 +865,7 @@ export class ActorBatch {
       const local = this.localBounds.get(layer.assetKeys[instanceId]);
       if (!local || local.isEmpty()) continue;
       layer.mesh.getMatrixAt(instanceId, boundsMatrix);
+      boundsMatrix.premultiply(this.sceneOffsetMatrix);
       target.union(boundsBox.copy(local).applyMatrix4(boundsMatrix));
     }
     return !target.isEmpty();
@@ -868,6 +891,7 @@ export class ActorBatch {
       const local = this.localBounds.get(layer.assetKeys[instanceId]);
       if (!local || local.isEmpty()) continue;
       layer.mesh.getMatrixAt(instanceId, boundsMatrix);
+      boundsMatrix.premultiply(this.sceneOffsetMatrix);
       target.union(boundsBox.copy(local).applyMatrix4(boundsMatrix));
     }
     return !target.isEmpty();
@@ -921,6 +945,8 @@ export class ActorBatch {
     this.chunks = [];
     this.cullingReady = false;
     this.builtBounds.makeEmpty();
+    this.sceneOffset.set(0, 0, 0);
+    this.sceneOffsetMatrix.identity();
     this.chunkVisible = new Uint8Array(0);
     this.recordPrefix = null;
     this.visible = 0;

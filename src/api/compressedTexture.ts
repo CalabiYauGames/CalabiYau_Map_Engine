@@ -18,7 +18,7 @@ import {
   type CompressedPixelFormat,
   type Texture,
 } from "three";
-import { withProbeContext } from "../scene/gpuSupport";
+import { GPU_PREFERENCES, withProbeContext, type GpuPreference } from "../scene/gpuSupport";
 import type { TextureLibraryEntry } from "./contracts";
 
 /**
@@ -88,14 +88,43 @@ export function supportedFormats(gl: WebGL2RenderingContext | WebGLRenderingCont
   return supported;
 }
 
+/** The answer from one policy's throwaway context. */
+export function availableFormats(powerPreference: GpuPreference = "high-performance"): Set<string> {
+  return withProbeContext(supportedFormats, new Set<string>(), powerPreference);
+}
+
 /**
- * The same answer, asked of a context that hands itself straight back.
+ * Formats that survive a switch between every renderer policy.
  *
- * The viewport's own renderer does not exist yet at boot, and a probe context
- * left alive counts against the page's context budget for the whole session.
+ * Texture objects outlive the renderer when the user changes GPU, so three.js
+ * uploads their same cooked blocks into the replacement context. Keeping a
+ * format supported only by the initial adapter would make that upload fail on
+ * a less capable one; filtering to the intersection avoids rebuilding both
+ * libraries and every material that refers to them.
+ *
+ * The likely initial policy is probed first. A failed probe is deliberately an
+ * empty set rather than something to skip: it cannot prove that a later live
+ * renderer will also fail, so retaining a compressed format would not be safe.
+ * Every successful probe hands its context straight back so this does not use
+ * up the browser's small live-context budget.
  */
-export function availableFormats(): Set<string> {
-  return withProbeContext(supportedFormats, new Set<string>());
+export function switchSafeFormats(preferredFirst: GpuPreference = "high-performance"): Set<string> {
+  const preferences: readonly GpuPreference[] = [
+    preferredFirst,
+    ...GPU_PREFERENCES.filter((preference) => preference !== preferredFirst),
+  ];
+  let available: Set<string> | null = null;
+  for (const preference of preferences) {
+    const formats = availableFormats(preference);
+    if (available === null) {
+      available = formats;
+      continue;
+    }
+    for (const format of available) {
+      if (!formats.has(format)) available.delete(format);
+    }
+  }
+  return available ?? new Set<string>();
 }
 
 /**

@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
+import { isGpuPreference, type GpuPreference } from "../scene/gpuSupport";
 
 /**
  * Durable viewer preferences.
@@ -24,13 +25,15 @@ export interface ViewerSettings {
   showAxes: boolean;
   /** Viewport clear colour as `#rrggbb`. */
   backgroundColor: string;
+  /** Which class of adapter WebGL should request when it creates a context. */
+  gpuPreference: GpuPreference;
   /**
    * Draw with the GPU, at the quality a GPU affords.
    *
-   * On, the context is asked for the high-performance adapter and the passes
-   * that only a GPU can afford -- multisampling, bloom, anisotropic filtering,
-   * a pixel ratio above one -- are allowed to run. Off is a compatibility mode:
-   * the low-power adapter, one sample, one pixel per pixel, no post chain.
+   * On, the context uses `gpuPreference` and the passes that only a GPU can
+   * afford -- multisampling, bloom, anisotropic filtering, a pixel ratio above
+   * one -- are allowed to run. Off is a compatibility mode: the low-power
+   * adapter, one sample, one pixel per pixel, no post chain.
    *
    * It is also the one preference the machine can veto. When the browser is
    * rasterising in software there is no adapter to ask for, so the flag stays
@@ -207,6 +210,7 @@ export const DEFAULT_SETTINGS: ViewerSettings = {
   fieldOfView: 58,
   showAxes: true,
   backgroundColor: "#101820",
+  gpuPreference: "high-performance",
   gpuAcceleration: true,
   gameRendering: true,
   shadowResolution: 0,
@@ -304,6 +308,10 @@ function hexColor(value: unknown): string {
   return typeof value === "string" && HEX_COLOR.test(value) ? value.toLowerCase() : DEFAULT_SETTINGS.backgroundColor;
 }
 
+function gpuPreference(value: unknown): GpuPreference {
+  return isGpuPreference(value) ? value : DEFAULT_SETTINGS.gpuPreference;
+}
+
 /**
  * Coerce an arbitrary payload into settings the renderer will accept.
  *
@@ -322,6 +330,7 @@ export function sanitizeSettings(value: unknown): ViewerSettings {
     fieldOfView: clampNumeric("fieldOfView", raw.fieldOfView),
     showAxes: flag(raw.showAxes, DEFAULT_SETTINGS.showAxes),
     backgroundColor: hexColor(raw.backgroundColor),
+    gpuPreference: gpuPreference(raw.gpuPreference),
     gpuAcceleration: flag(raw.gpuAcceleration, DEFAULT_SETTINGS.gpuAcceleration),
     gameRendering: flag(raw.gameRendering, DEFAULT_SETTINGS.gameRendering),
     shadowResolution: choice("shadowResolution", raw.shadowResolution),

@@ -1,5 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { gpuAccelerationAvailable, gpuReport, resetGpuReport, withProbeContext } from "../scene/gpuSupport";
+import {
+  gpuAccelerationAvailable,
+  gpuPreferenceOptions,
+  gpuReport,
+  gpuReportFromContext,
+  resetGpuReport,
+  withProbeContext,
+  type GpuPreference,
+} from "../scene/gpuSupport";
 
 const UNMASKED_RENDERER = 0x9246;
 
@@ -13,13 +21,22 @@ interface FakeContext {
  * would: `null` when the caveat flag is set and the machine has no GPU behind
  * the browser, and an object naming the adapter otherwise.
  */
-function stubCanvas(options: { adapter: string | null; caveat?: boolean; contexts?: FakeContext[]; debugExtension?: boolean }) {
+function stubCanvas(options: {
+  adapter: string | null | Partial<Record<GpuPreference, string | null>>;
+  caveat?: boolean;
+  contexts?: FakeContext[];
+  debugExtension?: boolean;
+}) {
   const contexts = options.contexts ?? [];
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(((
     _type: string,
     attributes?: WebGLContextAttributes,
   ) => {
-    if (options.adapter === null) return null;
+    const preference = attributes?.powerPreference ?? "default";
+    const adapter = typeof options.adapter === "object" && options.adapter !== null
+      ? options.adapter[preference] ?? null
+      : options.adapter;
+    if (adapter === null) return null;
     if (attributes?.failIfMajorPerformanceCaveat && options.caveat) return null;
     const context: FakeContext = { attributes, lost: false };
     contexts.push(context);
@@ -32,7 +49,7 @@ function stubCanvas(options: { adapter: string | null; caveat?: boolean; context
         }
         return null;
       },
-      getParameter: () => options.adapter,
+      getParameter: () => adapter,
     };
   }) as typeof HTMLCanvasElement.prototype.getContext);
   return contexts;
@@ -52,6 +69,20 @@ describe("gpu probe", () => {
     expect(report.reason).toBeNull();
     expect(report.remedy).toBeNull();
     expect(gpuAccelerationAvailable()).toBe(true);
+  });
+
+  it("reports the adapter from a live renderer context without another probe", () => {
+    const gl = {
+      RENDERER: 0x1f01,
+      getExtension: (name: string) => name === "WEBGL_debug_renderer_info"
+        ? { UNMASKED_RENDERER_WEBGL: UNMASKED_RENDERER }
+        : null,
+      getParameter: () => "ANGLE (NVIDIA, NVIDIA GeForce RTX 4070, D3D11)",
+    } as unknown as WebGL2RenderingContext;
+    expect(gpuReportFromContext(gl)).toMatchObject({
+      status: "hardware",
+      adapter: "ANGLE (NVIDIA, NVIDIA GeForce RTX 4070, D3D11)",
+    });
   });
 
   // The case the setting exists for: WebGL works, so nothing errors, but every
@@ -102,6 +133,35 @@ describe("gpu probe", () => {
     const first = gpuReport();
     expect(gpuReport()).toBe(first);
     expect(contexts).toHaveLength(1);
+  });
+
+  it("passes the selected adapter preference into the probe", () => {
+    const contexts = stubCanvas({ adapter: "Intel(R) Iris(R) Xe Graphics", contexts: [] });
+    gpuReport("low-power");
+    expect(contexts[0]?.attributes?.powerPreference).toBe("low-power");
+  });
+
+  it("caches each adapter preference independently", () => {
+    const contexts = stubCanvas({ adapter: "Generic GPU", contexts: [] });
+    const high = gpuReport("high-performance");
+    expect(gpuReport("high-performance")).toBe(high);
+    gpuReport("low-power");
+    expect(contexts).toHaveLength(2);
+  });
+
+  it("reports the adapter resolved for every selectable policy", () => {
+    stubCanvas({
+      adapter: {
+        default: "AMD Radeon 610M",
+        "high-performance": "NVIDIA GeForce RTX 4070",
+        "low-power": "AMD Radeon 610M",
+      },
+    });
+    expect(gpuPreferenceOptions().map(({ preference, report }) => [preference, report.adapter])).toEqual([
+      ["default", "AMD Radeon 610M"],
+      ["high-performance", "NVIDIA GeForce RTX 4070"],
+      ["low-power", "AMD Radeon 610M"],
+    ]);
   });
 
   it("hands back the fallback when a probe context cannot be created", () => {

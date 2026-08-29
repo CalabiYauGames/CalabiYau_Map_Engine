@@ -44,6 +44,7 @@ describe("viewer settings", () => {
       showAxes: 1,
       frameOnLoad: null,
       gpuAcceleration: "yes",
+      gpuPreference: "fastest",
     });
     expect(repaired.moveSpeed).toBe(DEFAULT_SETTINGS.moveSpeed);
     expect(repaired.fieldOfView).toBe(DEFAULT_SETTINGS.fieldOfView);
@@ -51,6 +52,7 @@ describe("viewer settings", () => {
     expect(repaired.showAxes).toBe(DEFAULT_SETTINGS.showAxes);
     expect(repaired.frameOnLoad).toBe(DEFAULT_SETTINGS.frameOnLoad);
     expect(repaired.gpuAcceleration).toBe(DEFAULT_SETTINGS.gpuAcceleration);
+    expect(repaired.gpuPreference).toBe(DEFAULT_SETTINGS.gpuPreference);
   });
 
   // Everything a GPU is asked to pay for hangs off this one flag, and a payload
@@ -59,6 +61,15 @@ describe("viewer settings", () => {
     expect(DEFAULT_SETTINGS.gpuAcceleration).toBe(true);
     expect(sanitizeSettings({ moveSpeed: 30 }).gpuAcceleration).toBe(true);
     expect(sanitizeSettings({ gpuAcceleration: false }).gpuAcceleration).toBe(false);
+  });
+
+  it("keeps only the GPU adapter policies WebGL accepts", () => {
+    expect(DEFAULT_SETTINGS.gpuPreference).toBe("high-performance");
+    expect(sanitizeSettings({ gpuPreference: "default" }).gpuPreference).toBe("default");
+    expect(sanitizeSettings({ gpuPreference: "low-power" }).gpuPreference).toBe("low-power");
+    expect(sanitizeSettings({ gpuPreference: "high-performance" }).gpuPreference).toBe("high-performance");
+    expect(sanitizeSettings({ gpuPreference: "NVIDIA GeForce RTX 4070" }).gpuPreference)
+      .toBe(DEFAULT_SETTINGS.gpuPreference);
   });
 
   it("uses the requested default render settings", () => {
@@ -185,7 +196,12 @@ describe("settings store", () => {
   });
 
   it("restores every field on reset", () => {
-    useSettingsStore.getState().patch({ moveSpeed: 100, showAxes: false, backgroundColor: "#ffffff" });
+    useSettingsStore.getState().patch({
+      moveSpeed: 100,
+      showAxes: false,
+      backgroundColor: "#ffffff",
+      gpuPreference: "low-power",
+    });
     useSettingsStore.getState().reset();
     expect(useSettingsStore.getState().settings).toEqual(DEFAULT_SETTINGS);
   });

@@ -398,6 +398,62 @@ describe("SceneController render invalidation integration", () => {
     expect(harness.updateDepthPass).toHaveBeenCalledOnce();
   });
 
+  it("keeps standalone Prefab actors in the immediate overlay even when they are voxel eligible", () => {
+    const controller = Object.create(SceneController.prototype) as ControllerInternals;
+    const staged = actor(-1, [4, 2, 7]);
+    const resetEdits = vi.fn();
+    const voxelHas = vi.fn(() => true);
+    const upsert = vi.fn();
+    const rebuildFreeActorIndexes = vi.fn();
+    Object.assign(controller, {
+      prefabStageActive: true,
+      overlaySession: null,
+      overlayRevisions: { actors: 0, selection: 0, links: 0, header: 0 },
+      overlayActorIds: new Map(),
+      overlay: { clear: vi.fn(), upsert },
+      voxels: { resetEdits, has: voxelHas },
+      actors: { setHiddenRecords: vi.fn() },
+      sourceFreeActorIds: new Set([10, 11, 12]),
+      rebuildFreeActorIndexes,
+      invalidation: new RenderInvalidation(),
+      updateDepthPass: vi.fn(),
+      invalidateHover: vi.fn(),
+    });
+
+    expect(controller.resetEditOverlay(
+      9,
+      { actors: 1, selection: 0, links: 0, header: 0 },
+      [staged],
+      [],
+    )).toBe(true);
+
+    expect(resetEdits).toHaveBeenCalledWith([], []);
+    expect(voxelHas).not.toHaveBeenCalled();
+    expect(upsert).toHaveBeenCalledWith(staged);
+    expect(rebuildFreeActorIndexes).toHaveBeenCalledOnce();
+    expect([...(rebuildFreeActorIndexes.mock.calls[0][0] as Set<number>)]).toEqual([-1]);
+  });
+
+  it("keeps standalone Prefab deltas out of the voxel worker", () => {
+    const before = actor(-1, [1, 1, 1], [255, 255, 255]);
+    const after = actor(-1, [2, 1, 1], [100, 120, 140]);
+    const delta = makeRenderDelta(
+      7,
+      { actors: 0, selection: 0, links: 0, header: 0 },
+      { actors: 1, selection: 0, links: 0, header: 0 },
+      { actors: [actorRenderChange(-1, before, after)!] },
+    );
+    const harness = editHarness(true);
+    harness.controller.prefabStageActive = true;
+
+    expect(harness.controller.applyEditDelta(delta)).toBe(true);
+    expect(harness.controller.voxels.applyChanges).not.toHaveBeenCalled();
+    expect(harness.controller.voxels.has).not.toHaveBeenCalled();
+    expect(harness.controller.overlay.upsert).toHaveBeenCalledWith(after);
+    expect(harness.controller.invalidation.revisions.geometry).toBe(1);
+    expect(harness.updateDepthPass).toHaveBeenCalledOnce();
+  });
+
   it("contains a failed voxel reset before mutating the ordinary overlay", () => {
     const controller = Object.create(SceneController.prototype) as ControllerInternals;
     const clear = vi.fn();
