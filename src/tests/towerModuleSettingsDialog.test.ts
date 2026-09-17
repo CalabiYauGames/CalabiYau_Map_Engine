@@ -18,6 +18,7 @@ import {
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const roots: Root[] = [];
+const NEW_CARD_IDS = [900039, 900040, 900041, 900042, 900043, 900045] as const;
 
 function mount(overrides: Partial<TowerModuleSettingsDialogProps> = {}) {
   const holder = document.body.appendChild(document.createElement("div"));
@@ -94,7 +95,9 @@ afterEach(() => {
 describe("push-tower module settings dialog", () => {
   it("renders four accessible tabs and every card including random ID 0", () => {
     useViewerStore.setState({
-      iconLibrary: { urlById: new Map([[900038, "/artifacts/icon-v1/900038.png"]]) },
+      iconLibrary: {
+        urlById: new Map([900038, ...NEW_CARD_IDS].map((id) => [id, `/artifacts/icon-v1/${id}.png`])),
+      },
     });
     const { holder } = mount({ initial: null });
 
@@ -103,7 +106,7 @@ describe("push-tower module settings dialog", () => {
     expect(holder.querySelectorAll('[role="tab"]')).toHaveLength(4);
     expect(holder.querySelector('[data-mosa-tab="spending"]')?.getAttribute("aria-selected")).toBe("true");
     expect(holder.querySelector('[data-mosa-panel="spending"]')).not.toBeNull();
-    expect(holder.querySelectorAll("[data-mosa-card-id]")).toHaveLength(39);
+    expect(holder.querySelectorAll("[data-mosa-card-id]")).toHaveLength(45);
     expect(holder.querySelector('[data-mosa-card-id="0"]')?.textContent).toContain("随机卡牌");
     expect(holder.querySelector('[data-mosa-card-id="900038"]')?.textContent).toContain("吸血枪");
     expect(holder.querySelector('[data-mosa-card-id="900038"] img')?.getAttribute("src"))
@@ -112,7 +115,65 @@ describe("push-tower module settings dialog", () => {
     expect(holder.querySelector('[data-mosa-card-id="900037"] .mosa-card-icon.is-missing')).not.toBeNull();
     expect(holder.querySelector('[data-mosa-card-id="0"] .mosa-card-icon.is-random')).not.toBeNull();
     expect(holder.textContent).toContain("主副武器射击可以回血7%");
+    for (const id of NEW_CARD_IDS) {
+      const row = holder.querySelector(`[data-mosa-card-id="${id}"]`);
+      expect(row?.querySelector("img")?.getAttribute("src")).toBe(`/artifacts/icon-v1/${id}.png`);
+      expect(row?.querySelector<HTMLInputElement>('input[type="checkbox"]')?.checked).toBe(true);
+    }
+    expect(holder.querySelector('[data-mosa-card-id="900044"]')).toBeNull();
     expect(holder.textContent).not.toMatch(/\{\s*\d*\s*\}/);
+  });
+
+  it("offers new cards on legacy maps without silently enabling or repricing anything", () => {
+    const initial = createDefaultMosaSettings();
+    initial.prices = initial.prices.filter((entry) => entry.cardId <= 900038);
+    initial.prices[0].price = 640;
+    initial.prices.push({ cardId: 900044, price: 830 });
+    initial.trailing = [0x7f80_0001, 0xffff_ffff];
+    const original = encodeMosaSettings(initial);
+    const onApply = vi.fn();
+    const { holder } = mount({ initial, onApply });
+
+    for (const id of NEW_CARD_IDS) {
+      const row = holder.querySelector(`[data-mosa-card-id="${id}"]`);
+      expect(row).not.toBeNull();
+      expect(row?.querySelector<HTMLInputElement>('input[type="checkbox"]')?.checked).toBe(false);
+    }
+    click(button(holder, "应用"));
+    expect(encodeMosaSettings(appliedSettings(onApply))).toEqual(original);
+  });
+
+  it("finds, enables, and prices the new cards on a legacy map", () => {
+    const initial = createDefaultMosaSettings();
+    initial.prices = initial.prices.filter((entry) => entry.cardId <= 900038);
+    initial.prices.push({ cardId: 900044, price: 830 });
+    initial.trailing = [0x7f80_0001];
+    const onApply = vi.fn();
+    const { holder } = mount({ initial, onApply });
+    const search = holder.querySelector<HTMLInputElement>('input[aria-label="按名称或卡牌 ID 筛选"]')!;
+
+    setText(search, "打击");
+    expect(holder.querySelectorAll("[data-mosa-card-id]")).toHaveLength(3);
+    click(button(holder, "全选当前筛选"));
+    click(button(holder, "批量启用"));
+    setNumber(numberInput(holder, "批量价格"), 465);
+    click(button(holder, "应用批量价格"));
+    setText(search, "900045");
+    expect(holder.querySelectorAll("[data-mosa-card-id]")).toHaveLength(1);
+    expect(numberInput(holder, "背刺高手价格").valueAsNumber).toBe(1000);
+    click(holder.querySelector('input[aria-label="启用背刺高手"]'));
+    setNumber(numberInput(holder, "背刺高手价格"), 1250);
+    click(button(holder, "应用"));
+
+    const applied = appliedSettings(onApply);
+    expect(applied.prices.slice(0, initial.prices.length)).toEqual(initial.prices);
+    expect(applied.prices.slice(initial.prices.length)).toEqual([
+      { cardId: 900039, price: 470 },
+      { cardId: 900040, price: 470 },
+      { cardId: 900041, price: 470 },
+      { cardId: 900045, price: 1250 },
+    ]);
+    expect(applied.trailing).toEqual(initial.trailing);
   });
 
   it("filters cards by name, ID, rarity, and enabled state while selecting visible rows", () => {
@@ -132,10 +193,10 @@ describe("push-tower module settings dialog", () => {
 
     setText(search, "");
     setSelect(rarity, "blue");
-    expect(holder.querySelectorAll("[data-mosa-card-id]")).toHaveLength(3);
+    expect(holder.querySelectorAll("[data-mosa-card-id]")).toHaveLength(7);
     click(button(holder, "全选当前筛选"));
-    expect(holder.querySelectorAll<HTMLInputElement>('input[aria-label^="选择"][aria-label$="用于批量操作"]:checked')).toHaveLength(3);
-    expect(holder.querySelector(".mosa-card-filter-count")?.textContent).toContain("已选择 3");
+    expect(holder.querySelectorAll<HTMLInputElement>('input[aria-label^="选择"][aria-label$="用于批量操作"]:checked')).toHaveLength(7);
+    expect(holder.querySelector(".mosa-card-filter-count")?.textContent).toContain("已选择 7");
 
     setSelect(state, "disabled");
     expect(holder.querySelectorAll("[data-mosa-card-id]")).toHaveLength(0);
@@ -239,7 +300,7 @@ describe("push-tower module settings dialog", () => {
     ]);
     expect(applied.prices).toContainEqual({ cardId: 777777, price: 80 });
     expect(initial.prices.some((entry) => entry.cardId === 0)).toBe(false);
-    expect(initial.prices.filter((entry) => entry.cardId >= 900001)).toHaveLength(38);
+    expect(initial.prices.filter((entry) => entry.cardId >= 900001)).toHaveLength(44);
   });
 
   it("shows converted attributes and writes their stored values only on apply", () => {

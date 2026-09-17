@@ -52,7 +52,7 @@ describe("MOSA native settings actor", () => {
     const compiled = pack.compile(source, "MOSA settings");
     const { manifest } = compiled.loadedScene;
 
-    expect(initial).toHaveLength(112);
+    expect(initial).toHaveLength(124);
     expect(manifest.customParams).toEqual([{
       index: 0,
       values: initial,
@@ -66,11 +66,11 @@ describe("MOSA native settings actor", () => {
     expect(model.setMosaSettingsParams(initial)).toBe(false);
     expect(model.dirty).toBe(false);
 
-    const changed = updateMosaCardPrice(updateMosaAttribute(
+    const changed = updateMosaCardPrice(updateMosaCardPrice(updateMosaAttribute(
       decodeMosaSettings(initial),
       1,
       750,
-    ), 900001, 640);
+    ), 900001, 640), 900045, 1250);
     const next = encodeMosaSettings(changed);
     expect(model.setMosaSettingsParams(next)).toBe(true);
     expect(model.plan().edited).toEqual([{ index: 0, rawParamBits: next }]);
@@ -85,6 +85,7 @@ describe("MOSA native settings actor", () => {
     expect(raw).toEqual(next);
     expect(decodeMosaSettings(raw).attributes.find((entry) => entry.attributeId === 1)?.value).toBe(750);
     expect(decodeMosaSettings(raw).prices.find((entry) => entry.cardId === 900001)?.price).toBe(640);
+    expect(decodeMosaSettings(raw).prices.find((entry) => entry.cardId === 900045)?.price).toBe(1250);
   });
 
   it("creates the hidden singleton without replacing or overlaying the origin block", () => {

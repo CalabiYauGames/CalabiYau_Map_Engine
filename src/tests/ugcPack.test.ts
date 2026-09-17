@@ -16,6 +16,7 @@ import type {
 } from "../data/compileInWorker";
 import { WASM_PROTOCOL_VERSION, type WasmBuildRequest } from "../data/ugc/wasmProtocol";
 import { ueRotationToQuaternion } from "../editor/transform";
+import { GAME_MODE_OPTIONS } from "../tools/mapSettings";
 import { planBatches, planModel } from "../tools/modelVoxel/planModel";
 import type { SparseVoxels } from "../tools/modelVoxel/voxelize";
 import { loadWasmPack, type WasmPack } from "./wasmPackHarness";
@@ -470,6 +471,38 @@ describe("protected UGC WASM pack", () => {
       addedCount: 0,
       repairedCount: 0,
     });
+  });
+
+  it.each(GAME_MODE_OPTIONS)("preserves mode $value through first-save replay and later edits", ({ value: gameMode }) => {
+    const actors = [compact([1, 2, 0], 112, 10), compact([3, 4, 0], 113, 11)];
+    actors[0].params = [7.5];
+    const links = { pairs: [[10, 11] as [number, number]], groups: [] };
+    const original = pack.build({
+      target: "blank",
+      actors,
+      links,
+      options: { ...OPTIONS, gameMode },
+    });
+    const source = pack.compile(original.bytes, "native import").loadedScene;
+    const replay = pack.build({ target: "edit", sourceBytes: original.bytes, plan: {} });
+    expect(replay.bytes).toEqual(original.bytes);
+    const edited = pack.build({
+      target: "edit",
+      sourceBytes: replay.bytes,
+      plan: { edited: [{ index: 0, color: [12, 34, 56] }] },
+    });
+    const reopened = pack.compile(edited.bytes, "reopened project").loadedScene;
+    expect(reopened.manifest).toMatchObject({
+      gameMode,
+      fileVersion: 7,
+      actorCount: 2,
+      mapSize: OPTIONS.mapSize,
+      links,
+      customParams: [{ index: 0, values: [7.5] }],
+    });
+    expect(readActorRecord(reopened.actors, 1)).toEqual(readActorRecord(source.actors, 1));
+    expectVector(readActorRecord(reopened.actors, 0).color, [12 / 255, 34 / 255, 56 / 255]);
+    expect(pack.compile(original.bytes, "native import").loadedScene.manifest).toEqual(source.manifest);
   });
 
   it("appends actors while retaining the source scene", () => {

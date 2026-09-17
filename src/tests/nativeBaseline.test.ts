@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { sha256Hex } from "../api/sha256";
+import { GAME_MODE_OPTIONS } from "../tools/mapSettings";
 import {
   createNativeBaseline,
   NativeBaselineError,
@@ -7,6 +8,7 @@ import {
   NATIVE_V7_DEFAULT_PROFILE,
   OpaqueNativeBaseline,
   nativeProfileForDataFileVersion,
+  SUPPORTED_NATIVE_PROFILES,
   validateNativeBaseline,
   validateNativeBaselineApplicability,
   validateNativeBaselineSupport,
@@ -150,7 +152,7 @@ describe("opaque NativeBaseline", () => {
     );
     const baseline = new OpaqueNativeBaseline(good, nativeBytes);
     await expectCode(
-      () => validateNativeBaselineApplicability(baseline, { gameMode: 21 }),
+      () => validateNativeBaselineApplicability(baseline, { gameMode: 255 }),
       "NATIVE_GAME_MODE_UNSUPPORTED",
     );
     await expectCode(
@@ -159,6 +161,42 @@ describe("opaque NativeBaseline", () => {
     );
     expect([...baseline.copyBytes()]).toEqual([...nativeBytes]);
   });
+
+  it.each(SUPPORTED_NATIVE_PROFILES)(
+    "accepts every existing map-settings mode with $profileId before the first save",
+    async (profile) => {
+      const good = await descriptorFor();
+      expect([...profile.supportedGameModes].sort((a, b) => a - b))
+        .toEqual(GAME_MODE_OPTIONS.map(({ value }) => value).sort((a, b) => a - b));
+      for (const { value: gameMode } of GAME_MODE_OPTIONS) {
+        const bytes = Uint8Array.of(profile.dataFileVersion, gameMode, 0);
+        const descriptor: NativeBaselineDescriptor = {
+          ...good,
+          source: "imported",
+          profileId: profile.profileId,
+          profileRevision: profile.profileRevision,
+          gameBuildId: profile.gameBuildId,
+          dataFileVersion: profile.dataFileVersion,
+          baseGameMode: gameMode,
+          byteLength: bytes.byteLength,
+          sha256: await sha256Hex(bytes.buffer),
+        };
+        const baseline = new OpaqueNativeBaseline(descriptor, bytes);
+        await expect(validateNativeBaseline(baseline, {
+          parser: (source) => ({
+            dataFileVersion: source[0],
+            gameMode: source[1],
+            actorCount: source[2],
+            parserBuildId: profile.parserBuildId,
+          }),
+          projectSettings: { gameMode },
+        })).resolves.toMatchObject({ dataFileVersion: profile.dataFileVersion, gameMode });
+        expect(baseline.copyBytes()).toEqual(bytes);
+        expect(() => validateNativeBaselineSupport({ ...descriptor, baseGameMode: 255 }))
+          .toThrow(/Native game mode 255 is unsupported/);
+      }
+    },
+  );
 
   it("keeps imported V6 baselines write-capable through the explicit compatibility profile", async () => {
     const good = await descriptorFor();

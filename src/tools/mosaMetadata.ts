@@ -12,7 +12,7 @@ export interface MosaCardMetadata {
   defaultPrice: number;
 }
 
-/** `GameplayCard_Mosa`, in CardId order. */
+/** `GameplayCard_Mosa`, build 808103 (2026-09-16), in CardId order. */
 export const MOSA_CARDS = [
   { cardId: 900001, name: "轻微之速", description: "移速+{0}%", descriptionParams: [5], rarity: "blue", defaultPrice: 300 },
   { cardId: 900002, name: "飘飞之速", description: "飘飞移速+{0}%", descriptionParams: [5], rarity: "purple", defaultPrice: 500 },
@@ -52,6 +52,13 @@ export const MOSA_CARDS = [
   { cardId: 900036, name: "秘法专精", description: "除了主/副/近战武器之外的伤害+{0}%", descriptionParams: [50], rarity: "gold", defaultPrice: 1000 },
   { cardId: 900037, name: "背水一战", description: "每-1%护甲生命值总和，伤害+{0}%", descriptionParams: [2], rarity: "gold", defaultPrice: 1000 },
   { cardId: 900038, name: "吸血枪", description: "主副武器射击可以回血{0}%", descriptionParams: [7], rarity: "gold", defaultPrice: 1000 },
+  { cardId: 900039, name: "断筋打击", description: "主副武器造伤时，使其近战武器攻速*{0}%，持续3s", descriptionParams: [80], rarity: "blue", defaultPrice: 300 },
+  { cardId: 900040, name: "蹒跚打击", description: "近战武器造伤时，使其枪械射速{0}%，持续3s", descriptionParams: [-25], rarity: "blue", defaultPrice: 300 },
+  { cardId: 900041, name: "重伤打击", description: "主副武器造伤时，使其治疗系数减少{0}%，持续3s", descriptionParams: [30], rarity: "blue", defaultPrice: 300 },
+  { cardId: 900042, name: "治愈专精", description: "护甲生命的治疗系数提升{0}%", descriptionParams: [45], rarity: "gold", defaultPrice: 1000 },
+  { cardId: 900043, name: "后座减少", description: "后坐力{0}%", descriptionParams: [-50], rarity: "blue", defaultPrice: 300 },
+  // 900044 has localized text, but no shipped GameplayCard_Mosa row.
+  { cardId: 900045, name: "背刺高手", description: "对敌人的背后使用主/副/近战攻击，额外造成{0}%伤害", descriptionParams: [50], rarity: "gold", defaultPrice: 1000 },
 ] as const satisfies readonly MosaCardMetadata[];
 
 /** Mirror the game's level-one card preview, with at most one decimal place. */

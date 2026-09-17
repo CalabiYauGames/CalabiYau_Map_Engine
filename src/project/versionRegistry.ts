@@ -15,8 +15,8 @@ export const NATIVE_PROFILE = Object.freeze({
   profileId: "native-v7-default",
   profileRevision: 1,
   dataFileVersion: 7,
-  /** The current writer already has a validated blank-map path for this mode. */
-  supportedGameModes: [13] as readonly number[],
+  /** Existing map-settings modes covered by native read/write round-trip tests. */
+  supportedGameModes: [2, 13, 15, 21, 23, 27, 36, 39] as readonly number[],
 });
 
 export interface ReleaseCapabilities {

@@ -21,7 +21,7 @@ export const APPROVED_E2E_SUITES = Object.freeze({
   generator: ["generator-save.mjs"],
   paint: ["brush-system.mjs"],
   mapsettings: ["environment-preview.mjs"],
-  files: ["map-directory.mjs"],
+  files: ["map-directory.mjs", "native-import.mjs"],
   camera: ["workspace-camera.mjs"],
   autosave: ["autosave.mjs"],
   environment: ["environment-preview.mjs"],

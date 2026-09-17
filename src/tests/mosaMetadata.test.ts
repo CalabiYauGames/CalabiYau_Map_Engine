@@ -3,6 +3,7 @@ import {
   formatMosaCardDescription,
   formatMosaRoleLabel,
   MOSA_ATTRIBUTES,
+  MOSA_CARD_BY_ID,
   MOSA_CARDS,
   MOSA_ROLE_BY_ID,
   MOSA_ROLES,
@@ -11,17 +12,31 @@ import {
 describe("push-tower module metadata", () => {
   it("contains every shipped MOSA card exactly once", () => {
     expect(MOSA_CARDS.map((card) => card.cardId)).toEqual(
-      Array.from({ length: 38 }, (_, index) => 900001 + index),
+      [...Array.from({ length: 43 }, (_, index) => 900001 + index), 900045],
     );
-    expect(new Set(MOSA_CARDS.map((card) => card.cardId))).toHaveLength(38);
+    expect(new Set(MOSA_CARDS.map((card) => card.cardId))).toHaveLength(44);
+    expect(MOSA_CARD_BY_ID.has(900044)).toBe(false);
   });
 
   it("keeps the table's rarity prices", () => {
     const priceForRarity = { blue: 300, purple: 500, gold: 1000 } as const;
     expect(MOSA_CARDS.every((card) => card.defaultPrice === priceForRarity[card.rarity])).toBe(true);
     expect(MOSA_CARDS.filter((card) => card.rarity === "blue").map((card) => card.cardId)).toEqual([
-      900001, 900015, 900030,
+      900001, 900015, 900030, 900039, 900040, 900041, 900043,
     ]);
+  });
+
+  it.each([
+    [900039, "断筋打击", [80], "blue", 300, "主副武器造伤时，使其近战武器攻速*80%，持续3s"],
+    [900040, "蹒跚打击", [-25], "blue", 300, "近战武器造伤时，使其枪械射速-25%，持续3s"],
+    [900041, "重伤打击", [30], "blue", 300, "主副武器造伤时，使其治疗系数减少30%，持续3s"],
+    [900042, "治愈专精", [45], "gold", 1000, "护甲生命的治疗系数提升45%"],
+    [900043, "后座减少", [-50], "blue", 300, "后坐力-50%"],
+    [900045, "背刺高手", [50], "gold", 1000, "对敌人的背后使用主/副/近战攻击，额外造成50%伤害"],
+  ] as const)("matches build 808103's card %i (%s)", (cardId, name, descriptionParams, rarity, defaultPrice, description) => {
+    const card = MOSA_CARD_BY_ID.get(cardId);
+    expect(card).toMatchObject({ cardId, name, descriptionParams, rarity, defaultPrice });
+    expect(formatMosaCardDescription(card!)).toBe(description);
   });
 
   it("formats the native level-one description parameters without leaking placeholders", () => {

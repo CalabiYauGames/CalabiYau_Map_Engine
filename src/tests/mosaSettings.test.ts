@@ -17,11 +17,11 @@ import {
 } from "../tools/mosaSettings";
 
 describe("MOSA setting parameter codec", () => {
-  it("builds the game's 108-slot default", () => {
+  it("builds the game's 120-slot default with all 44 shipped cards", () => {
     const encoded = encodeMosaSettings(createDefaultMosaSettings());
     const decoded = decodeMosaSettings(encoded);
 
-    expect(encoded).toHaveLength(108);
+    expect(encoded).toHaveLength(120);
     expect(decoded.levels).toEqual([]);
     expect(decoded.roleMultipliers).toEqual([]);
     expect(decoded.attributes.map((entry) => entry.attributeId)).toEqual(
@@ -34,6 +34,38 @@ describe("MOSA setting parameter codec", () => {
       MOSA_CARDS.map((card) => ({ cardId: card.cardId, price: card.defaultPrice })),
     );
     expect(decoded.trailing).toEqual([]);
+  });
+
+  it("preserves a legacy 38-card map until new cards are explicitly enabled", () => {
+    const legacy = createDefaultMosaSettings();
+    legacy.prices = legacy.prices.filter((entry) => entry.cardId <= 900038);
+    legacy.prices[0].price = 640;
+    const original = encodeMosaSettings(legacy);
+    expect(original).toHaveLength(108);
+
+    const decoded = decodeMosaSettings(original);
+    expect(encodeMosaSettings(decoded)).toEqual(original);
+    expect(decoded.prices).toHaveLength(38);
+    expect(decoded.prices.some((entry) => entry.cardId > 900038)).toBe(false);
+
+    const updated = updateMosaCardPrice(decoded, 900045, 1250);
+    expect(updated.prices.slice(0, -1)).toEqual(decoded.prices);
+    expect(updated.prices.at(-1)).toEqual({ cardId: 900045, price: 1250 });
+    expect(decodeMosaSettings(encodeMosaSettings(updated)).prices).toEqual(updated.prices);
+    expect(encodeMosaSettings(decoded)).toEqual(original);
+  });
+
+  it("preserves unlisted card IDs and trailing bits when editing a new card", () => {
+    const source = createDefaultMosaSettings();
+    source.prices.push({ cardId: 900044, price: 830 });
+    source.trailing = [0x8000_0000, 0x7f80_0001, 0xffff_ffff];
+
+    const updated = updateMosaCardPrice(source, 900043, 570);
+    const reopened = decodeMosaSettings(encodeMosaSettings(updated));
+    expect(reopened.prices.find((entry) => entry.cardId === 900043)?.price).toBe(570);
+    expect(reopened.prices.at(-1)).toEqual({ cardId: 900044, price: 830 });
+    expect(reopened.trailing).toEqual(source.trailing);
+    expect(source.prices.find((entry) => entry.cardId === 900043)?.price).toBe(300);
   });
 
   it("converts int32 and finite float32 fields through exact uint32 words", () => {
