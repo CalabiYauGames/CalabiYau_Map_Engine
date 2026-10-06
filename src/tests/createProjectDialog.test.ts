@@ -151,6 +151,19 @@ describe("CreateProjectDialog", () => {
     expect(onBrowseDirectory).toHaveBeenCalledWith("R::");
   });
 
+  it("does not reuse the clicked Next button as the new form's submit button", () => {
+    const onSubmit = vi.fn(async () => true);
+    const holder = mount({ onSubmit });
+    const next = button(holder, "下一步");
+    act(() => next.click());
+
+    expect(button(holder, "创建并打开")).not.toBe(next);
+    expect(next.type).toBe("button");
+    expect(next.isConnected).toBe(false);
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(holder.querySelector<HTMLInputElement>('input[type="text"]')?.disabled).toBe(false);
+  });
+
   it("submits the selected location and all edited map parameters", async () => {
     const onSubmit = vi.fn(async () => true);
     const holder = mount({ onSubmit });

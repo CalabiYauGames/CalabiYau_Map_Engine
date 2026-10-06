@@ -85,6 +85,28 @@ describe("reading the open map", () => {
 });
 
 describe("editing", () => {
+  it("keeps outliner structure stable during transform and paint, including undo", () => {
+    const model = modelOf([grid([0, 0, 0])]);
+    const revision = model.structureRevision;
+    model.transaction("move", (draft) => {
+      const actor = draft.get(0)!;
+      draft.set(0, { ...actor, transform: { mode: 1, cell: [1, 0, 0], rotationIndex: 0 } });
+    });
+    model.transaction("paint", (draft) => {
+      const actor = draft.get(0)!;
+      draft.set(0, { ...actor, color: [10, 20, 30] });
+    });
+    expect(model.structureRevision).toBe(revision);
+    model.undo();
+    model.undo();
+    expect(model.structureRevision).toBe(revision);
+    model.transaction("type", (draft) => draft.set(0, { ...draft.get(0)!, itemId: 121 }));
+    expect(model.structureRevision).toBeGreaterThan(revision);
+    const changed = model.structureRevision;
+    model.undo();
+    expect(model.structureRevision).toBeGreaterThan(changed);
+  });
+
   it("places a block and reports it as new", () => {
     const model = modelOf([grid([0, 0, 0])]);
     const id = model.place({ cell: [5, 6, 7], itemId: 121, rotationIndex: 2, color: [1, 2, 3] });
@@ -847,11 +869,61 @@ describe("saving what the model shows", () => {
     expect(model.actor(0)?.transform.mode).toBe(2);
 
     expect(model.rescale([1], [2, 3, 4])).toBe(true);
-    expect(model.actor(1)?.transform).toMatchObject({ mode: 2, scale: [2, 3, 4], rotation: [0, 90, 0] });
+    expect(model.actor(1)?.transform).toMatchObject({ mode: 2, scale: [3, 2, 4], rotation: [0, 90, 0] });
 
     expect(model.rotate([2], 1)).toBe(false);
     expect(model.replaceTransform(2, model.actor(2)!.transform)).toBe(true);
     expect(model.actor(2)?.transform).toEqual({ mode: 3, location: [750, 850, 900], scale: [2, 7, 255] });
+  });
+
+  it("saves repeated world-axis shrinkage of rotated slopes with undo and redo", () => {
+    const source = pack.build({ target: "blank", actors: [5000, 5200].map((y) => ({
+      itemId: 7,
+      color: null,
+      transform: {
+        mode: 2 as const,
+        location: [5050, y, 300] as [number, number, number],
+        scale: [1, 0.0125, 0.0125] as [number, number, number],
+        rotation: [0, 90, 0] as [number, number, number],
+      },
+    })) }).bytes;
+    const compiled = pack.compile(source, "thin rotated slopes");
+    const model = new EditorModel(compiled.loadedScene.actors, GRID, undefined, undefined, null, NATIVE_MODES);
+
+    expect(model.rescale([0, 1], [1, 0.5, 1])).toBe(true);
+    const first = model.savedActors();
+    expect(model.rescale([0, 1], [1, 0.5, 1])).toBe(true);
+    const final = model.savedActors();
+    final.forEach((actor, index) => {
+      const transform = actor.transform;
+      expect(transform).toMatchObject({
+        mode: 2,
+        location: [5050, index === 0 ? 5075 : 5125, 300],
+        rotation: [0, 90, 0],
+      });
+      if (transform.mode !== 2) throw new Error("slope changed persistence mode");
+      transform.scale.forEach((value, axis) =>
+        expect(value).toBeCloseTo([0.25, 0.0125, 0.0125][axis], 7));
+    });
+    model.undo();
+    expect(model.savedActors()).toEqual(first);
+    model.redo();
+    expect(model.savedActors()).toEqual(final);
+
+    const written = pack.build({ target: "edit", sourceBytes: source, plan: model.plan() });
+    const reopened = pack.compile(written.bytes, "shrunk rotated slopes");
+    final.forEach((expected, index) => {
+      const actual = actorFromRecord(readActorRecord(reopened.loadedScene.actors, index));
+      const actualTransform = actual.transform;
+      const expectedTransform = expected.transform;
+      expect(actual.itemId).toBe(7);
+      expect(actualTransform.mode).toBe(2);
+      if (actualTransform.mode !== 2 || expectedTransform.mode !== 2) throw new Error("slope changed persistence mode");
+      for (const field of ["location", "scale", "rotation"] as const) {
+        actualTransform[field].forEach((value, axis) =>
+          expect(value).toBeCloseTo(expectedTransform[field][axis], 5));
+      }
+    });
   });
 
   it("round-trips through the writer and the compiler", async () => {
@@ -1202,6 +1274,41 @@ describe("transforming a selection", () => {
     if (transform?.mode !== 2) throw new Error("a flattened block has to be written as a free transform");
     expect(transform.scale).toEqual([1, 0, 1]);
     expect(transform.rotation).toEqual([12, 34, 56]);
+  });
+
+  it("recovers a collapsed rotated slope with one reversible history step", () => {
+    const model = modelOf([{
+      ...grid([0, 0, 0], 7),
+      transform: { mode: 2, location: [50, 50, 50], scale: [1, 0.0125, 0.0125], rotation: [0, 90, 0] },
+    }]);
+    expect(model.rescale([0], [1, 0, 1])).toBe(true);
+    const flat = model.actor(0)?.transform;
+    expect(flat).toMatchObject({ mode: 2, scale: [0, expect.any(Number), expect.any(Number)] });
+    expect(model.rescale([0], [1, 1, 1])).toBe(false);
+    expect(model.rescale([0], [1, 1.25, 1])).toBe(true);
+    const grown = model.actor(0)?.transform;
+    expect(grown).toMatchObject({ mode: 2, scale: [0.25, expect.any(Number), expect.any(Number)], rotation: [0, 90, 0] });
+    expect(model.undo()).toBe(true);
+    expect(model.actor(0)?.transform).toEqual(flat);
+    expect(model.redo()).toBe(true);
+    expect(model.actor(0)?.transform).toEqual(grown);
+    expect(model.plan().edited?.[0]?.transform).toEqual(grown);
+  });
+
+  it.each([2, 3] as const)("grows zero scales loaded from a saved mode-%s source", (mode) => {
+    const model = modelOf([{
+      ...grid([0, 0, 0], mode === 2 ? 7 : 5),
+      transform: mode === 2
+        ? { mode: 2, location: [50, 50, 0], scale: [0, 0, 3], rotation: [0, 0, 0] }
+        : { mode: 3, location: [50, 50, 0], scale: [0, 0, 3] },
+    }]);
+    expect(model.rescale([0], [1, 1, 1])).toBe(false);
+    expect(model.canUndo).toBe(false);
+    expect(model.rescale([0], [1.25, 1, 1])).toBe(true);
+    expect(model.plan().edited?.[0]?.transform).toMatchObject({ mode, scale: [mode === 2 ? 0.25 : 1, 0, 3] });
+    expect(model.undo()).toBe(true);
+    expect(model.actor(0)?.transform).toMatchObject({ mode, scale: [0, 0, 3] });
+    expect(model.dirty).toBe(false);
   });
 
   it("writes mode 3 with integer scale and no rotation field", () => {

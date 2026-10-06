@@ -247,7 +247,7 @@ describe("authoring Actor projection", () => {
     expect(synchronization).toBeLessThan(coverage);
     expect(save).toContain("session.model.undoDepth !== domainUndoDepthBeforeSync");
     expect(coverage).toBeLessThan(save.indexOf("const contentRevision = model.contentRevision"));
-    expect(coverage).toBeLessThan(save.indexOf("await encodeCugc(payload)"));
+    expect(coverage).toBeLessThan(save.indexOf("await encodeCugcProject("));
     expect(helper).toContain("editor.persistentHistoryTransitionsFrom(base)");
     expect(helper).toContain("transition.applied");
     expect(helper).toContain("!transition.applied");

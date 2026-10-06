@@ -439,10 +439,10 @@ export function CreateProjectDialog(props: CreateProjectDialogProps) {
       <footer className="dialog-footer create-project-footer">
         {step === "location" ? <>
           <button className="secondary-command" type="button" disabled={blocked} onClick={props.onClose}>取消</button>
-          <button className="primary-command" type="button" disabled={blocked || currentLocation === null} onClick={continueToParameters}>下一步：地图参数</button>
+          <button key="next" className="primary-command" type="button" disabled={blocked || currentLocation === null} onClick={continueToParameters}>下一步：地图参数</button>
         </> : <>
           <button className="secondary-command" type="button" disabled={blocked} onClick={() => setStep("location")}>返回修改位置</button>
-          <button className="primary-command" type="submit" form={formId} disabled={createBlocked}>
+          <button key="create" className="primary-command" type="submit" form={formId} disabled={createBlocked}>
             {submitting || props.busy ? "正在创建..." : "创建并打开"}
           </button>
         </>}

@@ -463,6 +463,20 @@ export class EditableActorOverlay {
     return !target.isEmpty();
   }
 
+  /** Unplaced part bounds keep the dimensions that a zero-scale matrix loses. */
+  localBoundsOfActor(actor: EditorActor): Box3[] {
+    const rule = this.scaleRule(actor.itemId);
+    return this.partsFor(actor).map((surface) => {
+      const geometry = this.geometryFor(surface.assetKey)!;
+      const bounds = this.localBoundsFor(surface.assetKey, geometry).clone();
+      if (rule && partScales(rule, surface.component)) {
+        const value = partScaleOf(rule, actor.params);
+        bounds.applyMatrix4(new Matrix4().makeScale(value, value, value));
+      }
+      return bounds;
+    }).filter((bounds) => !bounds.isEmpty());
+  }
+
   /** Union of every live overlay page, for standalone draft framing. */
   worldBounds(target: Box3 = new Box3()): Box3 | null {
     target.makeEmpty();

@@ -28,6 +28,105 @@ const BASELINE: NativeBaselineDescriptor = {
 };
 
 describe("Project export synchronization", () => {
+  it("does not reuse a different Ord-zero Actor when deletion has compacted native indexes", () => {
+    const actors: EditorActor[] = [1, 2].map((x, id) => ({
+      id,
+      itemId: 1,
+      actorId: 0,
+      transform: { mode: 1, cell: [x, 0, 0], rotationIndex: 0 },
+      color: null,
+      params: [],
+    }));
+    const { buffer } = encodeOverlay(actors);
+    const editor = new EditorModel(buffer, { x: 128, y: 128, z: 128 });
+    const project = ProjectModel.create({
+      id: "project-compacted-source",
+      name: "Compacted source",
+      settings: {
+        mapName: "Compacted source",
+        gameMode: 13,
+        mapSize: 128,
+        skyLevelNameIndex: 0,
+        groundNameIndex: 0,
+      },
+      nativeBaseline: { ...BASELINE, sourceActorCount: 3 },
+      actors: actors.map((actor, index) => ({
+        ...actor,
+        id: `actor-${index + 1}`,
+        nativeId: index + 1,
+      })),
+    });
+    project.commands.createSceneObject({ name: "Second", id: "object-second", memberActorIds: ["actor-2"] });
+
+    // Legacy nativeId=1 now points at the next same-item, Ord-zero source row.
+    const projection = synchronizeProjectMaterialization(project, editor, new Map([[1, "actor-1"]]));
+    expect([...projection]).toEqual([[0, "actor-1"], [1, "actor-2"]]);
+    expect(project.actor("actor-1")?.transform).toEqual(actors[0].transform);
+    expect(project.actor("actor-2")?.transform).toEqual(actors[1].transform);
+    expect(project.sceneObject("object-second")?.memberActorIds).toEqual(["actor-2"]);
+  });
+
+  it("retains precise pristine source records but persists actual Editor changes", () => {
+    const preciseTransform: Extract<EditorActor["transform"], { mode: 2 }> = {
+      mode: 2,
+      location: [100.123456789, 0, 0],
+      scale: [1.234567891, 1, 1],
+      rotation: [0, 45.123456789, 0],
+    };
+    const precise: EditorActor = {
+      id: 0,
+      itemId: 7,
+      actorId: 100,
+      transform: preciseTransform,
+      color: [12, 34, 56],
+      params: [1.234567891],
+    };
+    const { buffer } = encodeOverlay([precise]);
+    const editor = new EditorModel(buffer, { x: 128, y: 128, z: 128 });
+    const project = ProjectModel.create({
+      id: "project-precise-source",
+      name: "Precise source",
+      settings: {
+        mapName: "Precise source",
+        gameMode: 13,
+        mapSize: 128,
+        skyLevelNameIndex: 0,
+        groundNameIndex: 0,
+      },
+      nativeBaseline: { ...BASELINE, sourceActorCount: 1 },
+      actors: [{ ...precise, id: "precise-actor", nativeId: 0 }],
+    });
+    const initial = project.actor("precise-actor");
+    const revision = project.currentRevision;
+    let projection = new Map([[0, "precise-actor"]]);
+    expect(editor.actor(0)?.transform).not.toEqual(precise.transform);
+
+    projection = synchronizeProjectMaterialization(project, editor, projection);
+    expect(project.currentRevision).toBe(revision);
+    expect(project.actor("precise-actor")).toBe(initial);
+
+    editor.transaction("Move precise source", (draft) => {
+      draft.set(0, {
+        ...editor.actor(0)!,
+        transform: { ...preciseTransform, location: [200.987654321, 0, 0] },
+        color: [90, 80, 70],
+        params: [9.87654321],
+      });
+    });
+    projection = synchronizeProjectMaterialization(project, editor, projection);
+    expect(project.actor("precise-actor")).toMatchObject({
+      transform: { ...precise.transform, location: [200.987654321, 0, 0] },
+      color: [90, 80, 70],
+      params: [9.87654321],
+    });
+
+    expect(editor.undo()).toBe(true);
+    expect(project.commands.undo()).toBe(true);
+    synchronizeProjectMaterialization(project, editor, projection);
+    expect(project.actor("precise-actor")).toBe(initial);
+    expect(project.actor("precise-actor")?.transform).toEqual(precise.transform);
+  });
+
   it("does not revive a deleted domain-only Object Actor in the native export plan", () => {
     const { buffer } = encodeOverlay([]);
     const editor = new EditorModel(buffer, { x: 128, y: 128, z: 128 });

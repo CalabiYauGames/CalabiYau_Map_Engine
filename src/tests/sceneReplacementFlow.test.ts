@@ -101,9 +101,9 @@ describe("scene replacement flow", () => {
     expect(saveEnd).toBeGreaterThan(saveStart);
     expect(save).toContain('if (mode === "overwrite" && !session.coordinator.dirty) return true;');
     expect(save.indexOf('if (mode === "overwrite" && !session.coordinator.dirty) return true;'))
-      .toBeLessThan(save.indexOf("await encodeCugc(payload)"));
+      .toBeLessThan(save.indexOf("await encodeCugcProject("));
     expect(save).toContain("useEditorStore.getState().markSaved(model, contentRevision)");
-    expect(save).toContain("await encodeCugc(payload)");
+    expect(save).toContain("await encodeCugcProject(");
     expect(save).not.toContain("adoptWrittenFile(");
     expect(save).not.toContain("compileMapFile(");
     expect(save).not.toMatch(/\bsourceBytesRef\.current\s*=(?!=)/);

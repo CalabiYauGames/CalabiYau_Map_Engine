@@ -31,12 +31,14 @@ import {
   normalizeAngle,
   quaternionToUeRotation,
   rotateVector,
+  scaleByFactors,
   sceneToUeLocation,
   signedAngle,
   snapLocation,
   swapScaleAxes,
   ueLocationToScene,
   ueRotationToQuaternion,
+  worldScaleToLocalAxes,
   type Quaternion,
   type Vector3,
 } from "./transform";
@@ -456,14 +458,16 @@ export function spinTransform(transform: EditorTransform, spin: Quaternion, pivo
 /**
  * Scale an actor, and its distance from a pivot, by a factor per Unreal axis.
  *
- * The offset from the pivot scales along the world axes while the actor's own
- * scale multiplies along its local ones. For the axis-aligned blocks that make
- * up almost every map those are the same thing; for one already turned off a
- * quarter turn a world-space scale is not expressible as a local one at all,
- * and multiplying the local scale is what every editor does about it.
+ * Both the offset and the rendered dimensions scale along the world axes.
+ * Cardinal rotations permute the actor's local axes, so the factors must be
+ * remapped before multiplying its stored scale. Freely tilted actors retain
+ * local-axis scaling because a world-space stretch would introduce shear that
+ * the native transform cannot store.
  *
  * A factor of zero is allowed through: a flattened block is a thing a builder
  * can legitimately ask for, and the file has somewhere to put it.
+ * On a later outward gesture, a collapsed axis grows from a unit-scale basis;
+ * factor one is still neutral and untouched zero axes stay collapsed.
  */
 export interface Mode3ScaleResult {
   /** The exact uint8 scale that mode 3 will persist. */
@@ -473,32 +477,34 @@ export interface Mode3ScaleResult {
 }
 
 /** Resolve a raw scale gesture against one mode-3 actor's starting scale. */
-export function mode3ScaleResult(scale: readonly number[], factor: readonly number[]): Mode3ScaleResult {
+export function mode3ScaleResult(scale: readonly number[], factor: readonly number[], recoverZero = true): Mode3ScaleResult {
   const basis = mode3Scale(scale);
   const rawFactor = [0, 1, 2].map((axis) => Number.isFinite(factor[axis]) ? factor[axis] : 0) as Vector3;
+  const grown = scaleByFactors(basis, rawFactor, recoverZero);
   // Native mode 3 conversion truncates before writing each uint8. Reuse the
-  // same normalization as direct inspector input so drag and save agree.
-  const result = mode3Scale(basis.map((value, axis) => value * rawFactor[axis]));
+  // same normalization, with a minimum of one for a recovering zero axis.
+  const result = mode3Scale(grown.map((value, axis) => basis[axis] === 0 && value > 0 ? Math.max(1, value) : value));
   const effective: Vector3 = [1, 1, 1];
   for (const axis of [0, 1, 2] as const) {
-    // A zero-width axis cannot be grown by multiplication. It stays zero, but
-    // its actor still follows the raw group factor around the shared pivot.
+    // There is no dimension ratio at zero; its pivot offset follows the raw
+    // factor while the recovered geometry uses the new absolute scale.
     effective[axis] = basis[axis] > 0 ? result[axis] / basis[axis] : rawFactor[axis];
   }
   return { scale: result, factor: effective };
 }
 
-export function scaleTransformAbout(transform: EditorTransform, factor: Vector3, pivot: Vector3): EditorTransform {
+export function scaleTransformAbout(transform: EditorTransform, factor: Vector3, pivot: Vector3, recoverZero = true): EditorTransform {
   if (transform.mode === 1) return transform;
   const axes = [0, 1, 2] as const;
   if (transform.mode === 3) {
-    const resolved = mode3ScaleResult(transform.scale, factor);
+    const resolved = mode3ScaleResult(transform.scale, factor, recoverZero);
     const location = snapLocation(axes.map((axis) =>
       pivot[axis] + (transform.location[axis] - pivot[axis]) * resolved.factor[axis]) as Vector3);
     return { ...transform, location, scale: resolved.scale };
   }
   const location = snapLocation(axes.map((axis) => pivot[axis] + (transform.location[axis] - pivot[axis]) * factor[axis]) as Vector3);
-  const scale = axes.map((axis) => transform.scale[axis] * factor[axis]) as Vector3;
+  const localFactor = worldScaleToLocalAxes(factor, transform.rotation);
+  const scale = scaleByFactors(transform.scale, localFactor, recoverZero);
   return { ...transform, location, scale };
 }
 

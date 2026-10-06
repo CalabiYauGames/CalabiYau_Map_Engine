@@ -223,6 +223,52 @@ describe("Prefab standalone editor draft", () => {
     });
   });
 
+  it("preserves repeated world-axis shrinkage when saving a standalone slope draft", () => {
+    const source: PrefabObjectTemplate = {
+      ...template(),
+      memberActorIds: ["template-slope"],
+      actors: [{
+        ...transformedActor("template-slope", {
+          mode: 2,
+          location: [150, 250, 50],
+          scale: [1, 0.0125, 0.0125],
+          rotation: [0, 90, 0],
+        }, 0),
+        itemId: 7,
+      }],
+      links: [],
+      objects: [],
+    };
+    const before = structuredClone(source);
+    const draft = createPrefabEditorDraft(source, { x: 128, y: 128, z: 128 }, {
+      editorCellOffset: [20, 20, 10],
+    });
+    const id = editorIdFor(draft, "template-slope");
+    expect(draft.model.rescale([id], [1, 0.5, 1])).toBe(true);
+    expect(draft.model.rescale([id], [1, 0.5, 1])).toBe(true);
+
+    const result = prefabTemplateFromEditorDraft(draft, () => "unused");
+    expect(result.actors[0].transform).toMatchObject({
+      mode: 2, location: [150, 250, 50], rotation: [0, 90, 0],
+    });
+    const transform = result.actors[0].transform;
+    if (transform.mode !== 2) throw new Error("slope changed persistence mode");
+    transform.scale.forEach((value, axis) =>
+      expect(value).toBeCloseTo([0.25, 0.0125, 0.0125][axis], 7));
+    expect(draft.model.rescale([id], [1, 0, 1])).toBe(true);
+    const collapsed = prefabTemplateFromEditorDraft(draft, () => "unused");
+    expect(collapsed.actors[0].transform).toMatchObject({ scale: [0, expect.any(Number), expect.any(Number)] });
+    const reopened = createPrefabEditorDraft(collapsed, { x: 128, y: 128, z: 128 }, {
+      editorCellOffset: [20, 20, 10],
+    });
+    expect(reopened.model.rescale([editorIdFor(reopened, "template-slope")], [1, 1.25, 1])).toBe(true);
+    const recovered = prefabTemplateFromEditorDraft(reopened, () => "unused");
+    expect(recovered.actors[0].transform).toMatchObject({
+      mode: 2, location: [150, 250, 50], scale: [0.25, expect.any(Number), expect.any(Number)], rotation: [0, 90, 0],
+    });
+    expect(source).toEqual(before);
+  });
+
   it("rejects an empty Prefab instead of committing an invalid definition", () => {
     const draft = createPrefabEditorDraft(template(), { x: 128, y: 128, z: 128 });
     draft.model.erase(draft.model.savedActors().map((value) => value.id));

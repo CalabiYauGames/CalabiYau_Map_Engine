@@ -16,6 +16,7 @@ import {
   type ProjectSettingsOverlay,
 } from "./nativeBaseline";
 import { CUGC_CONTAINER_VERSION, CUGC_SCHEMA_VERSION } from "./versionRegistry";
+import { canUseCugcWorker, cugcWorker, ownedDecoded, wirePayload } from "./cugcWorker";
 
 export type CugcJsonPrimitive = string | number | boolean | null;
 export type CugcJsonValue =
@@ -923,6 +924,15 @@ export async function encodeCugc(
   payload: CugcProjectPayload,
   options: EncodeCugcOptions = {},
 ): Promise<Uint8Array<ArrayBuffer>> {
+  if (canUseCugcWorker()) {
+    const wire = wirePayload(payload);
+    const reply = await cugcWorker.request(
+      { type: "encode", payload: wire, options },
+      [wire.nativeBaseline.bytes.buffer as ArrayBuffer],
+    );
+    if (reply.type !== "encoded") throw new Error("Unexpected CUGC encode response.");
+    return reply.result;
+  }
   const limits = limitsWith(options.limits);
   assertPayloadIdentity(payload);
   if (!(payload.nativeBaseline instanceof OpaqueNativeBaseline)) {
@@ -1075,6 +1085,28 @@ export async function decodeCugc(
   input: Uint8Array,
   options: DecodeCugcOptions = {},
 ): Promise<DecodedCugcProject> {
+  if (canUseCugcWorker()) {
+    const bytes = Uint8Array.from(input);
+    const reply = await cugcWorker.request({
+      type: "decode",
+      bytes,
+      options: { limits: options.limits, knownRequiredFeatures: options.knownRequiredFeatures },
+    }, [bytes.buffer]);
+    if (reply.type !== "decoded") throw new Error("Unexpected CUGC decode response.");
+    const result = ownedDecoded(reply.result);
+    if (options.nativeParser) {
+      try {
+        await validateNativeBaseline(result.payload.nativeBaseline, {
+          parser: options.nativeParser,
+          registry: options.nativeProfileRegistry ?? DEFAULT_NATIVE_PROFILE_REGISTRY,
+          projectSettings: options.projectSettings,
+        });
+      } catch (error) {
+        fail("CUGC_NATIVE_BASE_INVALID", "NativeBaseline validation failed.", "native/base.data", error);
+      }
+    }
+    return result;
+  }
   const limits = limitsWith(options.limits);
   if (input.byteLength > limits.maxInputBytes) {
     fail("CUGC_INPUT_TOO_LARGE", "CUGC input exceeds the physical file byte quota.");
@@ -1223,18 +1255,58 @@ export interface CugcCandidateIdentity {
   readonly commitId: string;
 }
 
+const verifiedCandidates = new Map<string, CugcCandidateIdentity>();
+const MAX_VERIFIED_CANDIDATES = 8;
+
 /** Candidate-verifier adapter for SaveCoordinator. */
 export async function verifyCugcCandidate(
   bytes: Uint8Array,
   options?: DecodeCugcOptions,
 ): Promise<CugcCandidateIdentity> {
-  const decoded = await decodeCugc(bytes, options);
+  if (canUseCugcWorker() && !options?.nativeParser) {
+    const input = Uint8Array.from(bytes);
+    const reply = await cugcWorker.request({
+      type: "verify",
+      bytes: input,
+      options: { limits: options?.limits, knownRequiredFeatures: options?.knownRequiredFeatures },
+    }, [input.buffer]);
+    if (reply.type !== "verified") throw new Error("Unexpected CUGC verification response.");
+    return Object.freeze(reply.result);
+  }
+  const limits = limitsWith(options?.limits);
+  if (bytes.byteLength > limits.maxInputBytes) {
+    fail("CUGC_INPUT_TOO_LARGE", "CUGC input exceeds the physical file byte quota.");
+  }
+  // Own the bytes and policy before hashing: neither may change between a
+  // content-addressed cache lookup and full archive validation.
+  const input = Uint8Array.from(bytes);
+  const knownRequiredFeatures = new Set(options?.knownRequiredFeatures ?? CUGC_KNOWN_REQUIRED_FEATURES);
+  const decodeOptions = { ...options, limits, knownRequiredFeatures };
+  const cacheKey = decodeOptions.nativeParser
+    ? null
+    : `${await sha256Hex(input.buffer)}:${JSON.stringify([limits, [...knownRequiredFeatures].sort()])}`;
+  if (cacheKey !== null) {
+    const cached = verifiedCandidates.get(cacheKey);
+    if (cached) {
+      verifiedCandidates.delete(cacheKey);
+      verifiedCandidates.set(cacheKey, cached);
+      return cached;
+    }
+  }
+  const decoded = await decodeCugc(input, decodeOptions);
   if (decoded.access !== "editable") {
     fail("CUGC_SCHEMA_UNSUPPORTED", "A read-only CUGC cannot be used as a save candidate.");
   }
-  return Object.freeze({
+  const identity = Object.freeze({
     projectId: decoded.manifest.projectId,
     persistedRevision: decoded.manifest.persistedRevision,
     commitId: decoded.manifest.commitId,
   });
+  if (cacheKey !== null) {
+    verifiedCandidates.set(cacheKey, identity);
+    if (verifiedCandidates.size > MAX_VERIFIED_CANDIDATES) {
+      verifiedCandidates.delete(verifiedCandidates.keys().next().value!);
+    }
+  }
+  return identity;
 }

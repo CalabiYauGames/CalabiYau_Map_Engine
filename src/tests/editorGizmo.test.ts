@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
-import { Ray, Vector3 } from "three";
+import { Box3, Matrix4, Quaternion, Ray, Vector3 } from "three";
 import { cellLocation } from "../editor/cells";
 import {
   actorLocation,
@@ -10,6 +10,7 @@ import {
   mode3ScaleResult,
   offsetTransform,
   scaleTransformAbout,
+  scenePlacement,
   spinTransform,
   transformPivot,
   type EditorTransform,
@@ -36,6 +37,17 @@ function close(actual: readonly number[], expected: readonly number[], digits = 
 function rayAt(target: readonly [number, number, number], from: readonly [number, number, number]): Ray {
   const origin = new Vector3(...from);
   return new Ray(origin, new Vector3(...target).sub(origin).normalize());
+}
+
+function sceneSize(transform: EditorTransform): number[] {
+  const placement = scenePlacement(transform);
+  const matrix = new Matrix4().compose(
+    new Vector3(...placement.position),
+    new Quaternion(...placement.quaternion),
+    new Vector3(...placement.scale),
+  );
+  return new Box3(new Vector3(-0.5, -0.5, -0.5), new Vector3(0.5, 0.5, 0.5))
+    .applyMatrix4(matrix).getSize(new Vector3()).toArray();
 }
 
 describe("moves keep the record's native precision", () => {
@@ -147,6 +159,40 @@ describe("scaling about a pivot", () => {
     expect(actorScale(flat)).toEqual([1, 0, 1]);
   });
 
+  it("grows a collapsed floating axis from an outward drag, then scales normally", () => {
+    const pivot = actorLocation(FREE_BLOCK);
+    const flat = scaleTransformAbout(FREE_BLOCK, [1, 0, 1], pivot);
+    const grown = scaleTransformAbout(flat, [1, 1.25, 1], pivot);
+    expect(actorScale(grown)).toEqual([1, 0.25, 1]);
+    expect(actorScale(scaleTransformAbout(grown, [1, 2, 1], pivot))).toEqual([1, 0.5, 1]);
+    expect(actorLocation(grown)).toEqual(pivot);
+  });
+
+  it.each([0, 0.5, 1])("keeps zero axes flat at an inward or neutral factor of %s", (factor) => {
+    const flat: EditorTransform = { ...FREE_BLOCK, scale: [0, 0, 2] };
+    expect(actorScale(scaleTransformAbout(flat, [1, factor, 2], actorLocation(flat)))).toEqual([0, 0, 4]);
+  });
+
+  it("recovers all floating axes after uniform collapse", () => {
+    const flat = scaleTransformAbout(FREE_BLOCK, [0, 0, 0], actorLocation(FREE_BLOCK));
+    const grown = scaleTransformAbout(flat, [1.5, 1.5, 1.5], actorLocation(flat));
+    expect(actorScale(grown)).toEqual([0.5, 0.5, 0.5]);
+  });
+
+  it("recovers integer scale with a representable step without promoting mode 3", () => {
+    const flat: EditorTransform = { mode: 3, location: [50, 50, 0], scale: [0, 0, 254] };
+    expect(scaleTransformAbout(flat, [1.25, 1, 2], flat.location)).toEqual({ ...flat, scale: [1, 0, 255] });
+    expect(actorScale(scaleTransformAbout(flat, [3.9, 1, 1], flat.location))).toEqual([2, 0, 254]);
+    expect(actorScale(scaleTransformAbout(flat, [400, 1, 1], flat.location))).toEqual([255, 0, 254]);
+    expect(scaleTransformAbout(flat, [1, 1, 1], flat.location)).toEqual(flat);
+  });
+
+  it("does not revive template zero axes when composing an absolute scale", () => {
+    const flat: EditorTransform = { ...FREE_BLOCK, scale: [0, 2, 0] };
+    expect(actorScale(scaleTransformAbout(flat, [2, 2, 2], actorLocation(flat), false))).toEqual([0, 4, 0]);
+    expect(mode3ScaleResult([0, 2, 0], [2, 2, 2], false).scale).toEqual([0, 4, 0]);
+  });
+
   it("keeps compact scale fixed at one", () => {
     const same = scaleTransformAbout(GRID_BLOCK, [2, 0, 8], cellLocation([10, 20, 3]));
     expect(same).toBe(GRID_BLOCK);
@@ -175,6 +221,55 @@ describe("scaling about a pivot", () => {
       cellLocation([10, 20, 3]),
     );
     expect(actorScale(scaled)).toEqual([61, 30, 5]);
+  });
+
+  it("continues shrinking the third scene axis of a thin quarter-turned slope", () => {
+    const slope: EditorTransform = {
+      mode: 2,
+      location: [50, 50, 50],
+      scale: [1, 0.0125, 0.0125],
+      rotation: [0, 90, 0],
+    };
+    let current = slope;
+    for (const expected of [0.5, 0.25, 0.125, 0.0625]) {
+      current = scaleTransformAbout(current, [1, 0.5, 1], slope.location) as typeof slope;
+      close(current.scale, [expected, 0.0125, 0.0125]);
+      close(sceneSize(current), [0.0125, 0.0125, expected]);
+      expect(current.rotation).toEqual(slope.rotation);
+    }
+    const flattened = scaleTransformAbout(current, [1, 0, 1], slope.location);
+    close(actorScale(flattened), [0, 0.0125, 0.0125]);
+    close(sceneSize(flattened), [0.0125, 0.0125, 0]);
+    const recovered = scaleTransformAbout(flattened, [1, 1.25, 1], slope.location);
+    close(actorScale(recovered), [0.25, 0.0125, 0.0125]);
+    close(sceneSize(recovered), [0.0125, 0.0125, 0.25]);
+  });
+
+  it.each([
+    [0, 0, 0], [0, 90, 0], [0, 180, 0], [0, 270, 0],
+    [90, 0, 0], [-90, 0, 0], [0, 0, 90], [0, 0, -90],
+    [90, 90, 90], [-90, 180, -90],
+  ])("scales rendered world axes after rotation [%s, %s, %s]", (pitch, yaw, roll) => {
+    const start: EditorTransform = {
+      mode: 2,
+      location: [50, 50, 50],
+      scale: [2, 3, 4],
+      rotation: [pitch, yaw, roll],
+    };
+    const before = sceneSize(start);
+    for (const axis of [0, 1, 2] as const) {
+      const factor: [number, number, number] = [1, 1, 1];
+      factor[axis] = 0.25;
+      const scaled = scaleTransformAbout(start, factor, start.location);
+      const sceneFactor = [factor[0], factor[2], factor[1]];
+      close(sceneSize(scaled), before.map((value, index) => value * sceneFactor[index]));
+      expect(scaled.mode === 2 && scaled.rotation).toEqual(start.rotation);
+      factor[axis] = 0;
+      const collapsed = scaleTransformAbout(start, factor, start.location);
+      factor[axis] = 1.25;
+      const recovered = scaleTransformAbout(collapsed, factor, start.location);
+      close(sceneSize(recovered), before.map((value, index) => index === [0, 2, 1][axis] ? 0.25 : value));
+    }
   });
 });
 
@@ -268,6 +363,19 @@ describe("reading a handle drag off a ray", () => {
     expect(drag.scale.x).toBe(0);
   });
 
+  it("recovers a previously committed zero axis through a new handle drag", () => {
+    const origin = new Vector3(0, 0, 0);
+    const flat: EditorTransform = { mode: 2, location: [0, 0, 0], scale: [0, 2, 3], rotation: [0, 0, 0] };
+    const drag = new GizmoDrag({ kind: "axis", axis: 0 }, "scale", origin, rayAt([1, 0, 0], [1, 6, 0]), VIEW);
+    expect(drag.moved).toBe(false);
+    drag.track(rayAt([1.25, 0, 0], [1.25, 6, 0]), DEFAULT_SNAP, true);
+    expect(drag.moved).toBe(true);
+    expect(actorScale(scaleTransformAbout(flat, drag.scale.toArray(), [0, 0, 0]))).toEqual([0.25, 2, 3]);
+    drag.track(rayAt([1, 0, 0], [1, 6, 0]), DEFAULT_SNAP, true);
+    expect(drag.moved).toBe(false);
+    expect(actorScale(scaleTransformAbout(flat, drag.scale.toArray(), [0, 0, 0]))).toEqual([0, 2, 3]);
+  });
+
   it("snaps a mode-3 axis to consecutive final integer scales", () => {
     const origin = new Vector3(0, 0, 0);
     const drag = new GizmoDrag(
@@ -328,7 +436,7 @@ describe("reading a handle drag off a ray", () => {
       factor: [4 / 3, 6 / 5, 9 / 7],
     });
     expect(mode3ScaleResult([0, 5, 255], [2, 0.1, 2])).toEqual({
-      scale: [0, 0, 255],
+      scale: [1, 0, 255],
       factor: [2, 0, 1],
     });
   });

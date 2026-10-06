@@ -160,7 +160,7 @@ import { isUnderId, remapIdThrough } from "./ui/workspace/treeSelection";
 import { requiresRootRefresh } from "./ui/sourceBrowser";
 import { decodeScene, DecodeSceneError } from "./workers/decodeScene";
 import { cugcDownload, cugcFileName, existingCugcSaveTarget, newDirectoryCugcSaveTarget, saveCugcCopy, type NewDirectoryCugcSaveTarget } from "./project/browserSaveTarget";
-import { decodeCugc, encodeCugc, verifyCugcCandidate, type CugcOptionalEntry } from "./project/cugc";
+import { decodeCugc, verifyCugcCandidate, type CugcOptionalEntry } from "./project/cugc";
 import {
   ProjectDomainError,
   ProjectModel,
@@ -198,7 +198,7 @@ import {
   validateNativeBaseline,
   type ParsedNativeBaselineFacts,
 } from "./project/nativeBaseline";
-import { buildCugcProjectPayload, restoreProjectFromCugc } from "./project/projectPersistence";
+import { encodeCugcProject, restoreProjectFromCugcAsync } from "./project/projectPersistence";
 import {
   MAX_UGCP_COMPRESSED_BYTES,
   PROJECT_UGCP_GROUP_LINK_FEATURE_ID,
@@ -435,7 +435,7 @@ async function prepareCugcAuthoringBytes(
   const owned = Uint8Array.from(sourceBytes);
   const decoded = await decodeCugc(owned);
   if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
-  const restored = restoreProjectFromCugc(decoded);
+  const restored = await restoreProjectFromCugcAsync(decoded, {}, signal);
   // A future project-schema minor deliberately withholds both its parsed graph
   // and its edit plans. Materializing only native/base.data would therefore
   // show a plausible but false old scene. Reject before touching the viewport;
@@ -736,13 +736,57 @@ function editorIdsForProjectActors(
     if (candidate && candidate.itemId === actor.itemId
       && (actor.actorId <= 0 || candidate.actorId === actor.actorId)) accept(actor, candidate);
   }
-  for (const actor of actors) {
-    if (resolved.has(actor.id) || actor.actorId <= 0) continue;
-    accept(actor, live.find((candidate) => candidate.actorId === actor.actorId) ?? null);
+  const byOrd = new Map<number, EditorActor[]>();
+  if (actors.some((actor) => !resolved.has(actor.id) && actor.actorId > 0)) {
+    for (const actor of live) {
+      if (used.has(actor.id) || actor.actorId <= 0) continue;
+      const bucket = byOrd.get(actor.actorId);
+      if (bucket) bucket.push(actor);
+      else byOrd.set(actor.actorId, [actor]);
+    }
   }
   for (const actor of actors) {
+    if (resolved.has(actor.id) || actor.actorId <= 0) continue;
+    // Native Ord values can be duplicated; retain first-unused matching semantics.
+    const candidates = byOrd.get(actor.actorId);
+    accept(actor, candidates?.find((candidate) => !used.has(candidate.id)) ?? null);
+  }
+  const unmatched = actors.filter((actor) => !resolved.has(actor.id));
+  const payloadKey = (actor: ProjectActorRecord | EditorActor): string => {
+    const transform = actor.transform;
+    return JSON.stringify([
+      actor.itemId, actor.color, actor.params, transform.mode,
+      ...(transform.mode === 1
+        ? [transform.cell, transform.rotationIndex]
+        : transform.mode === 2
+          ? [transform.location, transform.scale, transform.rotation]
+          : [transform.location, transform.scale]),
+    ]);
+  };
+  const byPayload = new Map<string, { actors: EditorActor[]; cursor: number }>();
+  if (unmatched.length > 0) {
+    for (const actor of live) {
+      if (used.has(actor.id)) continue;
+      const key = payloadKey(actor);
+      const bucket = byPayload.get(key);
+      if (bucket) bucket.actors.push(actor);
+      else byPayload.set(key, { actors: [actor], cursor: 0 });
+    }
+  }
+  for (const actor of unmatched) {
     if (resolved.has(actor.id)) continue;
-    accept(actor, live.find((candidate) => !used.has(candidate.id) && projectActorMatchesEditor(actor, candidate)) ?? null);
+    const bucket = byPayload.get(payloadKey(actor));
+    if (!bucket) continue;
+    while (bucket.cursor < bucket.actors.length && used.has(bucket.actors[bucket.cursor].id)) bucket.cursor += 1;
+    let candidate: EditorActor | undefined;
+    for (let index = bucket.cursor; index < bucket.actors.length; index += 1) {
+      const entry = bucket.actors[index];
+      if (!used.has(entry.id) && projectActorMatchesEditor(actor, entry)) {
+        candidate = entry;
+        break;
+      }
+    }
+    if (candidate) accept(actor, candidate);
   }
   return resolved;
 }
@@ -951,17 +995,35 @@ export function synchronizeProjectMaterialization(
   projection: ReadonlyMap<number, string>,
 ): Map<number, string> {
   const savedActors = editor.savedActors();
+  const changedSourceIds = new Set(editor.hiddenSourceIndices());
+  const ordOccurrences = new Map<number, number>();
+  for (const actor of domain.actors) {
+    if (actor.actorId > 0) ordOccurrences.set(actor.actorId, (ordOccurrences.get(actor.actorId) ?? 0) + 1);
+  }
+  for (const actor of savedActors) {
+    if (actor.actorId > 0) ordOccurrences.set(actor.actorId, (ordOccurrences.get(actor.actorId) ?? 0) + 1);
+  }
   const actors = savedActors.map((actor) => {
     const projectId = projection.get(actor.id);
+    // Native preview floats are quantized; unchanged source records retain
+    // authoring precision only when the identity or full payload is unambiguous.
+    const candidate = projectId && actor.id >= 0 && !changedSourceIds.has(actor.id)
+      ? domain.actor(projectId)
+      : null;
+    const pristine = candidate && candidate.itemId === actor.itemId && candidate.actorId === actor.actorId
+      && ((actor.actorId > 0 && ordOccurrences.get(actor.actorId) === 2) || projectActorMatchesEditor(candidate, actor))
+      ? candidate
+      : null;
     return {
       sourceKey: actor.id,
       ...(projectId ? { projectId } : {}),
       ...(actor.id >= 0 ? { nativeId: actor.id } : {}),
-      itemId: actor.itemId,
-      actorId: actor.actorId,
-      transform: structuredClone(editor.persistentTransformOf(actor)),
-      color: actor.color === null ? null : [...actor.color] as [number, number, number],
-      params: [...actor.params],
+      itemId: pristine?.itemId ?? actor.itemId,
+      actorId: pristine?.actorId ?? actor.actorId,
+      transform: pristine?.transform ?? editor.persistentTransformOf(actor),
+      color: pristine ? pristine.color : actor.color,
+      params: pristine?.params ?? actor.params,
+      ...(pristine ? { capabilities: pristine.capabilities } : {}),
     };
   });
   const links = editor.links.flatMap((link) => {
@@ -3191,7 +3253,8 @@ export function App() {
       const snapshotRevision = authoringRevision(session);
       const commitId = crypto.randomUUID();
       const versions = buildVersionManifest(session.release);
-      const payload = buildCugcProjectPayload(model, [], baseline, {
+      setPhase("saving-project");
+      const candidate = await encodeCugcProject(model, [], baseline, {
         persistedRevision: snapshotRevision,
         commitId,
         createdBy: {
@@ -3200,8 +3263,6 @@ export function App() {
           commit: import.meta.env.VITE_GIT_COMMIT || "development",
         },
       });
-      setPhase("saving-project");
-      const candidate = await encodeCugc(payload);
       if (abort.signal.aborted || !replacementCurrent(replacement)) {
         settleCancelledReplacement();
         return false;
@@ -3954,8 +4015,10 @@ export function App() {
       if (selectionAffected) {
         controller.setEditSelection(selection, selection.map((id) => {
           const actor = model.actor(id);
-          const transform = actor ? model.persistentTransformOf(actor) : null;
-          return transform?.mode === 3 ? swapScaleAxes(transform.scale) : null;
+          if (!actor) return null;
+          const transform = model.persistentTransformOf(actor);
+          if (transform.mode === 1 || (transform.mode === 2 && !transform.scale.includes(0))) return null;
+          return transform === actor.transform ? actor : { ...actor, transform };
         }), selection.flatMap((id) => {
           const actor = model.actor(id);
           return actor ? [actorCell(model.persistentTransformOf(actor))] : [];
@@ -6168,7 +6231,7 @@ export function App() {
   );
 
   const mapStructureEditor = prefabEditSession?.model ?? editModel;
-  const mapStructureActorRevision = mapStructureEditor?.actorRevision ?? 0;
+  const mapStructureActorRevision = mapStructureEditor?.structureRevision ?? 0;
   const currentMapStructure = useMemo(() => {
     void mapStructureActorRevision;
     void projectDomainUiRevision;
@@ -6365,21 +6428,16 @@ export function App() {
     const snapshotRevision = authoringRevision(session);
     const commitId = crypto.randomUUID();
     const versions = buildVersionManifest(session.release);
-    const payload = buildCugcProjectPayload(
-      session.model,
-      editPlanChain,
-      session.baseline,
-      {
-        persistedRevision: snapshotRevision,
-        commitId,
-        createdBy: {
-          app: "calabiyau-map-engine",
-          packageVersion: versions.packageVersion,
-          commit: import.meta.env.VITE_GIT_COMMIT || "development",
-        },
-        optionalEntries: session.optionalEntries,
+    const payloadOptions = {
+      persistedRevision: snapshotRevision,
+      commitId,
+      createdBy: {
+        app: "calabiyau-map-engine",
+        packageVersion: versions.packageVersion,
+        commit: import.meta.env.VITE_GIT_COMMIT || "development",
       },
-    );
+      optionalEntries: session.optionalEntries,
+    };
     const background = options.background === true;
     const sessionCurrent = (): boolean => projectSessionRef.current === session
       && useEditorStore.getState().model === model
@@ -6395,7 +6453,7 @@ export function App() {
     }
     let journalUnavailable = false;
     try {
-      const candidate = await encodeCugc(payload);
+      const candidate = await encodeCugcProject(session.model, editPlanChain, session.baseline, payloadOptions);
       if (!sessionCurrent()) return false;
       if (mode !== "recovery" && (mode === "copy" || !session.target)) {
         await session.coordinator.downloadCopy({

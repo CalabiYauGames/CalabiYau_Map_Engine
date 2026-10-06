@@ -289,6 +289,15 @@ describe("editable actor overlay", () => {
     });
     expect(scales.find(([width]) => width === 1)?.[1]).toBeCloseTo(1, 6);
     expect(scales.find(([width]) => width === 20)?.[1]).toBeCloseTo(4, 6);
+    const local = overlay.localBoundsOfActor(actor(1, [0, 0, 0], {
+      itemId: 199,
+      params: [15000, 1, 4000, 3, 3, 0, 0],
+    }));
+    expect(local.map((bounds) => bounds.getSize(new Vector3()).x)).toEqual([1, 80]);
+    expect(overlay.localBoundsOfActor(actor(1, [0, 0, 0], {
+      itemId: 199,
+      params: [15000, 1, 2000, 3, 3, 0, 0],
+    })).map((bounds) => bounds.getSize(new Vector3()).x)).toEqual([1, 40]);
     overlay.dispose();
   });
 

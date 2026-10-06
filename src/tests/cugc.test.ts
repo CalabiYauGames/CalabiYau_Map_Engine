@@ -3,11 +3,13 @@ import { strToU8, unzipSync, Zip, ZipPassThrough, zipSync } from "fflate";
 import { sha256Hex } from "../api/sha256";
 import { openArchiveEnvelope, sealArchiveEnvelope } from "../data/ugc/archiveEnvelope";
 import {
+  CUGC_KNOWN_REQUIRED_FEATURES,
   CugcFormatError,
   decodeCugc,
   encodeCugc,
   inspectCugcArchive,
   validateCugcPath,
+  verifyCugcCandidate,
   type CugcJsonObject,
   type CugcProjectPayload,
 } from "../project/cugc";
@@ -140,6 +142,65 @@ function duplicatePathZip(path: string): Promise<Uint8Array<ArrayBuffer>> {
 }
 
 describe("CUGC containerVersion 1", () => {
+  it("reuses only fully verified identical bytes under the same validation policy", async () => {
+    const encoded = await encodeCugc(await payload());
+    const verified = await verifyCugcCandidate(encoded);
+    expect(await verifyCugcCandidate(Uint8Array.from(encoded))).toBe(verified);
+    await expectCode(
+      () => verifyCugcCandidate(encoded, { limits: { maxActors: 1 } }),
+      "CUGC_ACTOR_QUOTA_EXCEEDED",
+    );
+    await expectCode(
+      () => verifyCugcCandidate(encoded, { limits: { maxInputBytes: encoded.byteLength - 1 } }),
+      "CUGC_INPUT_TOO_LARGE",
+    );
+    await expectCode(
+      () => verifyCugcCandidate(encoded, { knownRequiredFeatures: new Set() }),
+      "CUGC_SCHEMA_UNSUPPORTED",
+    );
+    encoded[encoded.length - 1] ^= 1;
+    await expectCode(() => verifyCugcCandidate(encoded), "CUGC_NOT_ZIP");
+  });
+
+  it("captures the validation policy before an asynchronous cache lookup", async () => {
+    const encoded = await encodeCugc(await payload());
+    const limits = { maxActors: 1 };
+    const actorQuotaCheck = verifyCugcCandidate(encoded, { limits });
+    limits.maxActors = 10;
+    await expectCode(() => actorQuotaCheck, "CUGC_ACTOR_QUOTA_EXCEEDED");
+
+    const knownRequiredFeatures = new Set<string>();
+    const featureCheck = verifyCugcCandidate(encoded, { knownRequiredFeatures });
+    for (const feature of CUGC_KNOWN_REQUIRED_FEATURES) knownRequiredFeatures.add(feature);
+    await expectCode(() => featureCheck, "CUGC_SCHEMA_UNSUPPORTED");
+  });
+
+  it("owns the candidate snapshot and always repeats caller-supplied native validation", async () => {
+    const encoded = await encodeCugc(await payload());
+    const pending = verifyCugcCandidate(encoded);
+    const original = Uint8Array.from(encoded);
+    encoded.fill(0);
+    expect(await pending).toMatchObject({ projectId: PROJECT_ID, persistedRevision: 42, commitId: COMMIT_ID });
+
+    let validations = 0;
+    const nativeParser = (bytes: Uint8Array) => {
+      validations += 1;
+      return {
+        dataFileVersion: bytes[0],
+        gameMode: bytes[1],
+        actorCount: bytes[2],
+        parserBuildId: NATIVE_V7_DEFAULT_PROFILE.parserBuildId,
+      };
+    };
+    await verifyCugcCandidate(original, { nativeParser });
+    await verifyCugcCandidate(original, { nativeParser });
+    expect(validations).toBe(2);
+    await expectCode(
+      () => verifyCugcCandidate(original, { nativeParser: () => ({ ...nativeParser(nativeBytes), dataFileVersion: 1 }) }),
+      "CUGC_NATIVE_BASE_INVALID",
+    );
+  });
+
   it("round-trips project/Object/Prefab semantics and validates the opaque baseline", async () => {
     const source = await payload();
     const encoded = await encodeCugc(source);

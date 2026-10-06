@@ -70,7 +70,8 @@ import {
   type TransformMode,
 } from "../editor/gizmo";
 import type { OverlayArtifact } from "../editor/overlay";
-import { mode3ScaleResult, type EditorActor, type TransformCapabilities } from "../editor/actors";
+import { mode3ScaleResult, scaleTransformAbout, scenePlacement, type EditorActor, type EditorTransform, type TransformCapabilities } from "../editor/actors";
+import { sceneToUeLocation, swapScaleAxes } from "../editor/transform";
 import type { EditorLink } from "../editor/links";
 import {
   revisionVectorsEqual,
@@ -370,6 +371,8 @@ interface SelectionPreviewEntry {
   box: Box3;
   /** Mode-3 starting scale in scene axes; null means ordinary floating scale. */
   integerScaleBasis: [number, number, number] | null;
+  /** Cached mesh bounds for axes that cannot be previewed by multiplication. */
+  zeroScale: { transform: EditorTransform; parts: Box3[]; previewBox: Box3 } | null;
 }
 
 type BrushOutline =
@@ -1873,8 +1876,26 @@ export class SceneController {
     }
     const factor = drag.scale;
     const rawFactor: [number, number, number] = [factor.x, factor.y, factor.z];
-    if (this.selectionPreviewEntries.some((entry) => entry.integerScaleBasis !== null)) {
+    if (this.selectionPreviewEntries.some((entry) => entry.integerScaleBasis !== null || entry.zeroScale !== null)) {
+      const ueFactor = swapScaleAxes(rawFactor);
+      const pivot = sceneToUeLocation(origin);
+      const matrix = new Matrix4();
+      const position = new Vector3();
+      const quaternion = new Quaternion();
+      const scale = new Vector3();
+      const partBox = new Box3();
       const boxes = this.selectionPreviewEntries.map((entry) => {
+        if (entry.zeroScale) {
+          const placement = scenePlacement(scaleTransformAbout(entry.zeroScale.transform, ueFactor, pivot));
+          matrix.compose(
+            position.fromArray(placement.position),
+            quaternion.fromArray(placement.quaternion),
+            scale.fromArray(placement.scale),
+          );
+          const box = entry.zeroScale.previewBox.makeEmpty();
+          for (const part of entry.zeroScale.parts) box.union(partBox.copy(part).applyMatrix4(matrix));
+          return box;
+        }
         const effective = entry.integerScaleBasis
           ? mode3ScaleResult(entry.integerScaleBasis, rawFactor).factor
           : rawFactor;
@@ -2415,7 +2436,7 @@ export class SceneController {
   /** Outline these actors, wherever they are currently drawn. */
   setEditSelection(
     ids: readonly number[],
-    integerScaleBases: readonly (readonly [number, number, number] | null)[] = [],
+    actors: readonly (EditorActor | null)[] = [],
     cells: readonly Cell[] = [],
   ): void {
     this.selectedIds = new Set(ids);
@@ -2428,8 +2449,16 @@ export class SceneController {
     ids.forEach((id, index) => {
       const box = new Box3();
       if (!this.boundsOf(id, box)) return;
-      const basis = integerScaleBases[index];
-      entries.push({ box, integerScaleBasis: basis ? [...basis] : null });
+      const actor = actors[index];
+      const transform = actor?.transform;
+      const parts = actor && transform?.mode !== 1 && transform?.scale.some((value) => value === 0)
+        ? this.overlay?.localBoundsOfActor(actor) ?? []
+        : [];
+      entries.push({
+        box,
+        integerScaleBasis: transform?.mode === 3 ? swapScaleAxes(transform.scale) : null,
+        zeroScale: transform && parts.length > 0 ? { transform, parts, previewBox: new Box3() } : null,
+      });
     });
     this.selectionPreviewEntries = entries;
     this.gizmos.setSelection(entries.map((entry) => entry.box));

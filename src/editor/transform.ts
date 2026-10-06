@@ -45,6 +45,14 @@ export function swapScaleAxes(scale: readonly number[]): Vector3 {
   return [scale[0], scale[2], scale[1]];
 }
 
+/** Scale deltas grow a collapsed axis from the outward distance past neutral. */
+export function scaleByFactors(scale: readonly number[], factor: readonly number[], recoverZero = true): Vector3 {
+  return [0, 1, 2].map((axis) =>
+    recoverZero && scale[axis] === 0
+      ? Math.max(0, factor[axis] - 1)
+      : scale[axis] * factor[axis]) as Vector3;
+}
+
 function transpose(m: Matrix3): Matrix3 {
   return [
     [m[0][0], m[1][0], m[2][0]],
@@ -77,6 +85,25 @@ function unrealRotationMatrix(rotation: readonly number[]): Matrix3 {
     [cp * sy, sr * sp * sy + cr * cy, cy * sr - cr * sp * sy],
     [sp, -sr * cp, cr * cp],
   ];
+}
+
+/** Map world-axis scale factors to the local axes of a cardinal rotation. */
+export function worldScaleToLocalAxes(factor: readonly number[], rotation: readonly number[]): Vector3 {
+  const unchanged: Vector3 = [factor[0], factor[1], factor[2]];
+  if (factor.every((value) => value === factor[0])) return unchanged;
+  const matrix = unrealRotationMatrix(rotation);
+  const local: Vector3 = [1, 1, 1];
+  for (let column = 0; column < 3; column += 1) {
+    let worldAxis = 0;
+    for (let row = 1; row < 3; row += 1) {
+      if (Math.abs(matrix[row][column]) > Math.abs(matrix[worldAxis][column])) worldAxis = row;
+    }
+    // A freely tilted actor would need shear to match a world-axis stretch.
+    // Keep its existing local-axis behavior rather than changing its rotation.
+    if (matrix.some((row, axis) => axis !== worldAxis && Math.abs(row[column]) > 1e-6)) return unchanged;
+    local[column] = factor[worldAxis];
+  }
+  return local;
 }
 
 /** The same rotation seen from the scene's basis. */

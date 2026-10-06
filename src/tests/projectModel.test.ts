@@ -89,6 +89,64 @@ function expectCode(action: () => unknown, code: ProjectDomainErrorCode): Projec
 }
 
 describe("ProjectModel identity and immutable boundaries", () => {
+  it("shares immutable reads and history without copying unchanged Actors", () => {
+    const model = project([actor("actor-a", compact([0, 0, 0])), actor("actor-b", compact([1, 0, 0]))]);
+    const captured = model.captureSnapshot();
+    expect(model.actors).toBe(captured.snapshot.actors);
+    expect(model.toSnapshot()).toBe(captured.snapshot);
+    const objectId = model.commands.createSceneObject({ name: "One", memberActorIds: ["actor-a"] });
+    expect(model.actors).toBe(captured.snapshot.actors);
+    expect(model.actor("actor-a")).toBe(captured.snapshot.actors[0]);
+    const plan = model.planSceneObjectTransform(objectId, { kind: "translate", delta: [100, 0, 0] });
+    if (!plan.ok) throw new Error("expected supported movement");
+    model.commands.applySceneObjectTransform(plan);
+    expect(model.actor("actor-b")).toBe(captured.snapshot.actors[1]);
+    expect(captured.snapshot.actors[0].transform).toEqual(compact([0, 0, 0]));
+    expect(Object.isFrozen(model.toSnapshot().actors)).toBe(true);
+    expect(model.commands.undo()).toBe(true);
+    expect(model.actors).toBe(captured.snapshot.actors);
+    expect(model.commands.redo()).toBe(true);
+    expect(model.actor("actor-b")).toBe(captured.snapshot.actors[1]);
+  });
+
+  it("does not retain failed drafts or turn no-op changes into history", () => {
+    const model = project([actor("actor-a", compact([0, 0, 0]))]);
+    const before = model.toSnapshot();
+    expect(model.commands.updateProjectSettings({ mapSize: SETTINGS.mapSize })).toBe(false);
+    expect(model.toSnapshot()).toBe(before);
+    expect(() => model.commands.addActor({ id: "actor-a", itemId: 1, transform: compact([1, 0, 0]) })).toThrow();
+    expect(model.toSnapshot()).toBe(before);
+    expect(model.undoDepth).toBe(0);
+  });
+
+  it("reuses unchanged native and payload fallback matches without creating history", () => {
+    const model = project([
+      { ...actor("actor-a", compact([0, 0, 0])), nativeId: 0 },
+      actor("actor-b", compact([1, 0, 0])),
+    ]);
+    const before = model.toSnapshot();
+    const synchronized = model.commands.synchronizeMaterializedActors([
+      { ...before.actors[0], sourceKey: 0, projectId: undefined },
+      { ...before.actors[1], sourceKey: -1, projectId: undefined },
+    ]);
+    expect(synchronized.actorIdBySourceKey).toEqual({ 0: "actor-a", "-1": "actor-b" });
+    expect(synchronized.addedActorIds).toEqual([]);
+    expect(synchronized.removedActorIds).toEqual([]);
+    expect(model.toSnapshot()).toBe(before);
+    expect(model.undoDepth).toBe(0);
+  });
+
+  it("restores asynchronously with immutable ownership and cancellation", async () => {
+    const original = project([actor("actor-a", compact([0, 0, 0]))]);
+    const restored = await ProjectModel.fromSnapshotAsync(original.toSnapshot());
+    expect(restored.toSnapshot()).toEqual(original.toSnapshot());
+    expect(restored.actor("actor-a")).not.toBe(original.actor("actor-a"));
+    expect(Object.isFrozen(restored.actor("actor-a")!.transform)).toBe(true);
+    const abort = new AbortController();
+    abort.abort();
+    await expect(ProjectModel.fromSnapshotAsync(original.toSnapshot(), {}, abort.signal)).rejects.toMatchObject({ name: "AbortError" });
+  });
+
   it("uses an injected stable id factory and never exposes mutable project state", () => {
     const params = [10, 20];
     const model = project([actor("actor-a", compact([0, 0, 0]), params)], { idFactory: ids("id") });
@@ -289,6 +347,29 @@ describe("SceneObject V1", () => {
     expectCode(() => model.commands.applySceneObjectTransform(stale), "PROJECT_PLAN_STALE");
   });
 
+  it("maps world-axis shrinkage for each differently rotated object member", () => {
+    const model = project([
+      actor("turned", { mode: 2, location: [50, 0, 50], scale: [1, 0.0125, 0.0125], rotation: [0, 90, 0] }),
+      actor("straight", { mode: 2, location: [50, 100, 50], scale: [1, 0.0125, 0.0125], rotation: [0, 0, 0] }),
+    ]);
+    const objectId = model.commands.createSceneObject({ name: "Slopes", memberActorIds: ["turned", "straight"] });
+    const before = model.toSnapshot();
+    const plan = model.commands.planSceneObjectTransform(objectId, { kind: "scale", factor: [1, 0.5, 1] });
+    if (!plan.ok) throw new Error("slope shrinkage should be applicable");
+    expect(model.commands.applySceneObjectTransform(plan)).toBe(true);
+    expect(model.actor("turned")?.transform).toEqual({
+      mode: 2, location: [50, 25, 50], scale: [0.5, 0.0125, 0.0125], rotation: [0, 90, 0],
+    });
+    expect(model.actor("straight")?.transform).toEqual({
+      mode: 2, location: [50, 75, 50], scale: [1, 0.00625, 0.0125], rotation: [0, 0, 0],
+    });
+    const after = model.toSnapshot();
+    expect(model.commands.undo()).toBe(true);
+    expect(model.actors).toEqual(before.actors);
+    expect(model.commands.redo()).toBe(true);
+    expect(model.actors).toEqual(after.actors);
+  });
+
   it("plans and applies free-actor scale and rotation about the object origin", () => {
     const model = project([
       actor("actor-a", free([0, 0, 0])),
@@ -342,6 +423,28 @@ describe("SceneObject V1", () => {
       rotation: [0, 90, 0],
       scale: [2, 1, 1],
     });
+  });
+
+  it("recovers a saved zero-scale object and its rotated members", () => {
+    const model = project([actor("slope", {
+      mode: 2, location: [50, 50, 50], scale: [1, 0.0125, 0.0125], rotation: [0, 90, 0],
+    })]);
+    const objectId = model.commands.createSceneObject({ name: "Slope", memberActorIds: ["slope"] });
+    const collapse = model.commands.planSceneObjectTransform(objectId, { kind: "scale", factor: [1, 0, 1] });
+    if (!collapse.ok) throw new Error("expected supported scale");
+    expect(model.commands.applySceneObjectTransform(collapse)).toBe(true);
+    const reopened = ProjectModel.fromSnapshot(model.toSnapshot(), { idFactory: ids("reopen") });
+    const recover = reopened.commands.planSceneObjectTransform(objectId, { kind: "scale", factor: [1, 1.25, 1] });
+    if (!recover.ok) throw new Error("expected supported recovery");
+    expect(reopened.commands.applySceneObjectTransform(recover)).toBe(true);
+    expect(reopened.sceneObject(objectId)?.transform.scale).toEqual([1, 0.25, 1]);
+    expect(reopened.actor("slope")?.transform).toEqual({
+      mode: 2, location: [50, 50, 50], scale: [0.25, 0.0125, 0.0125], rotation: [0, 90, 0],
+    });
+    expect(reopened.commands.undo()).toBe(true);
+    expect(reopened.actor("slope")?.transform).toMatchObject({ scale: [0, 0.0125, 0.0125] });
+    expect(reopened.commands.redo()).toBe(true);
+    expect(reopened.sceneObject(objectId)?.transform.scale).toEqual([1, 0.25, 1]);
   });
 
   it("supports internal editing, copy remapping, Unpack and deleting members without losing copied links/params", () => {
@@ -454,6 +557,26 @@ describe("project-local Prefab definitions and instances", () => {
       factor: [2, 3, 4],
     })).toBe(true);
     expect(scalable.prefabInstance("free-instance")?.instanceTransform.scale).toEqual([2, 3, 4]);
+  });
+
+  it("recovers a saved collapsed Prefab instance without changing its template", () => {
+    const model = project([actor("free-source", {
+      mode: 2, location: [0, 0, 0], scale: [2, 0, 3], rotation: [0, 0, 0],
+    })], { idFactory: ids("zero-prefab") });
+    const objectId = model.commands.createSceneObject({ name: "Flat", memberActorIds: ["free-source"] });
+    const definition = model.commands.createPrefabDefinitionFromObject(objectId);
+    const templateBefore = model.prefabDefinition(definition.definitionId)?.objectTemplate;
+    const instanceId = model.commands.createPrefabInstance(definition.definitionId);
+    expect(model.commands.transformPrefabInstance(instanceId, { kind: "scale", factor: [0, 1, 1] })).toBe(true);
+    const reopened = ProjectModel.fromSnapshot(model.toSnapshot(), { idFactory: ids("reopen") });
+    expect(reopened.commands.transformPrefabInstance(instanceId, { kind: "scale", factor: [1.25, 1, 1] })).toBe(true);
+    expect(reopened.prefabInstance(instanceId)?.instanceTransform.scale).toEqual([0.25, 1, 1]);
+    expect(reopened.resolvePrefabInstance(instanceId).actors[0].transform).toMatchObject({ scale: [0.5, 0, 3] });
+    expect(reopened.prefabDefinition(definition.definitionId)?.objectTemplate).toEqual(templateBefore);
+    expect(reopened.commands.undo()).toBe(true);
+    expect(reopened.resolvePrefabInstance(instanceId).actors[0].transform).toMatchObject({ scale: [0, 0, 3] });
+    expect(reopened.commands.redo()).toBe(true);
+    expect(reopened.resolvePrefabInstance(instanceId).actors[0].transform).toMatchObject({ scale: [0.5, 0, 3] });
   });
 
   it("updates a Definition from an Object with fresh template ids and refreshes every instance", () => {

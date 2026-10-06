@@ -462,6 +462,7 @@ export class EditorModel {
   /** Monotonic persistent actor/link/header transitions; derived projections never advance it. */
   private persistentSequence = 0;
   private revisionState: RevisionVector = { actors: 0, selection: 0, links: 0, header: 0 };
+  private structureVersion = 0;
   private pendingDelta: EditDelta | null = null;
   /**
    * Identity of the persistent content currently shown.
@@ -523,6 +524,8 @@ export class EditorModel {
   get revisions(): RevisionVector { return { ...this.revisionState }; }
   get revisionVector(): RevisionVector { return this.revisions; }
   get actorRevision(): number { return this.revisionState.actors; }
+  /** Outliner identities change on insert/delete/type/Ord edits, not on movement or paint. */
+  get structureRevision(): number { return this.structureVersion; }
   get actorsRevision(): number { return this.revisionState.actors; }
   get selectionRevision(): number { return this.revisionState.selection; }
   get linksRevision(): number { return this.revisionState.links; }
@@ -1264,6 +1267,10 @@ export class EditorModel {
       this.overrides.set(id, normalized);
     }
     const next = this.actor(id);
+    if ((previous === null) !== (next === null)
+      || previous?.itemId !== next?.itemId || previous?.actorId !== next?.actorId) {
+      this.structureVersion += 1;
+    }
     const previousOccupancyCell = this.occupancyCell(previous);
     const nextOccupancyCell = this.occupancyCell(next);
     const sameOccupancyCell = previousOccupancyCell !== null

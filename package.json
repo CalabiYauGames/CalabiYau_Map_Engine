@@ -9,10 +9,10 @@
   "scripts": {
     "pack": "node obfuscate/build-wasm.mjs",
     "predev": "npm run pack",
-    "dev": "vite --host 127.0.0.1 --port 5173",
+    "dev": "vite --host 0.0.0.0 --port 5173",
     "prebuild": "npm run pack",
     "build": "tsc -b && vite build",
-    "preview": "vite preview --host 127.0.0.1 --port 5173",
+    "preview": "vite preview --host 0.0.0.0 --port 5173",
     "pretest": "npm run pack",
     "test": "vitest",
     "test:e2e": "node e2e/run-approved.mjs",

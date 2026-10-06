@@ -104,7 +104,7 @@ export default defineConfig({
   plugins: [react(), serveArtifacts(), auditDistribution()],
   // ugc.pack is the encrypted WASM core, imported with `?url`.
   assetsInclude: ["**/*.pack"],
-  server: { host: "127.0.0.1", port: 5173, strictPort: true, watch: WATCH },
-  preview: { host: "127.0.0.1", port: 5173, strictPort: true },
+  server: { host: "0.0.0.0", port: 5173, strictPort: true, watch: WATCH },
+  preview: { host: "0.0.0.0", port: 5173, strictPort: true },
   build: { sourcemap: false },
 });

@@ -1,5 +1,6 @@
 import {
   prefabTemplateObjects,
+  type ActorRecord,
   type ProjectModel,
   type SceneObjectTransformOperation,
 } from "../../project/model";
@@ -19,12 +20,18 @@ const CAPABILITY_PROBES: readonly SceneObjectTransformOperation[] = Object.freez
 
 function objectPreview(model: ProjectModel, objectId: string): ObjectPreviewItem {
   const object = model.sceneObject(objectId)!;
-  const plans = CAPABILITY_PROBES.map((operation) => model.planSceneObjectTransform(objectId, operation));
-  const supported = plans.filter((plan) => plan.ok).length;
-  const transformCapabilities: readonly ObjectTransformCapability[] = Object.freeze(plans.map((plan, index) => Object.freeze({
-    kind: CAPABILITY_PROBES[index].kind,
-    unavailableCount: plan.ok ? 0 : plan.incompatibleMembers.length,
+  // A capability badge only needs the members' capabilities, not three full
+  // transform plans and cloned Actor payloads on every project UI refresh.
+  const members = object.memberActorIds.map((id) => model.actor(id)).filter((actor): actor is ActorRecord => actor !== null);
+  const transformCapabilities: readonly ObjectTransformCapability[] = Object.freeze(CAPABILITY_PROBES.map((probe) => Object.freeze({
+    kind: probe.kind,
+    unavailableCount: members.filter((actor) => probe.kind === "translate"
+      ? !actor.capabilities.translate
+      : probe.kind === "scale"
+        ? !actor.capabilities.scale
+        : !actor.capabilities.rotateAxes[1]).length,
   })));
+  const supported = transformCapabilities.filter((capability) => capability.unavailableCount === 0).length;
   return Object.freeze({
     id: object.id,
     name: object.name,

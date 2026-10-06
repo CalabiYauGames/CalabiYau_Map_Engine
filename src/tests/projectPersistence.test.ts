@@ -11,7 +11,9 @@ import {
   PROJECT_PERSISTENCE_FORMAT,
   ProjectPersistenceError,
   buildCugcProjectPayload,
+  encodeCugcProject,
   restoreProjectFromCugc,
+  restoreProjectFromCugcAsync,
 } from "../project/projectPersistence";
 
 const PROJECT_ID = "11111111-1111-4111-8111-111111111111";
@@ -216,6 +218,37 @@ async function expectCode(action: () => unknown | Promise<unknown>, code: Projec
 }
 
 describe("ProjectModel CUGC persistence adapter", () => {
+  it("encodes an immutable save capture while subsequent edits continue", async () => {
+    const live = model();
+    const captured = live.toSnapshot();
+    const saving = encodeCugcProject(live, [editPlan()], opaqueBaseline(), {
+      commitId: COMMIT_ID,
+      createdBy: { app: "Map Engine", packageVersion: "0.1.0", commit: "fixture" },
+      persistedRevision: live.currentRevision,
+      actorsPerChunk: 1,
+    });
+    expect(live.commands.updateProjectSettings({ mapName: "Edited during save" })).toBe(true);
+    expect(live.commands.editSceneObjectActor("object-main", "actor-native-a", { color: [1, 2, 3] })).toBe(true);
+
+    const container = await decodeCugc(await saving);
+    const restored = await restoreProjectFromCugcAsync(container);
+    expect(restored.snapshot).toEqual(captured);
+    expect(restored.editPlanChain).toEqual([editPlan()]);
+    expect(live.project.projectSettings.mapName).toBe("Edited during save");
+    expect(live.actor("actor-native-a")?.color).toEqual([1, 2, 3]);
+    expect(live.dirty).toBe(true);
+  });
+
+  it("restores the same validated snapshot asynchronously and honors cancellation", async () => {
+    const container = await decoded(buildPayload());
+    const restored = await restoreProjectFromCugcAsync(container);
+    expect(restored.snapshot).toEqual(restoreProjectFromCugc(container).snapshot);
+    expect(restored.editPlanChain).toEqual(restoreProjectFromCugc(container).editPlanChain);
+    const abort = new AbortController();
+    abort.abort();
+    await expect(restoreProjectFromCugcAsync(container, {}, abort.signal)).rejects.toMatchObject({ name: "AbortError" });
+  });
+
   it("stores strict project, actor-chunk, prefab, link, settings, revision and EditPlan DTOs", async () => {
     const payload = buildPayload();
     const root = payload.project as Record<string, unknown>;

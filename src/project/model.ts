@@ -9,6 +9,7 @@ import {
 import {
   multiplyQuaternions,
   quaternionToUeRotation,
+  scaleByFactors,
   ueRotationToQuaternion,
   type Vector3,
 } from "../editor/transform";
@@ -365,13 +366,17 @@ function domainError(
   throw new ProjectDomainError(code, message, details ? readonlyClone(details) : undefined);
 }
 
+const deeplyFrozen = new WeakSet<object>();
+
 function deepFreeze<T>(value: T, seen = new WeakSet<object>()): T {
   if (value === null || typeof value !== "object") return value;
   const object = value as object;
-  if (seen.has(object)) return value;
+  if (deeplyFrozen.has(object) || seen.has(object)) return value;
   seen.add(object);
   for (const child of Object.values(object as Record<string, unknown>)) deepFreeze(child, seen);
-  return Object.freeze(value);
+  Object.freeze(value);
+  deeplyFrozen.add(object);
+  return value;
 }
 
 function clone<T>(value: T): T {
@@ -433,7 +438,10 @@ function normalizeActor(input: NewActorRecord | ActorRecord, id: string): ActorR
   };
 }
 
+const validatedActors = new WeakSet<ActorRecord>();
+
 function validateActor(actor: ActorRecord): void {
+  if (deeplyFrozen.has(actor) && validatedActors.has(actor)) return;
   if (!Number.isSafeInteger(actor.itemId) || actor.itemId < 0
     || !Number.isSafeInteger(actor.actorId)
     || (actor.nativeId !== undefined && !Number.isSafeInteger(actor.nativeId))) {
@@ -488,9 +496,31 @@ function nextEntityId(factory: IdFactory): string {
 }
 
 function findActor(data: ProjectData, id: string): ActorRecord {
-  const actor = data.actors.find((candidate) => candidate.id === id);
+  const actor = indexedActor(data.actors, id);
   if (!actor) domainError("PROJECT_ENTITY_NOT_FOUND", `actor ${id} was not found`, { entity: "actor", id });
   return actor;
+}
+
+const actorIndexes = new WeakMap<ActorRecord[], ReadonlyMap<string, ActorRecord>>();
+
+function indexedActor(actors: ActorRecord[], id: string): ActorRecord | undefined {
+  if (!deeplyFrozen.has(actors)) return actors.find((actor) => actor.id === id);
+  let index = actorIndexes.get(actors);
+  if (!index) {
+    index = new Map(actors.map((actor) => [actor.id, actor]));
+    actorIndexes.set(actors, index);
+  }
+  return index.get(id);
+}
+
+function actorsForIds(data: ProjectData, ids: readonly string[]): ActorRecord[] {
+  if (deeplyFrozen.has(data.actors) || ids.length < 8) return ids.map((id) => findActor(data, id));
+  const byId = new Map(data.actors.map((actor) => [actor.id, actor]));
+  return ids.map((id) => {
+    const actor = byId.get(id);
+    if (!actor) domainError("PROJECT_ENTITY_NOT_FOUND", `actor ${id} was not found`, { entity: "actor", id });
+    return actor;
+  });
 }
 
 function findObject(data: ProjectData, id: string): SceneObject {
@@ -538,7 +568,7 @@ function resolvePrefabSourceSelection(
   if (memberActorIds.length === 0 || new Set(memberActorIds).size !== memberActorIds.length) {
     domainError("OBJECT_EMPTY_SELECTION", "a prefab needs a non-empty unique actor selection");
   }
-  const actors = memberActorIds.map((id) => findActor(data, id));
+  const actors = actorsForIds(data, memberActorIds);
   const selected = new Set(memberActorIds);
   const objects = data.sceneObjects.filter((object) => {
     const selectedMembers = object.memberActorIds.filter((id) => selected.has(id));
@@ -681,10 +711,12 @@ function definitionCycle(data: ProjectData): readonly string[] | null {
 
 function normalizeInstanceStatuses(data: ProjectData): void {
   const definitions = new Set(data.prefabDefinitions.map((definition) => definition.id));
-  data.prefabInstances = data.prefabInstances.map((instance) => ({
-    ...instance,
-    status: definitions.has(instance.definitionId) ? "ready" : "broken",
-  }));
+  if (data.prefabInstances.every((instance) =>
+    instance.status === (definitions.has(instance.definitionId) ? "ready" : "broken"))) return;
+  data.prefabInstances = data.prefabInstances.map((instance) => {
+    const status = definitions.has(instance.definitionId) ? "ready" : "broken";
+    return instance.status === status ? instance : { ...instance, status };
+  });
 }
 
 function validateTemplate(template: PrefabObjectTemplate): void {
@@ -799,6 +831,8 @@ function validatePrefabExchange(
   }
 }
 
+const actorIdSets = new WeakMap<ActorRecord[], ReadonlySet<string>>();
+
 function validateData(data: ProjectData, allowBroken: boolean): void {
   if (!Number.isSafeInteger(data.project.currentRevision) || data.project.currentRevision < 0) {
     domainError("PROJECT_INVALID_INPUT", "currentRevision must be a non-negative safe integer");
@@ -818,12 +852,28 @@ function validateData(data: ProjectData, allowBroken: boolean): void {
     domainError("PROJECT_INVALID_INPUT", "native baseline descriptor is invalid");
   }
 
+  let actorIds = deeplyFrozen.has(data.actors) ? actorIdSets.get(data.actors) : undefined;
+  if (!actorIds) {
+    const checked = new Set<string>();
+    for (const actor of data.actors) {
+      if (!actor.id || checked.has(actor.id)) {
+        domainError("PROJECT_DUPLICATE_ID", `duplicate actor id ${actor.id}`, { entity: "actor", id: actor.id });
+      }
+      checked.add(actor.id);
+      validateActor(actor);
+      validatedActors.add(actor);
+    }
+    actorIds = checked;
+    actorIdSets.set(data.actors, checked);
+  }
+  if (actorIds.has(data.project.id)) {
+    domainError("PROJECT_DUPLICATE_ID", `duplicate actor id ${data.project.id}`);
+  }
   const ids = new Set<string>([data.project.id]);
   const register = (id: string, entity: string): void => {
-    if (!id || ids.has(id)) domainError("PROJECT_DUPLICATE_ID", `duplicate ${entity} id ${id}`, { entity, id });
+    if (!id || ids.has(id) || actorIds.has(id)) domainError("PROJECT_DUPLICATE_ID", `duplicate ${entity} id ${id}`, { entity, id });
     ids.add(id);
   };
-  for (const actor of data.actors) register(actor.id, "actor");
   for (const object of data.sceneObjects) register(object.id, "object");
   for (const definition of data.prefabDefinitions) {
     register(definition.id, "prefab-definition");
@@ -832,8 +882,6 @@ function validateData(data: ProjectData, allowBroken: boolean): void {
   }
   for (const instance of data.prefabInstances) register(instance.id, "prefab-instance");
 
-  const actorIds = new Set(data.actors.map((actor) => actor.id));
-  for (const actor of data.actors) validateActor(actor);
   const ownedActors = new Set<string>();
   for (const object of data.sceneObjects) {
     finiteVector(object.origin, "object origin");
@@ -903,19 +951,42 @@ function dataFromSnapshot(snapshot: ProjectSnapshot): ProjectData {
 }
 
 function snapshotFromData(data: ProjectData): ProjectSnapshot {
-  return readonlyClone({
-    project: data.project,
-    nativeBaseline: data.nativeBaseline,
-    actors: data.actors,
-    sceneObjects: data.sceneObjects,
-    prefabDefinitions: data.prefabDefinitions,
-    prefabInstances: data.prefabInstances,
-    links: data.links,
-  });
+  return data;
 }
 
 function dataEqual(left: unknown, right: unknown): boolean {
-  return JSON.stringify(left) === JSON.stringify(right);
+  if (Object.is(left, right)) return true;
+  if (left === null || right === null || typeof left !== "object" || typeof right !== "object") return false;
+  if (Array.isArray(left) || Array.isArray(right)) {
+    return Array.isArray(left) && Array.isArray(right) && left.length === right.length
+      && left.every((value, index) => dataEqual(value, right[index]));
+  }
+  const keys = Object.keys(left);
+  const other = right as Record<string, unknown>;
+  return keys.length === Object.keys(right).length
+    && keys.every((key) => Object.hasOwn(other, key) && dataEqual((left as Record<string, unknown>)[key], other[key]));
+}
+
+function commandDraft(data: ProjectData): ProjectData {
+  // Commands replace records; only the collection containers need private copies.
+  return {
+    ...data,
+    actors: [...data.actors],
+    sceneObjects: [...data.sceneObjects],
+    prefabDefinitions: [...data.prefabDefinitions],
+    prefabInstances: [...data.prefabInstances],
+    links: [...data.links],
+  };
+}
+
+function shareUnchangedCollections(before: ProjectData, after: ProjectData): void {
+  for (const key of ["actors", "sceneObjects", "prefabDefinitions", "prefabInstances", "links"] as const) {
+    const previous = before[key];
+    const next = after[key];
+    if (previous.length === next.length && previous.every((value, index) => value === next[index])) {
+      Object.assign(after, { [key]: previous });
+    }
+  }
 }
 
 function materializedActorPayloadKey(
@@ -986,7 +1057,7 @@ function nextObjectAfterOperation(object: SceneObject, operation: SceneObjectTra
       ...object,
       transform: {
         ...transform,
-        scale: transform.scale.map((value, axis) => value * operation.factor[axis]) as Vector3,
+        scale: scaleByFactors(transform.scale, operation.factor),
       },
     };
   }
@@ -1069,7 +1140,8 @@ function assertDefinitionInstancesSupported(
 
 function applyAuthorTransform(transform: EditorTransform, author: AuthorTransform, origin: Vector3): EditorTransform {
   let result = transform;
-  if (author.scale.some((value) => value !== 1)) result = scaleTransformAbout(result, author.scale, origin);
+  // An absolute instance transform must retain zero axes authored in its template.
+  if (author.scale.some((value) => value !== 1)) result = scaleTransformAbout(result, author.scale, origin, false);
   if (author.rotation.some((value) => value !== 0)) {
     result = spinTransform(result, ueRotationToQuaternion(author.rotation), origin);
   }
@@ -1126,7 +1198,7 @@ export class ProjectModel {
     allowBroken: boolean,
   ) {
     validateData(data, allowBroken);
-    this.#data = clone(data);
+    this.#data = deepFreeze(data);
     this.#lastSavedRevision = lastSavedRevision;
     let transactionDepth = 0;
     controls.set(this, {
@@ -1135,17 +1207,14 @@ export class ProjectModel {
         mutate: (draft: ProjectData) => T,
         executeOptions: { readonly assumeChanged?: boolean } = {},
       ): { changed: boolean; result: T } => {
-        // Published ProjectData snapshots are never mutated in place: every
-        // command writes a private clone and swaps it in. History can therefore
-        // retain the old/new snapshots by reference and leave cloning to the
-        // Undo/Redo restore boundary.
         const before = this.#data;
-        const draft = clone(this.#data);
+        const draft = commandDraft(before);
         const result = mutate(draft);
+        shareUnchangedCollections(before, draft);
         validateData(draft, true);
         if (!executeOptions.assumeChanged && dataEqual(before, draft)) return { changed: false, result };
         draft.project = { ...draft.project, currentRevision: this.#data.project.currentRevision + 1 };
-        this.#data = draft;
+        this.#data = deepFreeze(draft);
         this.#undoStack.push({ label, before, after: draft });
         this.#redoStack = [];
         return { changed: true, result };
@@ -1182,7 +1251,7 @@ export class ProjectModel {
             project: { ...this.#data.project, currentRevision: before.project.currentRevision + 1 },
           };
           validateData(after, true);
-          this.#data = after;
+          this.#data = deepFreeze(after);
           this.#undoStack = [...undoBefore, { label, before, after }];
           this.#redoStack = [];
           this.#prefabCache.clear();
@@ -1215,10 +1284,9 @@ export class ProjectModel {
         const entry = this.#undoStack.pop();
         if (!entry) return false;
         const revision = this.#data.project.currentRevision + 1;
-        const restored = clone(entry.before);
-        restored.project = { ...restored.project, currentRevision: revision };
+        const restored = { ...entry.before, project: { ...entry.before.project, currentRevision: revision } };
         validateData(restored, true);
-        this.#data = restored;
+        this.#data = deepFreeze(restored);
         this.#redoStack.push(entry);
         this.#prefabCache.clear();
         return true;
@@ -1227,10 +1295,9 @@ export class ProjectModel {
         const entry = this.#redoStack.pop();
         if (!entry) return false;
         const revision = this.#data.project.currentRevision + 1;
-        const restored = clone(entry.after);
-        restored.project = { ...restored.project, currentRevision: revision };
+        const restored = { ...entry.after, project: { ...entry.after.project, currentRevision: revision } };
         validateData(restored, true);
-        this.#data = restored;
+        this.#data = deepFreeze(restored);
         this.#undoStack.push(entry);
         this.#prefabCache.clear();
         return true;
@@ -1279,13 +1346,45 @@ export class ProjectModel {
     return new ProjectModel(data, data.project.currentRevision, options, true);
   }
 
-  get project(): Project { return readonlyClone(this.#data.project); }
-  get nativeBaseline(): NativeBaselineDescriptor { return readonlyClone(this.#data.nativeBaseline); }
-  get actors(): readonly ActorRecord[] { return readonlyClone(this.#data.actors); }
-  get sceneObjects(): readonly SceneObject[] { return readonlyClone(this.#data.sceneObjects); }
-  get prefabDefinitions(): readonly PrefabDefinition[] { return readonlyClone(this.#data.prefabDefinitions); }
-  get prefabInstances(): readonly PrefabInstance[] { return readonlyClone(this.#data.prefabInstances); }
-  get links(): readonly ProjectLink[] { return readonlyClone(this.#data.links); }
+  /** Restore large maps in bounded tasks while keeping the same validation boundary. */
+  static async fromSnapshotAsync(
+    snapshot: ProjectSnapshot,
+    options: ProjectModelOptions = {},
+    signal?: AbortSignal,
+  ): Promise<ProjectModel> {
+    const actors: ActorRecord[] = [];
+    for (let start = 0; start < snapshot.actors.length; start += 2_000) {
+      if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+      const end = Math.min(start + 2_000, snapshot.actors.length);
+      for (let index = start; index < end; index += 1) {
+        const actor = snapshot.actors[index];
+        const owned = normalizeActor(actorAsNew(actor), actor.id);
+        validateActor(owned);
+        validatedActors.add(owned);
+        actors.push(deepFreeze(owned));
+      }
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    }
+    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+    const data: ProjectData = {
+      project: clone(snapshot.project),
+      nativeBaseline: clone(snapshot.nativeBaseline),
+      actors,
+      sceneObjects: clone([...snapshot.sceneObjects]),
+      prefabDefinitions: clone([...snapshot.prefabDefinitions]),
+      prefabInstances: clone([...snapshot.prefabInstances]),
+      links: clone([...snapshot.links]),
+    };
+    return new ProjectModel(data, data.project.currentRevision, options, true);
+  }
+
+  get project(): Project { return this.#data.project; }
+  get nativeBaseline(): NativeBaselineDescriptor { return this.#data.nativeBaseline; }
+  get actors(): readonly ActorRecord[] { return this.#data.actors; }
+  get sceneObjects(): readonly SceneObject[] { return this.#data.sceneObjects; }
+  get prefabDefinitions(): readonly PrefabDefinition[] { return this.#data.prefabDefinitions; }
+  get prefabInstances(): readonly PrefabInstance[] { return this.#data.prefabInstances; }
+  get links(): readonly ProjectLink[] { return this.#data.links; }
   get currentRevision(): number { return this.#data.project.currentRevision; }
   get lastSavedRevision(): number | null { return this.#lastSavedRevision; }
   get dirty(): boolean {
@@ -1300,18 +1399,18 @@ export class ProjectModel {
   get referenceIndex(): ReferenceIndex { return readonlyClone(buildReferenceIndex(this.#data)); }
 
   actor(id: string): ActorRecord | null {
-    const actor = this.#data.actors.find((candidate) => candidate.id === id);
-    return actor ? readonlyClone(actor) : null;
+    const actor = indexedActor(this.#data.actors, id);
+    return actor ?? null;
   }
 
   sceneObject(id: string): SceneObject | null {
     const object = this.#data.sceneObjects.find((candidate) => candidate.id === id);
-    return object ? readonlyClone(object) : null;
+    return object ?? null;
   }
 
   prefabDefinition(id: string): PrefabDefinition | null {
     const definition = this.#data.prefabDefinitions.find((candidate) => candidate.id === id);
-    return definition ? readonlyClone(definition) : null;
+    return definition ?? null;
   }
 
   /** Cheap placement-cache key that does not clone the Definition template. */
@@ -1321,7 +1420,7 @@ export class ProjectModel {
 
   prefabInstance(id: string): PrefabInstance | null {
     const instance = this.#data.prefabInstances.find((candidate) => candidate.id === id);
-    return instance ? readonlyClone(instance) : null;
+    return instance ?? null;
   }
 
   toSnapshot(): ProjectSnapshot {
@@ -1329,7 +1428,7 @@ export class ProjectModel {
   }
 
   captureSnapshot(): CapturedProjectSnapshot {
-    return readonlyClone({ snapshotRevision: this.currentRevision, snapshot: this.toSnapshot() });
+    return Object.freeze({ snapshotRevision: this.currentRevision, snapshot: this.toSnapshot() });
   }
 
   planSceneObjectTransform(objectId: string, operation: SceneObjectTransformOperation): SceneObjectTransformPlan {
@@ -1584,7 +1683,7 @@ export class ProjectCommandBus {
     if (duplicateSourceKeys) {
       domainError("PROJECT_INVALID_INPUT", "materialized Actor source keys must be unique");
     }
-    let beforeIds = new Set<string>();
+    let removedActorIds: string[] = [];
     const addedActorIds: string[] = [];
     const actorIdBySourceKey: Record<string, string> = {};
     this.#control.execute("同步项目结构体", (draft) => {
@@ -1598,16 +1697,29 @@ export class ProjectCommandBus {
         index.set(key, bucket);
       };
       const unused = new Set(draft.actors.map((actor) => actor.id));
-      beforeIds = new Set(unused);
       const byId = new Map(draft.actors.map((actor) => [actor.id, actor]));
       const byNativeId = new Map<number, ActorBucket>();
       const byActorId = new Map<number, ActorBucket>();
       const byPayload = new Map<string, ActorBucket>();
-      for (const actor of draft.actors) {
-        if (actor.nativeId !== undefined) append(byNativeId, actor.nativeId, actor);
-        if (actor.actorId > 0) append(byActorId, actor.actorId, actor);
-        append(byPayload, materializedActorPayloadKey(actor), actor);
-      }
+      let fallbackIndexed = false;
+      let payloadIndexed = false;
+      const indexFallback = (): void => {
+        if (fallbackIndexed) return;
+        fallbackIndexed = true;
+        for (const actor of draft.actors) {
+          if (!unused.has(actor.id)) continue;
+          if (actor.nativeId !== undefined) append(byNativeId, actor.nativeId, actor);
+          if (actor.actorId > 0) append(byActorId, actor.actorId, actor);
+        }
+      };
+      const indexPayload = (): void => {
+        if (payloadIndexed) return;
+        payloadIndexed = true;
+        for (const actor of draft.actors) {
+          if (!unused.has(actor.id)) continue;
+          append(byPayload, materializedActorPayloadKey(actor), actor);
+        }
+      };
       const takeFirstUnused = <K>(index: Map<K, ActorBucket>, key: K): ActorRecord | null => {
         const bucket = index.get(key);
         if (!bucket) return null;
@@ -1618,11 +1730,12 @@ export class ProjectCommandBus {
         return null;
       };
       const nextActors: ActorRecord[] = [];
-      const claim = (input: SynchronizeProjectActorInput, normalized: ActorRecord): ActorRecord | null => {
+      const claim = (input: SynchronizeProjectActorInput): ActorRecord | null => {
         if (input.projectId) {
           const projected = byId.get(input.projectId);
           if (projected && unused.has(projected.id)) return projected;
         }
+        indexFallback();
         if (input.nativeId !== undefined) {
           const native = takeFirstUnused(byNativeId, input.nativeId);
           if (native) return native;
@@ -1631,22 +1744,43 @@ export class ProjectCommandBus {
           const byOrd = takeFirstUnused(byActorId, input.actorId as number);
           if (byOrd) return byOrd;
         }
-        return takeFirstUnused(byPayload, materializedActorPayloadKey(normalized));
+        indexPayload();
+        return takeFirstUnused(byPayload, materializedActorPayloadKey({
+          itemId: input.itemId,
+          transform: input.transform,
+          color: input.color ?? null,
+          params: input.params ?? [],
+        }));
       };
       for (const input of inputs) {
-        const normalized = normalizeActor(input, input.projectId || "materialized-candidate");
-        const existing = claim(input, normalized);
+        const existing = claim(input);
         const id = existing?.id ?? nextEntityId(this.idFactory);
+        const unchanged = existing
+          && existing.itemId === input.itemId && existing.actorId === (input.actorId ?? 0)
+          && dataEqual(existing.transform, input.transform)
+          && dataEqual(existing.color, input.color ?? null)
+          && dataEqual(existing.params, input.params ?? [])
+          && (input.capabilities === undefined
+            ? input.projectId === existing.id || dataEqual(existing.capabilities, capabilitiesForTransform(input.transform))
+            : dataEqual(existing.capabilities, input.capabilities));
+        const normalized = unchanged
+          ? existing.nativeId === input.nativeId
+            ? existing
+            : { ...existing, nativeId: input.nativeId }
+          : normalizeActor(input, id);
         if (!existing) addedActorIds.push(id);
         unused.delete(id);
         actorIdBySourceKey[String(input.sourceKey)] = id;
-        nextActors.push({ ...normalized, id });
+        nextActors.push(normalized);
       }
+      removedActorIds = [...unused];
       const surviving = new Set(nextActors.map((actor) => actor.id));
       draft.actors = nextActors;
       draft.sceneObjects = draft.sceneObjects.flatMap((object) => {
         const memberActorIds = object.memberActorIds.filter((id) => surviving.has(id));
-        return memberActorIds.length > 0 ? [{ ...object, memberActorIds }] : [];
+        return memberActorIds.length > 0
+          ? [memberActorIds.length === object.memberActorIds.length ? object : { ...object, memberActorIds }]
+          : [];
       });
       draft.links = links.map((link) => {
         const mainActorId = actorIdBySourceKey[String(link.mainSourceKey)];
@@ -1664,11 +1798,10 @@ export class ProjectCommandBus {
       });
       return undefined;
     });
-    const afterIds = new Set(Object.values(actorIdBySourceKey));
-    return readonlyClone({
-      actorIdBySourceKey,
-      addedActorIds,
-      removedActorIds: [...beforeIds].filter((id) => !afterIds.has(id)),
+    return Object.freeze({
+      actorIdBySourceKey: Object.freeze(actorIdBySourceKey),
+      addedActorIds: Object.freeze(addedActorIds),
+      removedActorIds: Object.freeze(removedActorIds),
     });
   }
 
@@ -1679,7 +1812,7 @@ export class ProjectCommandBus {
       if (memberActorIds.length === 0 || new Set(memberActorIds).size !== memberActorIds.length) {
         domainError("OBJECT_EMPTY_SELECTION", "an object needs a non-empty unique actor selection");
       }
-      const actors = memberActorIds.map((id) => findActor(draft, id));
+      const actors = actorsForIds(draft, memberActorIds);
       for (const actor of actors) {
         const owner = memberOwner(draft, actor.id);
         if (owner) {
@@ -1718,9 +1851,13 @@ export class ProjectCommandBus {
       const objectIndex = draft.sceneObjects.findIndex((object) => object.id === plan.objectId);
       if (objectIndex < 0) findObject(draft, plan.objectId);
       draft.sceneObjects[objectIndex] = clone(plan.objectAfter);
+      const actorIndexById = new Map(draft.actors.map((actor, index) => [actor.id, index]));
       for (const actorAfter of plan.actorsAfter) {
-        const actorIndex = draft.actors.findIndex((actor) => actor.id === actorAfter.id);
-        if (actorIndex < 0) findActor(draft, actorAfter.id);
+        const actorIndex = actorIndexById.get(actorAfter.id);
+        if (actorIndex === undefined) {
+          findActor(draft, actorAfter.id);
+          continue;
+        }
         draft.actors[actorIndex] = clone(actorAfter);
       }
     }).changed;
@@ -1767,8 +1904,8 @@ export class ProjectCommandBus {
     this.#control.execute("复制对象", (draft) => {
       const object = findObject(draft, objectId);
       const selected = new Set(object.memberActorIds);
-      for (const actorId of object.memberActorIds) {
-        const actor = findActor(draft, actorId);
+      for (const actor of actorsForIds(draft, object.memberActorIds)) {
+        const actorId = actor.id;
         draft.actors.push(normalizeActor({
           ...actorAsNew(actor),
           id: remap.get(actorId),
@@ -2214,7 +2351,7 @@ export class ProjectCommandBus {
       : operation.kind === "scale"
         ? {
           ...current,
-          scale: current.scale.map((value, axis) => value * operation.factor[axis]) as Vector3,
+          scale: scaleByFactors(current.scale, operation.factor),
         }
         : {
           ...current,

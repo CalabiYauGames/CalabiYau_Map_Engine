@@ -45,6 +45,7 @@ import {
   type UgcpProvenance,
 } from "./ugcpTypes";
 import { CUGC_SCHEMA_VERSION } from "./versionRegistry";
+import { encodeCugc } from "./cugc";
 
 export const PROJECT_PERSISTENCE_FORMAT = "calabiyau-project" as const;
 export const PROJECT_PERSISTENCE_SCHEMA_VERSION = CUGC_SCHEMA_VERSION;
@@ -1023,17 +1024,55 @@ export function buildCugcProjectPayload(
   nativeBaseline: OpaqueNativeBaseline,
   options: BuildCugcProjectPayloadOptions,
 ): CugcProjectPayload {
-  const limits = limitsWith(options.limits);
   const capture = model.captureSnapshot();
+  return buildCugcProjectPayloadFromSnapshot(capture.snapshot, editPlanChain, nativeBaseline, options);
+}
+
+export async function encodeCugcProject(
+  model: ProjectModel,
+  editPlanChain: readonly EditPlan[],
+  nativeBaseline: OpaqueNativeBaseline,
+  options: BuildCugcProjectPayloadOptions,
+): Promise<Uint8Array<ArrayBuffer>> {
+  const snapshot = model.captureSnapshot().snapshot;
+  const steps = buildCugcProjectPayloadSteps(snapshot, editPlanChain, nativeBaseline, options);
+  let step = steps.next();
+  while (!step.done) {
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    step = steps.next();
+  }
+  return encodeCugc(step.value);
+}
+
+/** Convert an immutable capture to compact Actor buffers before crossing threads. */
+export function buildCugcProjectPayloadFromSnapshot(
+  captured: ProjectSnapshot,
+  editPlanChain: readonly EditPlan[],
+  nativeBaseline: OpaqueNativeBaseline,
+  options: BuildCugcProjectPayloadOptions,
+): CugcProjectPayload {
+  const steps = buildCugcProjectPayloadSteps(captured, editPlanChain, nativeBaseline, options);
+  let step = steps.next();
+  while (!step.done) step = steps.next();
+  return step.value;
+}
+
+function* buildCugcProjectPayloadSteps(
+  captured: ProjectSnapshot,
+  editPlanChain: readonly EditPlan[],
+  nativeBaseline: OpaqueNativeBaseline,
+  options: BuildCugcProjectPayloadOptions,
+): Generator<void, CugcProjectPayload> {
+  const limits = limitsWith(options.limits);
   if (!Number.isSafeInteger(options.persistedRevision) || options.persistedRevision < 0) {
     throw new TypeError("persistedRevision must be a non-negative safe integer.");
   }
-  if (options.persistedRevision < capture.snapshotRevision) {
+  if (options.persistedRevision < captured.project.currentRevision) {
     throw new RangeError("persistedRevision cannot predate the captured ProjectModel revision.");
   }
   const snapshot: ProjectSnapshot = {
-    ...capture.snapshot,
-    project: { ...capture.snapshot.project, currentRevision: options.persistedRevision },
+    ...captured,
+    project: { ...captured.project, currentRevision: options.persistedRevision },
   };
   if (snapshot.project.cugcSchemaVersion !== CUGC_SCHEMA_VERSION) {
     fail("PROJECT_PERSISTENCE_SCHEMA_UNSUPPORTED", "Saving this ProjectModel requires an explicit schema migration.");
@@ -1078,6 +1117,7 @@ export function buildCugcProjectPayload(
     }
     actorChunks.push({ actorCount: actors.length, bytes });
     indexes.push({ path: `actors/chunk-${index.toString().padStart(6, "0")}.bin`, actorCount: actors.length });
+    yield;
   }
   const projectJson: ProjectJsonV1 = {
     format: PROJECT_PERSISTENCE_FORMAT,
@@ -1123,10 +1163,10 @@ function rawAccess(decoded: DecodedCugcProject): ProjectPersistenceRawAccess {
 }
 
 /** Restore exact known DTOs; future minor DTOs remain raw and read-only. */
-export function restoreProjectFromCugc(
+function* restoreProjectSteps(
   decoded: DecodedCugcProject,
   options: RestoreProjectPersistenceOptions = {},
-): RestoredCugcProject {
+): Generator<ProjectSnapshot | null, RestoredCugcProject, ProjectModel | undefined> {
   const limits = limitsWith(options.limits);
   const root = object(decoded.payload.project, "project/project.json");
   if (root.format !== PROJECT_PERSISTENCE_FORMAT) {
@@ -1168,7 +1208,7 @@ export function restoreProjectFromCugc(
     fail("PROJECT_PERSISTENCE_ACTOR_COUNT_MISMATCH", "Actor chunk count disagrees with project/project.json.");
   }
   const actors: ActorRecord[] = [];
-  decoded.payload.actorChunks.forEach((chunk, index) => {
+  for (const [index, chunk] of decoded.payload.actorChunks.entries()) {
     const declared = projectDto.actors.chunks[index];
     if (chunk.actorCount !== declared.actorCount) {
       fail("PROJECT_PERSISTENCE_ACTOR_COUNT_MISMATCH", `Actor count disagrees for chunk ${index}.`);
@@ -1189,7 +1229,8 @@ export function restoreProjectFromCugc(
     // Archive callers can raise the per-chunk quota beyond V8's function
     // argument limit, so never spread an archive-controlled collection here.
     for (const actor of parsed) actors.push(actor);
-  });
+    yield null;
+  }
   if (actors.length !== projectDto.actors.actorCount || actors.length > limits.maxActors) {
     fail("PROJECT_PERSISTENCE_ACTOR_COUNT_MISMATCH", "Total Actor count disagrees with project/project.json.");
   }
@@ -1216,7 +1257,9 @@ export function restoreProjectFromCugc(
 
   let model: ProjectModel;
   try {
-    model = ProjectModel.fromSnapshot(snapshot, { idFactory: options.idFactory });
+    const restored = yield snapshot;
+    if (!restored) throw new Error("Project restoration did not provide a model.");
+    model = restored;
   } catch (error) {
     if (error instanceof ProjectDomainError) {
       fail("PROJECT_PERSISTENCE_ID_MISMATCH", "ProjectModel rejected persisted identity or references.", error);
@@ -1243,4 +1286,50 @@ export function restoreProjectFromCugc(
     nativeBaseline: decoded.payload.nativeBaseline,
     raw: rawAccess(decoded),
   };
+}
+
+/** Synchronous adapter for small snapshots and non-browser consumers. */
+export function restoreProjectFromCugc(
+  decoded: DecodedCugcProject,
+  options: RestoreProjectPersistenceOptions = {},
+): RestoredCugcProject {
+  const steps = restoreProjectSteps(decoded, options);
+  let step = steps.next();
+  while (!step.done) {
+    if (step.value === null) {
+      step = steps.next();
+    } else {
+      try {
+        step = steps.next(ProjectModel.fromSnapshot(step.value, { idFactory: options.idFactory }));
+      } catch (error) {
+        step = steps.throw(error);
+      }
+    }
+  }
+  return step.value;
+}
+
+/** Actor chunks and model ownership are restored without one multi-second UI task. */
+export async function restoreProjectFromCugcAsync(
+  decoded: DecodedCugcProject,
+  options: RestoreProjectPersistenceOptions = {},
+  signal?: AbortSignal,
+): Promise<RestoredCugcProject> {
+  const steps = restoreProjectSteps(decoded, options);
+  let step = steps.next();
+  while (!step.done) {
+    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+    if (step.value === null) {
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      step = steps.next();
+    } else {
+      try {
+        const model = await ProjectModel.fromSnapshotAsync(step.value, { idFactory: options.idFactory }, signal);
+        step = steps.next(model);
+      } catch (error) {
+        step = steps.throw(error);
+      }
+    }
+  }
+  return step.value;
 }
