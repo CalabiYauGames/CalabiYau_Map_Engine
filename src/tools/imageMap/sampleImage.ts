@@ -8,12 +8,16 @@
  * the finished wall.
  */
 
+// 中文：图片解码与重采样——依赖浏览器的 createImageBitmap 做高质量缩放。
+
+// 中文：重采样后的像素数据及其尺寸。
 export interface SampledImage {
   pixels: Uint8ClampedArray;
   width: number;
   height: number;
 }
 
+// 中文：原始图片文件及其位图、对象 URL 与文件名。
 export interface SourceImage {
   bitmap: ImageBitmap;
   width: number;
@@ -26,6 +30,7 @@ export interface SourceImage {
 const MAX_SOURCE_PIXELS = 64 * 1024 * 1024;
 
 /** Decode a picked file, keeping the full-resolution bitmap for resampling. */
+// 中文：解码用户选中的图片，并保留全分辨率位图供重采样。
 export async function loadSourceImage(file: File): Promise<SourceImage> {
   let bitmap: ImageBitmap;
   try {
@@ -40,6 +45,7 @@ export async function loadSourceImage(file: File): Promise<SourceImage> {
   return { bitmap, width: bitmap.width, height: bitmap.height, url: URL.createObjectURL(file), name: file.name };
 }
 
+// 中文：释放位图与对象 URL，避免内存泄漏。
 export function releaseSourceImage(image: SourceImage | null): void {
   if (!image) return;
   image.bitmap.close();
@@ -67,6 +73,7 @@ function createCanvas(width: number, height: number): { canvas: HTMLCanvasElemen
  * grid, and a wall that is 40 x 30 blocks should use all of it. `fitAspect` in
  * the planner is what keeps the two in step when the user asks it to.
  */
+// 中文：重采样到精确的 width×height；比例由调用方决定。
 export async function sampleImage(source: SourceImage, width: number, height: number): Promise<SampledImage> {
   const resized = await createImageBitmap(source.bitmap, {
     resizeWidth: width,

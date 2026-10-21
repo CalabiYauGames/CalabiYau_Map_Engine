@@ -1,3 +1,4 @@
+// 中文：从工程模型派生侧栏预览数据（场景对象与预制件），不依赖 UI 计数器。
 import {
   prefabTemplateObjects,
   type ActorRecord,
@@ -22,6 +23,7 @@ function objectPreview(model: ProjectModel, objectId: string): ObjectPreviewItem
   const object = model.sceneObject(objectId)!;
   // A capability badge only needs the members' capabilities, not three full
   // transform plans and cloned Actor payloads on every project UI refresh.
+  // 中文：仅汇总成员能力，避免每次刷新都生成完整变换方案。
   const members = object.memberActorIds.map((id) => model.actor(id)).filter((actor): actor is ActorRecord => actor !== null);
   const transformCapabilities: readonly ObjectTransformCapability[] = Object.freeze(CAPABILITY_PROBES.map((probe) => Object.freeze({
     kind: probe.kind,

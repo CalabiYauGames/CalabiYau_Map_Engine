@@ -1,3 +1,4 @@
+// 中文：左侧常驻活动栏：切换侧栏视图（工作区/编辑器/工具）并打开设置。
 import { FolderTree, PencilRuler, Settings, Wrench } from "lucide-react";
 import type { SidePanelView } from "../state/workspaceStore";
 
@@ -39,6 +40,7 @@ export function ActivityBar({ panelOpen, panelView, workspaceCount, settingsOpen
       const label = `${active ? "隐藏" : "显示"}${item.name}`;
       return <button
         key={item.view}
+        // 中文：active 表示侧栏正显示该视图，lit 表示编辑器已激活，两者独立。
         // `is-armed` is not `is-active`: one says the column is showing this
         // panel, the other says the viewport is in edit mode, and the whole
         // point of the second is that it is true while the panel is collapsed.

@@ -1,3 +1,4 @@
+// 中文：模型转像素方块弹窗：把模型体素化并按方块色域求解染色。
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Boxes, Upload, X } from "lucide-react";
 import type { ImportedMap } from "../../api/contracts";
@@ -55,6 +56,7 @@ import {
 import { VoxelPreview } from "./VoxelPreview";
 
 export interface ModelToMapSubmission {
+  // 中文：生成批次与写入目标（预览/保存/覆盖）。
   /** Batches split by the actors' native persistence modes. */
   batches: ActorBatch[];
   target: BuildTarget;
@@ -198,6 +200,7 @@ function constrainLockedModelSize(
  * the result is a second of work and it happens again on every drag.
  */
 export function ModelToBlocksDialog(props: ModelToBlocksDialogProps) {
+  // 中文：负责模型加载、朝向/尺寸调整、体素化与方块配色。
   const { open, onClose } = props;
   const fieldId = useId();
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -386,6 +389,7 @@ export function ModelToBlocksDialog(props: ModelToBlocksDialogProps) {
   ].join("|");
   // Effects run after paint, so clearing stale state in the solve effect alone
   // leaves one frame in which a changed control can submit the previous plan.
+  // 中文：请求键不匹配时视为过期，避免提交上一版计划。
   const plan = planned?.requestKey === planRequestKey ? planned.value : null;
 
   const nameOf = useCallback(
@@ -497,6 +501,7 @@ export function ModelToBlocksDialog(props: ModelToBlocksDialogProps) {
 
   useEffect(() => {
     if (!open) return;
+    // 中文：生成进行中时 Escape 不关闭弹窗。
     const onKeyDown = (event: KeyboardEvent) => { if (event.key === "Escape" && working !== "building") onClose(); };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
@@ -516,6 +521,7 @@ export function ModelToBlocksDialog(props: ModelToBlocksDialogProps) {
     }
     const controller = new AbortController();
     let cancelled = false;
+    // 中文：180ms 防抖合并连续输入，只保留最后一次求解。
     const timer = window.setTimeout(() => {
       setWorking("planning");
       const client = workerClientRef.current;
@@ -572,6 +578,7 @@ export function ModelToBlocksDialog(props: ModelToBlocksDialogProps) {
   const pickFiles = useCallback(async (files: readonly File[]): Promise<void> => {
     if (files.length === 0) return;
     const generation = loadGenerationRef.current + 1;
+    // 中文：每次载入递增代次，丢弃过期的模型/worker 回调。
     loadGenerationRef.current = generation;
     workerClientRef.current?.terminate();
     workerClientRef.current = null;

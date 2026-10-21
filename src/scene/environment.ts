@@ -18,6 +18,8 @@ import {
 } from "three";
 import { LUMA, WHITE_LIGHT, whitened } from "./lighting";
 
+// 中文：环境/反射探针——为金属与光滑表面提供 IBL 亮度与图像。
+
 /**
  * What a reflective surface in this map sees when it looks around.
  *
@@ -96,6 +98,7 @@ function createEnvironmentScene(tint: Color): Scene {
 }
 
 /** Everything a level says about the probe it lights its map from. */
+// 中文：关卡中 SkyLight 探针的完整参数（立方体贴图、色偏、强度、朝向）。
 export interface RadianceProbe {
   /** The cooked cube, uploaded; null falls back to the editor's own room. */
   cube: Texture | null;
@@ -140,6 +143,7 @@ const PROBE_VERTEX = /* glsl */ `
 	}
 `;
 
+// 中文：探针片元着色器：Unreal 轴系换算、按 SourceCubemapAngle 旋转、下半球替换与去色。
 export const PROBE_FRAGMENT = /* glsl */ `
 	uniform samplerCube probe;
 	uniform vec3 tint;
@@ -225,6 +229,7 @@ function disposeScene(scene: Scene): void {
  * passes when the probe cannot be uploaded -- metal under a dusk sky reflecting
  * a grey afternoon is the one place a preview would visibly contradict itself.
  */
+// 中文：用编辑器内置的渐变房间生成 PMREM 环境图（无天空预设时的回退）。
 export function createEnvironment(renderer: WebGLRenderer, tint: Color = NEUTRAL): Texture {
   const generator = new PMREMGenerator(renderer);
   const scene = createEnvironmentScene(tint);
@@ -241,6 +246,7 @@ export function createEnvironment(renderer: WebGLRenderer, tint: Color = NEUTRAL
  * six flat panels, and `PMREMGenerator` already convolves each mip to the
  * roughness that samples it.
  */
+// 中文：用游戏自带的 HDR 立方体探针生成环境图。
 export function createProbeEnvironment(renderer: WebGLRenderer, probe: RadianceProbe): Texture {
   const generator = new PMREMGenerator(renderer);
   const scene = createProbeScene(probe);
@@ -326,6 +332,7 @@ const MEASURE_LUMA = [0.2126, 0.7152, 0.0722] as const;
  * Null rather than a guess: the caller keeps its own fallback, and a silently
  * wrong ambient is exactly the failure this function exists to end.
  */
+// 中文：探针的平均辐亮度（上半球为天空，下半球为地面反弹）。
 export interface ProbeRadiance {
   /** Cosine-weighted mean over the upper hemisphere: what a floor collects. */
   sky: number;
@@ -333,6 +340,7 @@ export interface ProbeRadiance {
   ground: number;
 }
 
+// 中文：将立方体探针画到小尺寸等距柱状图并回读，做余弦加权平均；失败返回 null。
 export function measureProbeRadiance(renderer: WebGLRenderer, cube: Texture): ProbeRadiance | null {
   const target = new WebGLRenderTarget(MEASURE_WIDTH, MEASURE_HEIGHT, {
     type: HalfFloatType,

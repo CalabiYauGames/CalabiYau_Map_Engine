@@ -6,6 +6,8 @@
  * without taking seams, corners, interior, or colour detail with it.
  */
 
+// 中文：自适应塑形——把网格平面拟合成旋转斜板，仅替换完全归属的体素。
+
 import {
   solveBest,
   unionReachableRange,
@@ -25,6 +27,7 @@ import {
 
 type Vec3 = [number, number, number];
 
+// 中文：自适应塑形选项：网格、体素场、候选物与颜色基线。
 export interface AdaptiveSurfaceOptions {
   geometry: ModelGeometry;
   materials: readonly SurfaceMaterial[];
@@ -52,6 +55,7 @@ export interface AdaptiveSurfaceOptions {
   baseline: AdaptiveVoxelBaseline;
 }
 
+// 中文：基线颜色标签及各自渲染颜色，供斜板方案对比。
 export interface AdaptiveVoxelBaseline {
   /** Final ordinary colour label of every grid cell. */
   labels: Int32Array;
@@ -59,6 +63,7 @@ export interface AdaptiveVoxelBaseline {
   rendered: readonly Rgb[];
 }
 
+// 中文：塑形结果：斜板变换、染料、误差，以及被替换的体素位图。
 export interface AdaptiveSurfacePlan {
   count: number;
   mins: Float32Array;
@@ -184,6 +189,7 @@ function matrixToUnrealRotation(xAxis: Vec3, yAxis: Vec3, zAxis: Vec3): Vec3 {
 }
 
 /** Return one complete rectangle for a component, or null if it is ambiguous. */
+// 中文：把共面三角面片拟合为一个矩形板；失败时返回 null。
 function fitRectangle(component: readonly Triangle[]): FittedPlate | null {
   const edges = new Map<string, { a: Vec3; b: Vec3; count: number }>();
   let area = 0;
@@ -252,6 +258,7 @@ function canonicalDirection(value: Vec3): Vec3 {
 }
 
 /** Fit two smooth neighbour triangles to one bounded tangent rectangle. */
+// 中文：把两个近似共面三角面片拟合成一块切向矩形（勉强拟合）。
 function fitSmoothPair(first: Triangle, second: Triangle, cellUnit: number): ApproximatePlate | null {
   const normalDot = dot(first.normal, second.normal);
   if (first.material !== second.material || normalDot < MIN_SMOOTH_DOT) return null;
@@ -558,6 +565,7 @@ function aimThicknessInward(plate: FittedPlate, claims: readonly number[], field
  * surface voxels. Axis-aligned plates need an actor saving; oblique plates may
  * spend actors because they remove stair steps.
  */
+// 中文：审核所有斜板提案，只替换独占的体素；必要时拆分或舍弃。
 export function fitAdaptiveSurfaces(options: AdaptiveSurfaceOptions): AdaptiveSurfacePlan | null {
   if (options.candidate.itemId !== PLATE_ITEM_ID) return null;
   if (options.cellSize.some((value) => !Number.isFinite(value) || value <= 0)) return null;

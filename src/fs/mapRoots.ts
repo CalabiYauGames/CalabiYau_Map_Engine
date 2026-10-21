@@ -16,6 +16,8 @@
  * File System Access API.
  */
 
+// 中文：用 File System Access 挂载本地目录，并提供与旧 HTTP 接口同形的目录/文件契约。
+
 import type {
   MapSource,
   SourceDirectory,
@@ -34,6 +36,7 @@ import { DEFAULT_CUGC_LIMITS } from "../project/cugc";
 
 const ID_SEPARATOR = "::";
 const MOBILE_SOURCE_PREFIX = "mobile-file:";
+// 中文：移动端系统选择器的单文件上限 512 MB。
 export const MOBILE_MAP_FILE_MAX_BYTES = 512 * 1024 * 1024;
 const mobileMapFiles = new Map<string, File>();
 let mobileSourceSequence = 0;
@@ -61,6 +64,7 @@ function fileSizeLabel(bytes: number): string {
   return `${Number.isInteger(mebibytes) ? mebibytes : mebibytes.toFixed(1)} MB`;
 }
 
+// 中文：带错误码的文件系统访问异常。
 export class FileSystemSourceError extends Error {
   constructor(message: string, readonly code: string) {
     super(message);
@@ -68,6 +72,7 @@ export class FileSystemSourceError extends Error {
   }
 }
 
+// 中文：是否支持目录选择器（仅 Chromium 系浏览器）。
 export function fileSystemAccessSupported(): boolean {
   return typeof window !== "undefined" && typeof window.showDirectoryPicker === "function";
 }
@@ -94,6 +99,7 @@ function mobileSourceId(): string {
  * gave us. Validation happens before any file is registered, avoiding a partial
  * import when a picker returns a mixed selection despite its `accept` filter.
  */
+// 中文：把系统选择器返回的 File 注册为仅本次会话可读的地图源。
 export function registerMobileMapFiles(files: readonly File[]): MapSource[] {
   const invalid = files.filter((file) => !supportedProjectSource(file.name));
   if (invalid.length) {
@@ -123,6 +129,7 @@ export function registerMobileMapFiles(files: readonly File[]): MapSource[] {
 }
 
 /** Drop a session file once its workspace entry no longer needs to reopen it. */
+// 中文：释放会话内文件引用。
 export function releaseMobileMapFile(sourceId: string): void {
   if (isMobileMapSource(sourceId)) mobileMapFiles.delete(sourceId);
 }
@@ -145,6 +152,7 @@ function parseId(id: string): { rootId: string; relativePath: string } {
  * between the two -- and nothing outside this module should be splitting on the
  * separator by hand.
  */
+// 中文：拆出条目 id 的 rootId 与相对路径两半。
 export function splitEntryId(id: string): { rootId: string; relativePath: string } {
   return parseId(id);
 }
@@ -157,6 +165,7 @@ export function splitEntryId(id: string): { rootId: string; relativePath: string
  * rather than by the caller because the id's two halves are this module's
  * business; the root itself answers with its own empty relative path.
  */
+// 中文：取得条目所在目录的 directoryId。
 export function parentDirectoryId(id: string): string {
   const { rootId, relativePath } = parseId(id);
   return makeId(rootId, splitRelative(relativePath).parentPath);
@@ -192,6 +201,7 @@ async function permissionState(handle: FileSystemHandle, mode: "read" | "readwri
  * browsing, and it is 自动保存 that stays quiet rather than the map that fails
  * to open.
  */
+// 中文：一次手势同时申请读与写权限，让自动保存后续能静默工作。
 async function ensureRead(handle: FileSystemHandle): Promise<void> {
   const query = await permissionState(handle, "readwrite");
   if (query === "granted") return;
@@ -218,6 +228,7 @@ async function requireRootHandle(rootId: string): Promise<StoredRoot> {
 }
 
 /** Ensure read-write permission, prompting the first time it is needed. */
+// 中文：确保读写权限，缺失时弹一次授权；被拒则抛错。
 async function ensureWrite(handle: FileSystemHandle): Promise<void> {
   if (!handle.queryPermission || !handle.requestPermission) {
     throw new FileSystemSourceError("当前浏览器不支持写入本地文件。", "UNSUPPORTED");
@@ -278,6 +289,7 @@ const EMPTY_LISTING = {
 };
 
 /** The roots view -- equivalent to the old `GET /api/v1/sources`. */
+// 中文：列出所有已挂载的根目录。
 export async function listRoots(): Promise<SourceListResponse> {
   const stored = (await listStoredRoots()).sort((a, b) => a.addedAt - b.addedAt);
   const roots = await Promise.all(stored.map(toSourceRoot));
@@ -306,6 +318,7 @@ function breadcrumbsFor(rootId: string, rootName: string, relativePath: string):
 }
 
 /** One directory level -- equivalent to `GET /api/v1/sources/{directoryId}`. */
+// 中文：枚举一级目录下的子目录与可识别的授权文件。
 export async function listDirectory(directoryId: string, signal?: AbortSignal): Promise<SourceDirectoryListing> {
   const { rootId, relativePath } = parseId(directoryId);
   const stored = await requireRootHandle(rootId);
@@ -354,6 +367,7 @@ export async function listDirectory(directoryId: string, signal?: AbortSignal): 
 }
 
 /** Read a listed authoring file without exceeding the caller's in-memory limit. */
+// 中文：读取地图/工程文件，并在读入前后校验大小上限。
 export async function readMapFile(
   sourceId: string,
   maxBytes = DEFAULT_CUGC_LIMITS.maxInputBytes,
@@ -410,6 +424,7 @@ export async function readMapFile(
  * than a dialog of ours would be. A denial leaves the file untouched and is
  * reported as such, so the caller can offer "save as" instead.
  */
+// 中文：覆盖原文件保存，必要时申请写权限。
 export async function writeMapFile(sourceId: string, bytes: Uint8Array): Promise<void> {
   const { rootId, relativePath } = parseId(sourceId);
   const stored = await requireRootHandle(rootId);
@@ -435,6 +450,7 @@ export async function writeMapFile(sourceId: string, bytes: Uint8Array): Promise
  * save has granted the directory write access, instead of failing once a period
  * for as long as it is switched on.
  */
+// 中文：只查询不请求，供自动保存判断能否静默写入。
 export async function writeAllowed(sourceId: string): Promise<boolean> {
   try {
     const { rootId } = parseId(sourceId);
@@ -454,6 +470,7 @@ export async function writeAllowed(sourceId: string): Promise<boolean> {
  * session's map at boot, say -- has to find out whether it may proceed before
  * it tries, and offer a click when the answer is no.
  */
+// 中文：只查询读权限，供启动时恢复上一会话使用。
 export async function readAllowed(sourceId: string): Promise<boolean> {
   try {
     const { rootId } = parseId(sourceId);
@@ -484,6 +501,7 @@ async function writeBytes(fileHandle: FileSystemFileHandle, bytes: Uint8Array): 
   }
 }
 
+// 中文：目录选择结果；用户取消也是正常返回。
 export interface MapRootBrowseResult {
   cancelled: boolean;
   addedDirectory: string | null;
@@ -491,6 +509,7 @@ export interface MapRootBrowseResult {
 }
 
 /** Show the folder picker, persist the chosen directory, and refresh the roots. */
+// 中文：弹出目录选择器，持久化所选目录并返回最新列表。
 export async function browseForMapRoot(): Promise<MapRootBrowseResult> {
   if (!window.showDirectoryPicker) throw new FileSystemSourceError("当前浏览器不支持本地目录访问。", "UNSUPPORTED");
   let handle: FileSystemDirectoryHandle;
@@ -510,6 +529,7 @@ export async function browseForMapRoot(): Promise<MapRootBrowseResult> {
   return { cancelled: false, addedDirectory: handle.name, listing: await listRoots() };
 }
 
+// 中文：移除已挂载的目录并返回新列表。
 export async function removeMapRoot(rootId: string): Promise<SourceListResponse> {
   await deleteRoot(rootId);
   return listRoots();
@@ -522,6 +542,7 @@ export async function removeMapRoot(rootId: string): Promise<SourceListResponse>
  * outcome, not an error, and a caller that reloads what it just saved must not
  * do so when nothing was saved.
  */
+// 中文：另存为；不支持保存选择器时退化为浏览器下载。
 export async function saveMapFile(bytes: Uint8Array, suggestedName: string): Promise<boolean> {
   if (window.showSaveFilePicker) {
     let handle: FileSystemFileHandle;
@@ -565,6 +586,7 @@ export async function saveMapFile(bytes: Uint8Array, suggestedName: string): Pro
  * ------------------------------------------------------------------ */
 
 /** One thing in a root, named the way the listings name it. */
+// 中文：树中一个条目（目录或文件）的引用。
 export interface EntryRef {
   kind: EntryKind;
   /** `directoryId` for a folder, `sourceId` for a map -- the same string. */
@@ -579,6 +601,7 @@ export interface EntryRef {
  * is what keeps an open map's write-back target correct when the folder holding
  * it is renamed, rather than only when the file itself is.
  */
+// 中文：id 变化对调用方是前缀替换，子条目的路径随之更新。
 export interface PathChange {
   kind: EntryKind;
   from: string;
@@ -719,6 +742,7 @@ async function relocate(
 }
 
 /** Create a subdirectory and describe it the way a listing would. */
+// 中文：在指定目录下新建子目录。
 export async function createDirectory(parentDirectoryId: string, name: string): Promise<SourceDirectory> {
   const { rootId, relativePath } = parseId(parentDirectoryId);
   const stored = await requireRootHandle(rootId);
@@ -738,6 +762,7 @@ export async function createDirectory(parentDirectoryId: string, name: string): 
 }
 
 /** Write a new map file into a folder, refusing to land on an existing one. */
+// 中文：写入新文件；失败时清理刚创建的空/半成品文件。
 export async function createMapFile(parentDirectoryId: string, fileName: string, bytes: Uint8Array): Promise<MapSource> {
   const { rootId, relativePath } = parseId(parentDirectoryId);
   const stored = await requireRootHandle(rootId);
@@ -769,6 +794,7 @@ export async function createMapFile(parentDirectoryId: string, fileName: string,
 }
 
 /** Rename one entry in place. */
+// 中文：原地重命名并返回 id 变化。
 export async function renameEntry(ref: EntryRef, nextName: string): Promise<PathChange> {
   const { rootId, parentPath, parent, name } = await locate(ref.id);
   if (nextName === name) return { kind: ref.kind, from: ref.id, to: ref.id };
@@ -791,6 +817,7 @@ export async function renameEntry(ref: EntryRef, nextName: string): Promise<Path
  * report no path change: nothing that was open has moved, and the new entries
  * are picked up by the refresh that follows.
  */
+// 中文：跨目录移动或复制；移动为目标已存在同名条目则报错。
 export async function transferEntries(
   refs: readonly EntryRef[],
   targetDirectoryId: string,
@@ -823,6 +850,7 @@ export async function transferEntries(
 }
 
 /** Copy a listed authoring file beside itself, under the first free 副本 name. */
+// 中文：在同目录复制一份地图文件，命名规则交给 `copyEntryName`。
 export async function duplicateMapFile(sourceId: string): Promise<MapSource> {
   const { rootId, parentPath, parent, name } = await locate(sourceId);
   const copyName = copyEntryName(await namesIn(parent), name);
@@ -849,6 +877,7 @@ export async function duplicateMapFile(sourceId: string): Promise<MapSource> {
  * hides unrelated files, so the user could not even see what was left. The
  * caller confirms first; this reports which ids are now gone.
  */
+// 中文：递归删除选中条目，已不存在的条目视为成功。
 export async function deleteEntries(refs: readonly EntryRef[]): Promise<string[]> {
   const removed: string[] = [];
   for (const ref of refs) {

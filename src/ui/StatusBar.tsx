@@ -1,3 +1,4 @@
+// 中文：底部状态栏：阶段文案、当前项目/编辑信息与渲染统计。
 import type { ReactNode } from "react";
 import type { ViewerMetrics, ViewerPhase } from "../api/contracts";
 

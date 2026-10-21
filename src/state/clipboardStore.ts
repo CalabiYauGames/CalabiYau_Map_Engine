@@ -2,6 +2,8 @@ import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { sanitizeStamp, type Stamp } from "../editor/stamp";
 
+// 中文：剪贴板仓库——跨地图暂存图章，并跟踪待粘贴的旋转与落点模式。
+
 /**
  * How large a stamp may be and still be written to local storage.
  *
@@ -15,6 +17,7 @@ import { sanitizeStamp, type Stamp } from "../editor/stamp";
  */
 const PERSIST_ACTOR_LIMIT = 4000;
 
+// 中文：剪贴板状态：图章内容、四分之一圈旋转角、是否已进入粘贴模式。
 interface ClipboardState {
   stamp: Stamp | null;
   /** Quarter turns the pending paste is turned by, reset with every copy. */
@@ -37,6 +40,7 @@ interface ClipboardState {
  * into a second map. What is copied is plain data with no ids in it (see
  * `editor/stamp.ts`), so it is as valid in one map as in another.
  */
+// 中文：可持久化剪贴板；只有小图章会写入本地存储，避免占满共享配额。
 export const useClipboardStore = create<ClipboardState>()(
   persist(
     (set, get) => ({
@@ -52,6 +56,7 @@ export const useClipboardStore = create<ClipboardState>()(
         return true;
       },
       endPaste: () => set({ pasting: false }),
+      // 中文：旋转角归一到 0–3 个四分之一圈，支持反向旋转。
       rotatePaste: (quarterTurns) => set((state) => ({ rotation: ((state.rotation + quarterTurns) % 4 + 4) % 4 })),
     }),
     {

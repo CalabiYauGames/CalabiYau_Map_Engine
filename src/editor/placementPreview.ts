@@ -1,3 +1,4 @@
+// 中文：构造放置工具瞄准单元时显示的预览 actor。
 import type { ItemParamTable } from "../data/compileInWorker";
 import type { PendingPair } from "../state/editorStore";
 import type { Cell } from "./cells";
@@ -22,6 +23,7 @@ function previewActor(
   };
 }
 
+// 中文：瞄准单元或配对第二击时绘制的预览 actor。
 /** Actors drawn while the place tool is aimed at a cell. */
 export function placementPreviewActors(
   cell: Cell | null,

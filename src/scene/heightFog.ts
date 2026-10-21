@@ -1,3 +1,5 @@
+// 中文：Unreal 指数高度雾的数值实现与 GLSL 补丁（表面与天空两种积分）。
+
 /**
  * Unreal's exponential height fog, as the game's own levels configure it.
  *
@@ -35,6 +37,7 @@ const FLAT_RAY = 0.01;
 const LN2 = Math.LN2;
 
 /** One fog layer, in the scene's own metres. */
+// 中文：单层雾参数，单位已换算为场景米。
 export interface FogLayer {
   /** Density per metre of ray at the layer's own height. */
   density: number;
@@ -45,6 +48,7 @@ export interface FogLayer {
 }
 
 /** A whole fog setup, converted once out of what the level states. */
+// 中文：整套雾参数（多层 + 内散射颜色 + 起始距离 + 最大不透明度）。
 export interface SceneFog {
   layers: FogLayer[];
   /** Linear RGB the fog adds. */
@@ -61,6 +65,7 @@ export interface SceneFog {
  * The height comes across as a scene Y: Unreal's Z is the viewer's Y, and both
  * measure the same thing upward from the same plane, so it is only a scale.
  */
+// 中文：将关卡雾参数从厘米/千单位换算到场景米。
 export function sceneFogFrom(fog: EnvironmentFog): SceneFog {
   const layer = (density: number, heightFalloff: number, height: number): FogLayer => ({
     density: density / (UNREAL_RATE_UNITS / CENTIMETRES_PER_METRE),
@@ -106,6 +111,7 @@ function layerIntegral(layer: FogLayer, cameraHeight: number, headClimb: number,
  *
  * `to` is the point in scene metres and `from` is the camera.
  */
+// 中文：从相机到目标点的射线上的雾浓度（0..maxOpacity）。
 export function fogOpacity(fog: SceneFog, from: readonly number[], to: readonly number[]): number {
   const ray = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
   const length = Math.hypot(ray[0], ray[1], ray[2]);
@@ -140,6 +146,7 @@ export function fogOpacity(fog: SceneFog, from: readonly number[], to: readonly 
  * with height, so the first forty metres are worth more than the rest put
  * together. Skipping them is one factor, `2^(-falloff · rise · start)`.
  */
+// 中文：无限远射线的雾浓度——天空穹顶用，随仰角升高而变淡。
 export function skyFogOpacity(fog: SceneFog, cameraHeight: number, rise: number): number {
   if (rise <= 0) return fog.maxOpacity;
   let integral = 0;
@@ -162,6 +169,7 @@ export const FOG_LAYER_LIMIT = 2;
  * and the rest changes with the preset, and either way it is one assignment
  * that reaches all of them.
  */
+// 中文：所有受雾影响材质共享的 uniform 集合，改一次即可全局生效。
 export class FogUniforms {
   readonly fogInscattering = { value: new Color(1, 1, 1) };
   readonly fogMaxOpacity = { value: 1 };
@@ -226,6 +234,7 @@ export class FogUniforms {
  * is chosen and once per frame as the camera climbs, and two copies of it would
  * be two things to keep in step by hand.
  */
+// 中文：全局单例雾 uniform。
 export const sceneFogUniforms = new FogUniforms();
 
 /**
@@ -331,6 +340,7 @@ export const FOG_APPLY_ADDITIVE = /* glsl */ `
  * there -- it is shared with the shadows and the occlusion, and computing it
  * three times would be three varyings for one vector.
  */
+// 中文：把高度雾注入材质片元着色器；additive 模式只衰减而不混入雾色。
 export function applySurfaceFog(shader: { fragmentShader: string }, additive = false): void {
   shader.fragmentShader = shader.fragmentShader
     .replace("void main() {", FOG_UNIFORMS + FOG_SURFACE + "void main() {")

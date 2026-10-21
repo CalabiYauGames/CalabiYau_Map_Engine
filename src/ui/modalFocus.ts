@@ -1,3 +1,4 @@
+// 中文：模态框内的 Tab 焦点循环，防止焦点逃出对话框。
 const FOCUSABLE = [
   "button:not([disabled])",
   "input:not([disabled])",

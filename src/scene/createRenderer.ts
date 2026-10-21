@@ -1,6 +1,8 @@
 import { NeutralToneMapping, SRGBColorSpace, WebGLRenderer } from "three";
 import type { GpuPreference } from "./gpuSupport";
 
+// 中文：创建视口 WebGL 渲染器（色彩空间、色调映射、像素比等初始化）。
+
 /**
  * Exposure the whole image is graded at.
  *
@@ -11,6 +13,7 @@ import type { GpuPreference } from "./gpuSupport";
  * saturated team volumes towards orange and flattened the blue markers into
  * each other.
  */
+// 中文：曝光值；整体画面按该值做中性色调映射。
 export const DEFAULT_EXPOSURE = 1;
 
 /**
@@ -28,6 +31,7 @@ export const DEFAULT_EXPOSURE = 1;
  * draws into while bloom is off. With bloom on the scene goes through a composer
  * target instead and the sample count is that target's -- see `ScenePost`.
  */
+// 中文：硬件加速、MSAA 与 GPU 偏好均属创建期属性，改变需重建渲染器。
 export function createRenderer(
   accelerated: boolean,
   antialias = accelerated,

@@ -1,3 +1,4 @@
+// 中文：Three 侧体素页适配器：按材质分池的固定容量 BatchedMesh。
 import {
   BatchedMesh,
   BufferAttribute,
@@ -17,6 +18,7 @@ const MATERIAL_KEY_SEPARATOR = "\u0000";
 const TARGET_POOL_BYTES = 1024 * 1024;
 const MAX_POOL_INSTANCES = 128;
 
+// 中文：体素材质工厂（资产 key + 材质 key → 材质）。
 export type VoxelMeshMaterialFactory = (
   assetKey: string,
   materialKey: string,
@@ -29,6 +31,7 @@ export interface ThreeVoxelMeshPageAdapterOptions {
   configureMesh?: (mesh: BatchedMesh, source: VoxelMeshGpuPageSource) => void;
 }
 
+// 中文：单个体素块页的句柄（几何槽位 + 实例槽位）。
 export interface ThreeVoxelMeshPage {
   readonly mesh: BatchedMesh;
   readonly geometryId: number;
@@ -67,6 +70,7 @@ function invalidateCullCache(mesh: CullCachedBatchedMesh): void {
 }
 
 /** Preserve Three's exact per-page culling without rebuilding its draw list for a stable view. */
+// 中文：缓存剔除矩阵，避免稳定视角下重建 BatchedMesh 绘制列表。
 class CullCachedBatchedMesh extends BatchedMesh {
   constructor(...args: ConstructorParameters<typeof BatchedMesh>) {
     super(...args);
@@ -158,6 +162,7 @@ function markCompactedGeometryForUpload(mesh: BatchedMesh): void {
 }
 
 /** Three r180 adapter: fixed-capacity BatchedMesh pools shared by material. */
+// 中文：Three r180 适配器：BatchedMesh 按材质共享固定容量池。
 export class ThreeVoxelMeshPageAdapter implements VoxelMeshPageAdapter<ThreeVoxelMeshPage> {
   private readonly materialByKey = new Map<string, Material>();
   private readonly pages = new Set<ThreeVoxelMeshPage>();
@@ -237,6 +242,7 @@ export class ThreeVoxelMeshPageAdapter implements VoxelMeshPageAdapter<ThreeVoxe
     if (pools?.size === 0) this.poolsByKey.delete(pool.key);
   }
 
+  // 中文：上传网格到合适的池；满则新建池。
   uploadPage(source: VoxelMeshGpuPageSource): ThreeVoxelMeshPage {
     this.assertActive();
     const vertexCount = validateGeometry(source);
@@ -326,6 +332,7 @@ export class ThreeVoxelMeshPageAdapter implements VoxelMeshPageAdapter<ThreeVoxe
    * Synchronously reclaim fragmented geometry ranges during an explicit idle
    * maintenance pass. Page geometry and instance IDs remain stable.
    */
+  // 中文：空闲时同步整理碎片化几何区间。
   compact(): number {
     this.assertActive();
     let compactedPools = 0;

@@ -1,3 +1,4 @@
+// 中文：视口加载/导入进度提示，可中断阶段额外提供取消按钮。
 import { X } from "lucide-react";
 import type { ViewerPhase } from "../api/contracts";
 

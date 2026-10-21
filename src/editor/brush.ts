@@ -1,9 +1,12 @@
+// 中文：笔刷足迹、间距采样与跨单元插值的纯函数集合。
 import { MAP_SIZE_CELLS, type MapGrid } from "../data/mapGrid";
 import { withinGrid, type Cell, type CellBox } from "./cells";
 
+// 中文：手势可覆盖多个单元的三种工具。
 /** The three editor tools whose gesture can cover more than one cell. */
 export type BrushTool = "place" | "paint" | "erase";
 
+// 中文：按下时固定在平面上（或体积内）的笔刷足迹形状。
 /** A brush footprint on the plane fixed when the pointer goes down. */
 export type BrushShape = "point" | "square" | "circle";
 
@@ -21,6 +24,7 @@ export type BrushFillPattern = "solid" | "shell";
 
 export type PlaneAxis = 0 | 1 | 2;
 
+// 中文：单个工具的笔刷形状、尺寸、间距与连续性设置。
 export interface BrushSettings {
   shape: BrushShape;
   /** `volume` interprets square/circle as a cube/sphere. Point always remains one cell. */
@@ -71,6 +75,7 @@ const BRUSH_SHAPES: readonly BrushShape[] = ["point", "square", "circle"];
 const BRUSH_DIMENSIONS: readonly BrushDimension[] = ["plane", "volume"];
 const BRUSH_SPACING_MODES: readonly BrushSpacingMode[] = ["edge", "center"];
 
+// 中文：返回可变副本，供状态仓库或表单草稿使用。
 /** A mutable copy, suitable for a store or form draft. */
 export function defaultBrushSettings(tool: BrushTool): BrushSettings {
   return { ...DEFAULT_BRUSH_SETTINGS[tool] };
@@ -107,6 +112,7 @@ export interface BrushLimits {
 }
 
 /** Numeric limits for the open map; a centred footprint must have an odd size. */
+// 中文：按地图尺寸计算笔刷尺寸与间距上限。
 export function brushLimitsForGrid(grid: MapGrid): BrushLimits {
   const extent = Math.max(1, grid.x, grid.y, grid.z);
   return {
@@ -132,6 +138,7 @@ function brushDiameter(settings: Pick<BrushSettings, "shape" | "size">): number 
  * Unknown fields use this tool's defaults; numeric fields are rounded and
  * clamped so all geometry functions receive a valid finite configuration.
  */
+// 中文：把外部输入归一化为合法的笔刷设置。
 export function normalizeBrushSettings(
   settings: Partial<BrushSettings> | null | undefined,
   tool: BrushTool = "place",
@@ -164,6 +171,7 @@ export function normalizeBrushSettings(
  * modes is the same conversion in the other direction. An explicitly supplied
  * spacing is always the user's new source value and therefore wins.
  */
+// 中文：应用设置补丁；未显式改间距时保持足迹间距比例。
 export function transitionBrushSettings(
   settings: BrushSettings,
   patch: Partial<BrushSettings>,
@@ -264,6 +272,7 @@ function clippedOffsetRange(anchor: Cell, axis: PlaneAxis, radius: number, grid?
   ];
 }
 
+// 中文：只遍历被裁剪后的足迹表面，避免先展开内部。
 /**
  * Visit only the clipped footprint boundary without first expanding its interior.
  *
@@ -444,6 +453,7 @@ function forEachBrushCell(
 }
 
 /** Conservative count used to choose a bounded preview before expanding cells. */
+// 中文：足迹单元数的上界，用于预分配与限额判断。
 export function brushFootprintCellUpperBound(settings: BrushSettings): number {
   const normalized = normalizeBrushSettings(settings);
   if (normalized.shape === "point") return 1;
@@ -690,6 +700,7 @@ function relevantStrokeCell(
     && relevantAnchor(cell, brushPlaneAxes(planeAxis), freeRadius, grid);
 }
 
+// 中文：只保留仍可能影响地图内足迹的超覆盖线段部分。
 /**
  * The part of a huge supercover that can still put a size-15 footprint on a
  * supported map. Crossing times remain those of the original segment: joining
@@ -843,6 +854,7 @@ function diskFootprintsTooClose(
   return false;
 }
 
+// 中文：沿指针路径插值并按间距输出落笔锚点，同一锚点只输出一次。
 export class BrushStrokeSampler {
   readonly planeAxis: PlaneAxis;
   readonly spacing: number;
@@ -1023,6 +1035,7 @@ export class BrushStrokeSampler {
   }
 }
 
+// 中文：对完整指针路径做插值与间距采样。
 /** Interpolate and spacing-sample a complete list of pointer cells. */
 export function sampleBrushAnchors(
   path: readonly Cell[],

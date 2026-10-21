@@ -1,3 +1,4 @@
+// 中文：主线程侧对受保护编译 Worker 的封装，以及生成器/编辑器共用的请求类型。
 import packUrl from "../generated/ugc.pack?url";
 import { assembleKey } from "../generated/packKey";
 import type { ImportedMap, MapLinks, SceneManifest } from "../api/contracts";
@@ -38,6 +39,7 @@ export interface PlateBatch {
   rotation: [number, number, number];
 }
 
+// 中文：生成器输出的批次；不同记录模式可在同一次写入中混用。
 export type ActorBatch = BlockBatch | PlateBatch | BoxBatch | OrientedBoxBatch | AxisAlignedBatch;
 
 /**
@@ -221,6 +223,7 @@ let worker: Worker | null = null;
 let sequence = 0;
 
 function ensureWorker(): Worker {
+  // 中文：惰性创建整个应用共用的编译 Worker。
   if (!worker) {
     worker = new Worker(new URL("../workers/ugcCompiler.worker.ts", import.meta.url), { type: "module" });
   }
@@ -234,6 +237,7 @@ function ensureWorker(): Worker {
  * worker is shared: a build started while a compile is still running must not
  * resolve on the other's message.
  */
+// 中文：共享 Worker 上的请求/响应按自增 id 配对，避免串包。
 function request<T>(
   message: Record<string, unknown>,
   transfer: Transferable[],
@@ -273,6 +277,7 @@ function request<T>(
  * `fileBytes` is transferred to the worker, so the caller must not reuse it; the
  * exact bytes come back as `sourceBytes` for re-saving.
  */
+// 中文：编译 .data；字节转移给 Worker，调用方不可复用。
 export function compileMapFile(fileBytes: ArrayBuffer, displayName: string, signal?: AbortSignal): Promise<CompiledMap> {
   return request<CompiledMap>(
     { type: "compile", fileBytes, displayName },
@@ -314,6 +319,7 @@ function batchBuffers(batch: ActorBatch): ArrayBufferLike[] {
  * has to be; without it every record gets the bare dye, which is right for the
  * ordinary building blocks a generator uses and short for a prefab.
  */
+// 中文：写入新地图，或把批次追写进已有文件。
 export function buildMapFile(
   batch: ActorBatch | ActorBatch[],
   target: ({ sourceBytes: ArrayBuffer } | { blankOptions: BlankMapOptions }) & { itemParams?: ItemParamTable },
@@ -344,6 +350,7 @@ export function buildMapFile(
  * outside the actor array is spliced from `sourceBytes`, which is transferred
  * and must not be reused by the caller.
  */
+// 中文：按编辑计划改写已打开的 .data。
 export function editMapFile(sourceBytes: ArrayBuffer, plan: EditPlan, signal?: AbortSignal): Promise<BuiltMap> {
   return request<BuiltMap>(
     { type: "build", target: "edit", sourceBytes, plan },
@@ -355,6 +362,7 @@ export function editMapFile(sourceBytes: ArrayBuffer, plan: EditPlan, signal?: A
 }
 
 /** Write a fresh map whose contents are exactly `actors`. */
+// 中文：由完整演员列表直接生成新地图。
 export function buildMapFromActors(
   actors: ActorSpec[],
   blankOptions: BlankMapOptions,
@@ -375,6 +383,7 @@ function ownedArrayBuffer(bytes: Uint8Array): ArrayBuffer {
   return Uint8Array.from(bytes).buffer;
 }
 
+// 中文：在 Worker 内为 .cugc/.ugcp 归档加密加壳。
 export function sealArchiveEnvelopeInWorker(
   kind: ArchiveEnvelopeKind,
   zip: Uint8Array,
@@ -390,6 +399,7 @@ export function sealArchiveEnvelopeInWorker(
   );
 }
 
+// 中文：在 Worker 内解密并解开归档外壳。
 export function openArchiveEnvelopeInWorker(
   kind: ArchiveEnvelopeKind,
   envelope: Uint8Array,

@@ -16,6 +16,7 @@
  * be one more thing standing between the number and the eye.
  */
 
+// 中文：体素模型实时预览：用 InstancedMesh 画出计划中的方块，可拖动旋转。
 import { useEffect, useRef } from "react";
 import {
   AmbientLight,
@@ -68,6 +69,7 @@ const CAMERA_DISTANCE = 2.8;
  * that a plain `BoxGeometry` does not have, which WebGL supplies as zero.
  * Every instance then renders black, whatever colour it was given.
  */
+// 中文：需同时开启 vertexColors 并补上 color 属性，否则实例会全黑。
 function colouredBox(size: [number, number, number], offset: [number, number, number]): BoxGeometry {
   const geometry = new BoxGeometry(...size);
   geometry.translate(...offset);
@@ -98,6 +100,7 @@ export function VoxelPreview({ plan, label, shaded }: VoxelPreviewProps) {
 
   // One renderer for the component's life; the plan changes far more often than
   // the canvas does, and a WebGL context is expensive to keep re-creating.
+  // 中文：渲染器伴随组件生命周期，计划变化只重建实例，不重建上下文。
   useEffect(() => {
     const holder = holderRef.current;
     if (!holder) return;

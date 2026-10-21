@@ -1,3 +1,4 @@
+// 中文：方向键移动步长，以及与相机朝向相关的移动向量。
 import type { ShortcutCommandId } from "../state/shortcutStore";
 import type { Cell, Vec3Like } from "./cells";
 
@@ -9,6 +10,7 @@ export const MIN_MOVE_STEP = 0.01;
 /** No shipped map is wider than 256 cells, so a larger single step has no effect. */
 export const MAX_MOVE_STEP = 256;
 
+// 中文：归一化持久化或输入的移动步长。
 /** Clamp persisted or typed movement steps and keep exactly two meaningful decimals. */
 export function normalizeMoveStep(value: unknown): number {
   const parsed = typeof value === "number" ? value
@@ -18,11 +20,13 @@ export function normalizeMoveStep(value: unknown): number {
   return Math.round((clamped + Number.EPSILON) * 100) / 100;
 }
 
+// 中文：生成两位小数的稳定显示值。
 /** Stable two-decimal copy for the transformer's compact number field. */
 export function moveStepLabel(value: unknown): string {
   return normalizeMoveStep(value).toFixed(2);
 }
 
+// 中文：紧凑单元选区只能按整格步长移动。
 /**
  * The step a selection can actually persist.
  *
@@ -35,6 +39,7 @@ export function effectiveMoveStep(value: unknown, compactSelection: boolean): nu
   return compactSelection ? Math.round(normalized) : normalized;
 }
 
+// 中文：按步长缩放网格方向，并保持两位小数。
 /**
  * Scale a cardinal grid direction by the configured hundredth-cell step.
  *
@@ -47,6 +52,7 @@ export function scaledMoveDelta(delta: Cell, step: unknown, compactSelection = f
   return delta.map((axis) => axis * centimetres / 100) as Cell;
 }
 
+// 中文：六个移动命令在默认相机坐标系下的方向。
 /**
  * The default camera-frame basis of the editor's six movement commands.
  *
@@ -85,6 +91,7 @@ function cameraForwardCell(forward: Vec3Like): Cell {
   return [0, y < 0 ? -1 : 1, 0];
 }
 
+// 中文：把默认方向旋转到当前相机朝向。
 /** Rotate a default-view movement delta into the camera's current grid heading. */
 export function cameraRelativeMoveDelta(delta: Cell, cameraForward: Vec3Like): Cell {
   if (delta[2] !== 0) return [...delta];
@@ -100,6 +107,7 @@ export function cameraRelativeMoveDelta(delta: Cell, cameraForward: Vec3Like): C
   ];
 }
 
+// 中文：匹配第一个命中的移动命令。
 /** Resolve the first matching movement command in the current camera frame. */
 export function matchedMoveDelta(
   matches: (command: ShortcutCommandId) => boolean,

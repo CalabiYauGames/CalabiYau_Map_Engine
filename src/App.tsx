@@ -249,6 +249,16 @@ import {
 } from "./ui/project/ProjectPreviews";
 import { PrefabStageBar } from "./ui/project/PrefabStageBar";
 
+/*
+ * 中文导读：本文件是应用主壳，负责把各层拼起来，不实现具体算法。
+ *  - 启动：bootstrap()
+ *  - 打开/新建/切换地图：importSource / createNewProject / activateWorkspaceMap
+ *  - 保存与导出：saveEdits / exportNativeData
+ *  - 编辑命令：handleEditPick / applyRegion / runHistory
+ *  - 界面接线：文件末尾的 return（工具栏、面板、对话框、SceneViewport）
+ * 算法分别位于 editor/、project/、scene/。
+ */
+
 /** Why a scene load stopped, so a caller can tell a cancelled load from a broken one. */
 type LoadOutcome = "loaded" | "cancelled" | "failed";
 
@@ -1225,6 +1235,7 @@ function openable(): Gate {
   return { ready, settled };
 }
 
+// 中文：应用根组件——持有会话与命令，向下传状态和回调。
 export function App() {
   const controllerRef = useRef<SceneController | null>(null);
   /** Physical hold key used to select one member instead of its owning Object. */
@@ -2169,6 +2180,7 @@ export function App() {
     // protect.
     const gate = openable();
     librariesRef.current = gate;
+    // 中文：启动流程——加载烘焙库与目录列表；缺库只降级，不阻断。
     async function bootstrap(): Promise<void> {
       setPhase("loading-config");
       try {
@@ -2282,6 +2294,7 @@ export function App() {
     setCanOverwrite(session ? Boolean(session.target) : origin !== null);
   }, []);
 
+  // 中文：发布当前工程会话，并同步编辑器投影与撤销桥。
   const publishProjectSession = useCallback((
     session: AuthoringProjectSession | null,
     options: {
@@ -3052,6 +3065,7 @@ export function App() {
     bindProjectRecoveryRef.current = bindProjectRecovery;
   }, [bindProjectRecovery]);
 
+  // 中文：打开一个地图源（目录或移动端文件），成功则替换当前场景。
   const importSource = useCallback(async (
     source: MapSource,
     sourceKind: "directory" | "mobile" = "directory",
@@ -3183,6 +3197,7 @@ export function App() {
   }, [importSource, setError]);
 
   /** Build, persist, read back and only then publish a new `.cugc` project. */
+  // 中文：先写盘、再回读，最后才对外发布，避免半成品会话。
   const createNewProject = useCallback(async (
     location: CreateProjectLocation,
     settings: MapSettings,
@@ -3353,6 +3368,7 @@ export function App() {
    * through its persisted root handle; a `mobile` origin can be re-read only
    * while the selected File remains in this page session.
    */
+  // 中文：切换工作区标签对应的地图，必要时先确认丢弃未保存改动。
   const activateWorkspaceMap = useCallback(async (
     entry: WorkspaceMapEntry,
     approvedReplacement?: SceneReplacementCheckpoint,
@@ -4420,6 +4436,7 @@ export function App() {
    * renderer once and then called from its animation loop: a captured tool or
    * colour would be whatever was armed when the scene was built.
    */
+  // 中文：视口点击的总入口，按当前工具分派到选择/放置/涂装/删除/连接。
   const handleEditPick = useCallback((hit: EditHit, modifiers: EditModifiers) => {
     if (projectSessionRef.current?.readOnlyReason) return;
     const editor = useEditorStore.getState();
@@ -4891,6 +4908,7 @@ export function App() {
   }, [setError]);
 
   /** Undo and redo wait for a held brush to finish its single transaction. */
+  // 中文：撤销/重做，需同时协调编辑器历史与工程域历史。
   const runHistory = useCallback((direction: "undo" | "redo") => {
     if (projectSessionRef.current?.readOnlyReason) return;
     const editorState = useEditorStore.getState();
@@ -6372,6 +6390,7 @@ export function App() {
    * plan to the original source, so the model's source record indices remain
    * valid. A foreground save differs only in the progress and error UI it owns.
    */
+  // 中文：保存入口——同步编辑器到工程域，再交给 SaveCoordinator 落盘。
   const saveEdits = useCallback(async (
     mode: "overwrite" | "copy" | "recovery",
     options: {
@@ -6551,6 +6570,7 @@ export function App() {
   }, [adoptOrigin, openWorkspaceMap, pendingSaveJournal, publishProjectSession, setError, setPhase]);
 
   /** Materialize the current authoring snapshot as a game `.data` export only. */
+  // 中文：只导出游戏原生 .data，不改动当前工程文件。
   const exportNativeData = useCallback(async (): Promise<boolean> => {
     const activeStage = prefabEditSessionRef.current;
     if (activeStage) {
@@ -6998,6 +7018,7 @@ export function App() {
     setEditMenu(point);
   }, [cancelPrefabPlacement]);
 
+  // 中文：把 App 的回调打包给 SceneController，避免其随渲染重建。
   const callbacks = useMemo<SceneControllerCallbacks>(() => ({
     onMetrics: setMetrics,
     onSelection: setSelectedActor,

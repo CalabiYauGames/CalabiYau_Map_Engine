@@ -20,6 +20,9 @@ import {
   type WorkspaceMapEntry,
 } from "../ui/workspace/workspaceMaps";
 
+// 中文：工作区仓库——已打开地图列表、目录树展开状态、面板布局与相机记忆。
+
+// 中文：侧栏宽度上下限、默认宽度及新旧存储键。
 export const WORKSPACE_MIN_WIDTH = 180;
 export const WORKSPACE_MAX_WIDTH = 420;
 export const WORKSPACE_DEFAULT_WIDTH = 244;
@@ -28,16 +31,20 @@ export const LEGACY_WORKSPACE_STORE_KEY = "map-engine.workspace.v2";
 export const V1_WORKSPACE_STORE_KEY = "map-engine.workspace.v1";
 export const CORRUPT_WORKSPACE_STORE_KEY = "map-engine.workspace.corrupt";
 
+// 中文：项目内各类结构节点的折叠状态，按项目分组。
 export type StructureExpansionState = Record<string, Record<string, boolean>>;
 
 /** Which panel the side column shows; the activity bar switches between them. */
+// 中文：侧栏当前面板：地图、工具或编辑。
 export type SidePanelView = "maps" | "tools" | "edit";
 
+// 中文：将面板宽度限制在允许范围内并取整。
 export function clampPanelWidth(value: number): number {
   if (!Number.isFinite(value)) return WORKSPACE_DEFAULT_WIDTH;
   return Math.min(WORKSPACE_MAX_WIDTH, Math.max(WORKSPACE_MIN_WIDTH, Math.round(value)));
 }
 
+// 中文：工作区状态与操作；只存 UI 形状，不存场景数据。
 interface WorkspaceState {
   maps: WorkspaceMapEntry[];
   lastActiveSceneKey: string | null;
@@ -77,6 +84,7 @@ function record(value: unknown): Record<string, unknown> | null {
     : null;
 }
 
+// 中文：校验并限幅持久化的折叠状态，防止异常值迭到每次更新。
 function structureExpansionState(value: unknown): StructureExpansionState | null {
   const projects = record(value);
   if (!projects) return null;
@@ -101,6 +109,7 @@ function structureExpansionState(value: unknown): StructureExpansionState | null
  * malformed fields are dropped so one bad localStorage value cannot prevent
  * the editor from opening.
  */
+// 中文：迁移旧版本持久化数据，丢弃未知或非法字段。
 export function migrateWorkspacePersistedState(
   persistedState: unknown,
   fromVersion: number,
@@ -131,6 +140,7 @@ export function migrateWorkspacePersistedState(
  * Read the V1 key once when V2 has not been written yet.  Invalid JSON is
  * quarantined as opaque text and ignored; project data is never stored here.
  */
+// 中文：新版键尚未写入时回落读取旧版数据，损坏 JSON 会被隔离。
 function workspaceStateStorage(): StateStorage {
   const storage = window.localStorage;
   return {
@@ -161,6 +171,7 @@ function workspaceStateStorage(): StateStorage {
  * there is a single source of truth for what is rendered; only the key needed
  * to restore it on boot is kept here.
  */
+// 中文：工作区仓库；唯一持久化会话布局的仓库，活动地图仍归 viewerStore。
 export const useWorkspaceStore = create<WorkspaceState>()(
   persist(
     (set, get) => ({

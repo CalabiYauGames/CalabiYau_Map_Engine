@@ -1,5 +1,8 @@
 import type { ActorRecord } from "../api/contracts";
 
+// 中文：UGCA/2 演员记录：16 字节头 + 每条 60 字节的定长记录。
+
+// 中文：单条记录的布局常量，颜色三元组从第 48 字节开始。
 export const UGCA_MAGIC = "UGCA";
 export const UGCA_VERSION = 2;
 export const UGCA_HEADER_SIZE = 16;
@@ -13,6 +16,7 @@ export interface ActorHeader {
   stride: number;
 }
 
+// 中文：校验魔数/版本/步长与字节长度后返回记录数。
 export function readActorHeader(buffer: ArrayBuffer): ActorHeader {
   if (buffer.byteLength < UGCA_HEADER_SIZE) throw new Error("UGCA artifact is truncated");
   const view = new DataView(buffer);
@@ -29,6 +33,7 @@ export function readActorHeader(buffer: ArrayBuffer): ActorHeader {
   return { count, stride };
 }
 
+// 中文：按索引解码一条记录，并拒绝非有限值与超范围颜色。
 export function readActorRecord(buffer: ArrayBuffer, recordIndex: number): ActorRecord {
   const { count } = readActorHeader(buffer);
   if (!Number.isInteger(recordIndex) || recordIndex < 0 || recordIndex >= count) throw new Error("Actor record index is out of range");

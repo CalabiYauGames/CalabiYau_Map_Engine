@@ -1,3 +1,4 @@
+// 中文：移动端全屏/横屏引导：根据设备类型、方向与全屏状态给出提示。
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { Maximize, RotateCw, Smartphone } from "lucide-react";
 
@@ -53,6 +54,7 @@ const PHONE_SCREEN_MAX_CSS_PX = 600;
  */
 export function resolveMobileDevice(signals: MobileDeviceSignals): boolean {
   if (signals.userAgentDataMobile === true) return true;
+  // 中文：触控笔或外接鼠标不会把手机误判为桌面浏览器。
   if (MOBILE_USER_AGENT.test(signals.userAgent)) return true;
   if (signals.platform === "MacIntel" && signals.maxTouchPoints > 1) return true;
 
@@ -242,6 +244,7 @@ export function MobileFullscreenGuide() {
 
   const requestFullscreen = (): void => {
     // This call must stay directly inside the click stack for user activation.
+    // 中文：必须在点击调用栈内同步请求全屏，以保留用户激活权限。
     const request = requestAppFullscreen();
     if (!request) return;
     setRequesting(true);

@@ -1,9 +1,11 @@
 /// <reference lib="webworker" />
+// 中文：场景解码 Worker 入口，接收 UGCA 字节并回传分块与体素批次。
 import { readActorHeader } from "../data/ActorRecordReader";
 import { decodeActorScene, decodedActorTransferList } from "./decodeActors";
 import type { DecodeFailure, DecodeRequest, DecodeResponse } from "./sceneDecoder.types";
 
 self.onmessage = (event: MessageEvent<DecodeRequest>) => {
+  // 中文：无论成功或失败，都把源缓冲区所有权原样交回主线程。
   const { generation, actorBuffer, paintableItemIds, dyeMasks, eligibleItemIds } = event.data;
   try {
     const decoded = decodeActorScene(

@@ -1,3 +1,5 @@
+// 中文：把盒子 12 条棱写成线段几何，供选中/悬停/区域框共用。
+
 /**
  * The twelve edges of a box, as line geometry.
  *
@@ -17,6 +19,7 @@ export const BOX_EDGES: readonly (readonly [number, number])[] = [
   [0, 4], [1, 5], [2, 6], [3, 7],
 ];
 
+// 中文：写入单盒棱线顶点（按 inflate 外护）。
 export function writeBoxEdges(target: Float32Array, at: number, box: Box3, inflate: number): void {
   const min = [box.min.x - inflate, box.min.y - inflate, box.min.z - inflate];
   const max = [box.max.x + inflate, box.max.y + inflate, box.max.z + inflate];
@@ -33,6 +36,7 @@ export function writeBoxEdges(target: Float32Array, at: number, box: Box3, infla
   }
 }
 
+// 中文：将多个盒子合并成一个线段 BufferGeometry。
 export function edgeGeometry(boxes: readonly Box3[], inflate: number): BufferGeometry {
   const positions = new Float32Array(boxes.length * BOX_EDGES.length * 6);
   boxes.forEach((box, index) => writeBoxEdges(positions, index * BOX_EDGES.length * 6, box, inflate));

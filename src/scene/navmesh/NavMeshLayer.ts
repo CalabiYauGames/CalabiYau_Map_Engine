@@ -1,14 +1,17 @@
+// 中文：导航网格（UGCN/1 三角形集）的填充与线框展示层。
 import { BufferAttribute, BufferGeometry, Color, LineBasicMaterial, LineSegments, Mesh, MeshBasicMaterial, Scene } from "three";
 
 const UGCN_HEADER_SIZE = 16;
 const UGCN_RECORD_STRIDE = 44;
 
+// 中文：解析 UGCN 二进制并构建可切换显隐的导航网格。
 export class NavMeshLayer {
   private fill: Mesh | null = null;
   private lines: LineSegments | null = null;
 
   constructor(private readonly scene: Scene) {}
 
+  // 中文：解析 UGCN 头与三角形记录，生成填充/线框。
   load(buffer: ArrayBuffer): void {
     this.dispose();
     const view = new DataView(buffer);

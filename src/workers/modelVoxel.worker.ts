@@ -13,6 +13,8 @@
  * cloning that per keystroke would cost more than the solve.
  */
 
+// 中文：模型只发送一次并留在 Worker，之后仅传求解参数。
+
 import { planModel, type ModelPlan, type ModelPlanRequest, type PlanSource } from "../tools/modelVoxel/planModel";
 
 /** The model, held until it is replaced. */
@@ -34,6 +36,7 @@ type WorkerRequest = ModelMessage | PlanMessage;
 let source: PlanSource | null = null;
 
 function reply(id: number, plan: ModelPlan): void {
+  // 中文：合并结果整体转移，避免上百万元素被结构化克隆。
   // Transferred rather than cloned: a merged model is a hundred thousand boxes
   // and the arrays are the whole message.
   self.postMessage({ type: "planned", id, plan }, [

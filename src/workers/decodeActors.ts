@@ -8,6 +8,8 @@ import {
 } from "../data/ActorRecordReader";
 import type { DecodedChunk, VoxelSourceBatch } from "./sceneDecoder.types";
 
+// 中文：把 UGCA 记录转换成渲染用矩阵/颜色分块，并分流可紧凑化的体素。
+
 export interface DecodedActorScene {
   chunks: DecodedChunk[];
   voxelBatches: VoxelSourceBatch[];
@@ -65,6 +67,7 @@ const UNPAINTED: [number, number, number] = [1, 1, 1];
  * it is absent every ItemID is unknown and the record's own colour is trusted
  * only where it is actually non-white.
  */
+// 中文：染料按 mask 调制基色；非可涂色道具保持白色。
 export function instanceColor(
   view: DataView,
   offset: number,
@@ -88,6 +91,7 @@ export function instanceColor(
   return [kept + mask * red, kept + mask * green, kept + mask * blue];
 }
 
+// 中文：四元数与缩放的列主序 4×4 矩阵，可直接交给 three。
 export function writeActorMatrix(target: Float32Array, at: number, view: DataView, offset: number): void {
   const x = view.getFloat32(offset + 8, true);
   const y = view.getFloat32(offset + 12, true);
@@ -157,6 +161,7 @@ function expandBounds(
   bounds[5] = Math.max(bounds[5], centerZ + extentZ);
 }
 
+// 中文：场景轴与体素轴的换算：X/Z 翻转并偏半格，Y 与 Z 互换。
 function voxelCellX(sceneX: number): number { return Math.round(-sceneX - 0.5); }
 function voxelCellY(sceneZ: number): number { return Math.round(-sceneZ - 0.5); }
 function voxelCellZ(sceneY: number): number { return Math.round(sceneY); }
@@ -211,6 +216,7 @@ function writeInstanceColor(
 }
 
 /** Packed RGB bytes, or -1 when the resolved colour cannot use the compact path. */
+// 中文：颜色超出 [0,1] 时返回 -1，表示不能走字节打包路径。
 function compactVoxelColor(
   view: DataView,
   offset: number,
@@ -254,6 +260,7 @@ function isVoxelIdentityComponents(x: number, y: number, z: number, w: number, t
 }
 
 /** Quaternion distance to either sign of identity, since q and -q rotate alike. */
+// 中文：q 与 -q 等价，故按到两种单位四元数的距离判定。
 export function isVoxelIdentityQuaternion(
   quaternion: readonly [number, number, number, number],
   tolerance = VOXEL_IDENTITY_QUATERNION_TOLERANCE,
@@ -285,6 +292,7 @@ function hashTableCapacity(entries: number): number {
  * needed, and IEEE-754 keys retain the old string-key behaviour even outside
  * the signed 32-bit range.
  */
+// 中文：用三个 typed array 对三元组去重/计数，不保留坐标副本。
 class RecordTripleIndex {
   private slots: Uint32Array;
   private firstRecords: Uint32Array;
@@ -512,6 +520,7 @@ function allocateVoxelOutputs(index: RecordTripleIndex | null): VoxelOutputPlan 
 }
 
 /** Decode ordinary actors and conservatively divert strict cube candidates. */
+// 中文：多趟扫描，先校验与分流，再按精确计数分配并填充。
 export function decodeActorScene(
   actorBuffer: ArrayBuffer,
   paintableItemIds: number[] | null = null,
@@ -706,6 +715,7 @@ function nearUnit(value: number): boolean {
 }
 
 /** Legacy synchronous API: without a whitelist every record remains ordinary. */
+// 中文：无白名单的兼容入口，全部记录走普通路径。
 export function decodeActors(
   actorBuffer: ArrayBuffer,
   paintableItemIds: number[] | null = null,
@@ -715,6 +725,7 @@ export function decodeActors(
 }
 
 /** Every unique result buffer the decoder Worker hands to the main thread. */
+// 中文：收集需转移的缓冲区并去重，避免重复转移成错。
 export function decodedActorTransferList(decoded: DecodedActorScene): ArrayBuffer[] {
   const buffers = new Set<ArrayBuffer>();
   const add = (view: ArrayBufferView): void => {

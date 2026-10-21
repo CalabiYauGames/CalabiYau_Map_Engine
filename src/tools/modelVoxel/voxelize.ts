@@ -27,6 +27,9 @@
 
 import type { Rgb } from "../imageMap/paintFormula";
 
+// 中文：网格体素化——把三角网格光栅化成带颜色的体素场，可选填充内部。
+
+// 中文：体素网格尺寸（X/Y/Z 方向的体素数）。
 export interface VoxelGridSize {
   x: number;
   y: number;
@@ -38,6 +41,7 @@ export const VOXEL_EMPTY = 0;
 export const VOXEL_SURFACE = 1;
 export const VOXEL_INTERIOR = 2;
 
+// 中文：体素场：类型字节、sRGB 颜色与表面/内部计数。
 export interface VoxelField {
   size: VoxelGridSize;
   /** `VOXEL_EMPTY` / `VOXEL_SURFACE` / `VOXEL_INTERIOR`, one per voxel. */
@@ -51,6 +55,7 @@ export interface VoxelField {
 }
 
 /** A decoded texture, as the straight RGBA bytes a canvas hands back. */
+// 中文：已解码的贴图像：RGBA 像素、尺寸与平铺方式。
 export interface TextureImage {
   pixels: Uint8ClampedArray;
   width: number;
@@ -59,6 +64,7 @@ export interface TextureImage {
   repeat: boolean;
 }
 
+// 中文：表面材质：颜色、不透明度与可选贴图。
 export interface SurfaceMaterial {
   /** The material's own colour, as sRGB display bytes. */
   color: Rgb;
@@ -76,6 +82,7 @@ export interface SurfaceMaterial {
  * plenty of real files carry none of it -- an STL has no UVs, an OBJ often has
  * no materials, and a PLY usually has vertex colours instead of both.
  */
+// 中文：展平后的三角网格：位置、UV、顶点色与材质索引。
 export interface ModelGeometry {
   /** Nine floats per triangle: three vertices, x/y/z each. */
   positions: Float32Array;
@@ -88,6 +95,7 @@ export interface ModelGeometry {
   triangleCount: number;
 }
 
+// 中文：体素化选项：透明阀值与被反射翻转的环绕方向。
 export interface VoxelizeOptions {
   /**
    * Samples at or below this alpha place no voxel, 0-255.
@@ -176,6 +184,7 @@ function looselyApart(min: number, max: number, radius: number): boolean {
  * voxel centre is at the origin, which is what makes every projection a
  * comparison against the same half-extent.
  */
+// 中文：三角面与单位体素的严格相交测试（Akenine-Möller 分离轴）。
 function overlapsUnitVoxel(
   ax: number, ay: number, az: number,
   bx: number, by: number, bz: number,
@@ -236,6 +245,7 @@ function overlapsUnitVoxel(
  * and a projection there lands outside the UV chart and samples the wrong part
  * of the texture atlas.
  */
+// 中文：求三角形内离给定点最近的昆心坐标，用于采样贴图。
 function closestBarycentric(
   px: number, py: number, pz: number,
   ax: number, ay: number, az: number,
@@ -350,6 +360,7 @@ type MeshVoxelVisitor = (
  * important: a seam cannot be a plate-owned voxel in one pass and a fallback
  * voxel in another because of a different nudge, alpha sample, or SAT edge.
  */
+// 中文：逐三角面遍历其命中的体素，回调节点索引与采样颜色。
 function forEachMeshVoxel(
   geometry: ModelGeometry,
   materials: readonly SurfaceMaterial[],
@@ -450,6 +461,7 @@ function forEachMeshVoxel(
  * from the model's own bounds, so anything outside it is float slop at the top
  * face, not geometry.
  */
+// 中文：光栅化网格为体素场；每个体素取命中样本的平均色。
 export function voxelizeMesh(
   geometry: ModelGeometry,
   materials: readonly SurfaceMaterial[],
@@ -491,6 +503,7 @@ export function voxelizeMesh(
  * `-2` for a fallback/mixed seam, or the unique patch id which alone hit the
  * voxel. Only that last state is safe for an atomic plate-for-voxel swap.
  */
+// 中文：把光栅化体素归属到自适应面片；仅唯一归属的体素可被斜板替换。
 export function rasterizeTriangleOwners(
   geometry: ModelGeometry,
   materials: readonly SurfaceMaterial[],
@@ -535,6 +548,7 @@ export function rasterizeTriangleOwners(
  * grid of that would be sixty-seven million entries to hold a model that is
  * usually a few thousand.
  */
+// 中文：稀疏体素模型（.vox）的存储形式。
 export interface SparseVoxels {
   size: VoxelGridSize;
   /** Voxel coordinates, three per voxel. */
@@ -562,6 +576,7 @@ function packCell(x: number, y: number, z: number, size: VoxelGridSize): number 
  * reproduced unchanged, which is the whole reason `.vox` is worth a path of its
  * own instead of being turned into triangles first.
  */
+// 中文：把体素模型重采样到目标网格，支持放大与缩小两个方向。
 export function resampleVoxels(voxels: SparseVoxels, size: VoxelGridSize): VoxelField {
   const count = size.x * size.y * size.z;
   if (!(count > 0)) throw new Error("体素网格尺寸必须为正。");
@@ -638,6 +653,7 @@ export function resampleVoxels(voxels: SparseVoxels, size: VoxelGridSize): Voxel
  * colour is one colour to merge: the inside of a solid figure collapses to a
  * handful of large blocks instead of thousands of small ones.
  */
+// 中文：从网格边界向内洪泛，标记被表面包围的内部体素。
 export function fillInterior(field: VoxelField, color: Rgb): VoxelField {
   const { size, kind, colors } = field;
   const count = size.x * size.y * size.z;
@@ -690,6 +706,7 @@ export function fillInterior(field: VoxelField, color: Rgb): VoxelField {
 }
 
 /** The average of every surface voxel's colour, in linear light. */
+// 中文：表面体素连线颜色的平均值，用作内部填充色。
 export function averageSurfaceColor(field: VoxelField): Rgb {
   const count = field.size.x * field.size.y * field.size.z;
   let red = 0;

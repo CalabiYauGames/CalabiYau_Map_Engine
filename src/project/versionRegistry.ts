@@ -1,3 +1,4 @@
+// 中文：各版本轴（产品、容器、schema、原生档案）的集中声明。
 import packageMetadata from "../../package.json";
 import { WASM_PROTOCOL_VERSION } from "../data/ugc/wasmProtocol";
 
@@ -62,6 +63,7 @@ export interface BuildVersionManifest {
   readonly nativeProfile: typeof NATIVE_PROFILE;
 }
 
+// 中文：各版本轴独立递增，产品标签变更不会静默改变文件格式。
 /**
  * Stamp every version axis explicitly.  No value is derived from another axis,
  * which prevents a product-label change from silently changing a file format.

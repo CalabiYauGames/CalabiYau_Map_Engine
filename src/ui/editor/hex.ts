@@ -1,3 +1,4 @@
+// 中文：线性染料字节与 CSS 十六进制互转（浏览器取色器走 sRGB）。
 /**
  * Quantised linear dye as a CSS hex, and back.
  *
@@ -16,6 +17,7 @@ function srgbToLinear(value: number): number {
 function byte(value: number): number {
   return Math.max(0, Math.min(255, Math.round(value)));
 }
+// 中文：非法或半截十六进制一律读作白色，避免打断输入。
 
 export function hexOf(color: readonly number[]): string {
   return `#${color.map((channel) => byte(channel).toString(16).padStart(2, "0")).join("")}`;

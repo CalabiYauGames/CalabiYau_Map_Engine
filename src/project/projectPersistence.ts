@@ -1,3 +1,4 @@
+// 中文：工程持久化——快照/恢复为 CUGC 载荷，包含 Actor 分块与预制件。
 import { strToU8 } from "fflate";
 import type { MapLinks } from "../api/contracts";
 import type { ActorEditSpec, ActorSpec, EditPlan, TransformSpec } from "../data/compileInWorker";
@@ -85,6 +86,7 @@ export type ProjectPersistenceErrorCode =
   | "PROJECT_PERSISTENCE_BASELINE_MISMATCH"
   | "PROJECT_PERSISTENCE_EDIT_PLAN_INVALID";
 
+// 中文：持久化错误，区分格式损坏、版本不支持与一致性不匹配。
 export class ProjectPersistenceError extends Error {
   constructor(
     readonly code: ProjectPersistenceErrorCode,
@@ -1028,6 +1030,7 @@ export function buildCugcProjectPayload(
   return buildCugcProjectPayloadFromSnapshot(capture.snapshot, editPlanChain, nativeBaseline, options);
 }
 
+// 中文：把不可变快照与 EditPlan 链编码为 CUGC 字节。
 export async function encodeCugcProject(
   model: ProjectModel,
   editPlanChain: readonly EditPlan[],
@@ -1288,6 +1291,7 @@ function* restoreProjectSteps(
   };
 }
 
+// 中文：同步恢复适配器，供小快照或非浏览器调用方使用。
 /** Synchronous adapter for small snapshots and non-browser consumers. */
 export function restoreProjectFromCugc(
   decoded: DecodedCugcProject,
@@ -1309,6 +1313,7 @@ export function restoreProjectFromCugc(
   return step.value;
 }
 
+// 中文：异步恢复，避免把多秒的重建阻塞在 UI 线程。
 /** Actor chunks and model ownership are restored without one multi-second UI task. */
 export async function restoreProjectFromCugcAsync(
   decoded: DecodedCugcProject,

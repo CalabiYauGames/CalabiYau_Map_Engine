@@ -1,6 +1,8 @@
+// 中文：网格 DDA 射线遍历，按场景方向找到第一个占用单元。
 import type { ChunkedCellIndex } from "./chunkedCellIndex";
 import type { Cell } from "./cells";
 
+// 中文：网格命中结果，含命中/相邻单元与法线。
 export interface GridRayHit {
   id: number;
   hitCell: Cell;
@@ -26,6 +28,7 @@ function gridToSceneDirection(value: Vector3Tuple): [number, number, number] {
   return [clean(-value[0]), clean(value[2]), clean(-value[1])];
 }
 
+// 中文：从场景射线逐单元遍历，返回最近的可接受命中。
 /**
  * Traverse map cells front to back without touching render instances.
  *
@@ -94,6 +97,7 @@ export function raycastCellGrid(
     crossingStep[axis] = Math.abs(1 / direction[axis]);
   }
 
+  // 中文：Amanatides-Woo 式逐轴跨越遍历。
   let distance = enter;
   let normal = entryNormal;
   const maxSteps = index.grid.x + index.grid.y + index.grid.z + 3;

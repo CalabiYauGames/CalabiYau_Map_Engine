@@ -14,7 +14,10 @@
  * `.tsx` so the policy is testable without a DOM.
  */
 
+// 中文：生成器输出策略——决定输出写到哪里，以及底部按钮的文案与主次。
+
 /** How the generated file is produced. */
+// 中文：生成目标：新建空白地图，或追加到当前打开的地图。
 export type BuildTarget = "blank" | "append";
 
 /**
@@ -26,6 +29,7 @@ export type BuildTarget = "blank" | "append";
  * - `overwrite` is retained only as an input compatibility value; current UI
  *   never offers it and the app routes it through the same export-only path.
  */
+// 中文：生成结果的处理方式：仅预览、导出 .data，或（兼容用的）覆盖。
 export type GeneratorAction = "preview" | "save" | "overwrite";
 
 export interface GeneratorActionButton {
@@ -51,6 +55,7 @@ const PREVIEW: GeneratorActionButton = {
  * say so; it is unused when nothing is open, which is also when only `blank` is
  * offered.
  */
+// 中文：底部按钮列表，主按钮用于导出或新建地图。
 export function generatorActions(
   target: BuildTarget,
   writable: boolean,
@@ -73,6 +78,7 @@ export function generatorActions(
 }
 
 /** The one line the footer says about where this is going. */
+// 中文：底部的一行说明，告诉用户生成内容会写到哪里。
 export function generatorTargetNote(target: BuildTarget, writable: boolean, mapLabel: string): string {
   if (target === "blank") return "保存时选择位置，写出一个新的 .data 文件。";
   void writable;

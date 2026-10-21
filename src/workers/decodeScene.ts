@@ -1,6 +1,9 @@
 import type { DecodeResult, DecodeResponse, DecodeFailure } from "./sceneDecoder.types";
 
+// 中文：主线程侧的场景解码 Worker 生命周期、代数校验与取消处理。
+
 /** Minimal one-shot Worker surface used by the browser and lifecycle tests. */
+// 中文：浏览器与测试共用的最小 Worker 接口。
 export interface SceneDecoderWorkerEndpoint {
   addEventListener(type: string, listener: EventListenerOrEventListenerObject): void;
   removeEventListener(type: string, listener: EventListenerOrEventListenerObject): void;
@@ -17,6 +20,7 @@ export interface DecodeSceneOutcome {
 }
 
 /** A normal decoder rejection that returned ownership of its source buffer. */
+// 中文：解码被拒时仍带回源缓冲区所有权。
 export class DecodeSceneError extends Error {
   constructor(message: string, readonly actorBuffer: ArrayBuffer) {
     super(message);
@@ -32,6 +36,7 @@ function cancelled(): DOMException {
   return new DOMException("Decode cancelled", "AbortError");
 }
 
+// 中文：一次性 Worker；按 generation 丢弃过期结果，abort 直接终止。
 export function decodeScene(
   actorBuffer: ArrayBuffer,
   generation: number,

@@ -57,6 +57,8 @@ import {
   type VoxelGridSize,
 } from "./voxelize";
 
+// 中文：模型转方块（纯函数，可在 Worker 中运行）——体素化、合并与原生模式编码。
+
 /**
  * The most voxels one grid may hold.
  *
@@ -65,6 +67,7 @@ import {
  * plus the resolved field, and permits a 200-cube or wide full-height figure
  * without letting one request consume the browser's entire address space.
  */
+// 中文：模型生成的限制与模式枚举。
 export const MAX_GRID_VOXELS = 8_000_000;
 
 /** The most actors one model may produce, matching the picture generator's cap. */
@@ -89,6 +92,7 @@ export const UP_AXIS_LABELS: Record<UpAxis, string> = {
   z: "Z 轴向上（.vox、多数 OBJ / STL）",
 };
 
+// 中文：模型朝向：上轴、俯仰/偏航四分之一圈与镜像。
 export interface ModelOrientation {
   /** Which of the source file's axes points up. */
   upAxis: UpAxis;
@@ -105,6 +109,7 @@ export type PlanSource =
   | { kind: "mesh"; geometry: ModelGeometry; materials: readonly SurfaceMaterial[] }
   | { kind: "voxels"; voxels: SparseVoxels };
 
+// 中文：模型解算输入：源、朝向、目标尺寸、分辨率、调色板与与网格。
 export interface ModelPlanRequest {
   source: PlanSource;
   orientation: ModelOrientation;
@@ -138,6 +143,7 @@ export interface ModelPlanRequest {
   alphaThreshold: number;
 }
 
+// 中文：解算统计：体素/方块数量、各类记录数量、字节数与颜色误差。
 export interface ModelPlanStats {
   /** Voxels the model occupies, surface and interior together. */
   voxels: number;
@@ -317,6 +323,7 @@ function adaptiveModelPlan(
   return composeHybridPlan("adaptive", field, span, oriented.cellSize, fitted, fallbackField, fallback, fallbackRequest.palette, candidate);
 }
 
+// 中文：模型方案输出：每块的格子、变换、物品与染料，以及预览信息。
 export interface ModelPlan {
   kind: "model";
   /** The algorithm that actually produced this plan (adaptive can fall back). */
@@ -420,6 +427,7 @@ function composePermutations(first: AxisPermutation, second: AxisPermutation): A
   return { axis, sign };
 }
 
+// 中文：将朝向展开为轴置换（含符号），供后续坐标变换使用。
 export function orientationPermutation(orientation: ModelOrientation): AxisPermutation {
   const pitchTurns = ((Math.round(orientation.pitchTurns ?? 0) % 4) + 4) % 4;
   const yawTurns = ((Math.round(orientation.yawTurns) % 4) + 4) % 4;
@@ -438,6 +446,7 @@ export function orientationPermutation(orientation: ModelOrientation): AxisPermu
  * which reverses with the coordinates -- so this is also the answer to "which
  * way does a face's normal point now".
  */
+// 中文：置换行列式；为负说明发生了镜像，需要翻转三角形环绕。
 export function permutationDeterminant(permutation: AxisPermutation): number {
   const [i, j, k] = permutation.axis;
   // The Levi-Civita symbol of the axis permutation, times the signs.
@@ -456,6 +465,7 @@ export function permutationDeterminant(permutation: AxisPermutation): number {
  * mode is: a quarter-metre voxel grid is 96 cells and a bit, and refusing it
  * because the bit is not a whole cell would be refusing the feature.
  */
+// 中文：检查模型占位是否落在地图边界内。
 export function checkModelBounds(
   span: { x: number; y: number; z: number },
   origin: { x: number; y: number; z: number },
@@ -484,6 +494,7 @@ export function checkModelBounds(
  * final partial voxel. Returning at least one leaves genuinely impossible
  * aspect ratios to the normal bounds message rather than producing height 0.
  */
+// 中文：在剩余高度与分辨率限制下计算可用的纵向体素数。
 export function fittedModelHeight(
   size: readonly [number, number, number],
   upAxis: UpAxis,
@@ -739,6 +750,7 @@ interface LabelledVoxelPlan {
   maxError: number;
 }
 
+// 中文：将体素逐个映射成方块，写入拉伸盒与颜色标签。
 function labelVoxels(
   field: VoxelField,
   request: ModelPlanRequest,
@@ -1102,6 +1114,7 @@ function concatenate<T extends Float32Array | Uint16Array | Uint8Array>(first: T
  * screen when it happens, and a silently smaller figure is far worse than a
  * refusal that says which number to lower.
  */
+// 中文：模型解算主入口：体素化 → 合并 → 选择记录模式 → 输出方案。
 export function planModel(request: ModelPlanRequest): ModelPlan {
   if (!Number.isInteger(request.resolution) || request.resolution < 1 || request.resolution > MAX_RESOLUTION) {
     throw new Error(`分辨率必须是 1 – ${MAX_RESOLUTION} 之间的整数。`);
@@ -1239,6 +1252,7 @@ export function planModel(request: ModelPlanRequest): ModelPlan {
  * when primitives carry independent rotations, because the ordinary box batch
  * has one shared rotation while adaptive surfaces need one per actor.
  */
+// 中文：按原生模式分批输出，供文件写入器直接消费。
 export function planBatches(plan: ModelPlan): ActorBatch[] {
   let compactCount = 0;
   let scaledCount = 0;
@@ -1359,6 +1373,7 @@ export function planBatches(plan: ModelPlan): ActorBatch[] {
  * not something a user can dial independently, and reporting a limit they
  * cannot act on would be noise.
  */
+// 中文：在当前锚点下，模型最多还能长多高（格）。
 export function maxModelHeight(origin: { z: number }, grid: MapGrid): number {
   return Math.max(0, grid.z - origin.z);
 }

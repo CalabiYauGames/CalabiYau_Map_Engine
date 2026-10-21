@@ -1,3 +1,4 @@
+// 中文：历史记录面板：可停靠/浮动的撤销时间线，支持拖动与键盘定位。
 import {
   useEffect,
   useId,
@@ -374,6 +375,7 @@ export function HistoryPanel(props: HistoryPanelProps) {
               viewport.left,
               viewport.top,
             );
+            // 中文：靠近停靠点时自动吸附回右下角，否则转为浮动。
             setFloating(shouldDockHistoryPanel(next, drag.dockTarget) ? null : next);
             event.preventDefault();
           }}
@@ -383,6 +385,7 @@ export function HistoryPanel(props: HistoryPanelProps) {
             if (dragRef.current?.pointerId === event.pointerId) dragRef.current = null;
           }}
           onKeyDown={(event) => {
+            // 中文：Home/Escape 停靠，方向键移动，Shift 将步长减为 1px。
             if (event.key === "Home" || (event.key === "Escape" && floating)) {
               event.preventDefault();
               setFloating(null);

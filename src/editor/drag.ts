@@ -29,6 +29,7 @@
  * bare `Ray`, which is all it actually needs.
  */
 
+// 中文：按住拖拽的手势状态——图层锁定、区域框、面手柄与移动。
 import { Plane, Ray, Vector3 } from "three";
 import type { MapGrid } from "../data/mapGrid";
 import { cellAt, cellBox, cellCentre, cellsEqual, clipBox, type Cell, type CellBox, type Vec3Like } from "./cells";
@@ -51,16 +52,20 @@ const CELL_AXIS_OF_SCENE: readonly [0 | 1 | 2, 0 | 1 | 2, 0 | 1 | 2] = [0, 2, 1]
  * the cell that comes back is not somewhere anybody pointed at. The largest map
  * is 256 cells across, so anything past a hundred thousand metres is noise.
  */
+// 中文：采样点离原点的最大合理距离。
 export const SAMPLE_REACH = 1e5;
 
+// 中文：左键拖拽的含义。
 /** What a left drag with the armed tool means. Set by the app, obeyed by the viewport. */
 export type EditDragMode = "stroke" | "select" | "single";
 
 /** Region selection is temporarily owned by the middle mouse button. */
+// 中文：中键按下时进入区域手势。
 export function regionGestureArmed(mode: EditDragMode, button: number): boolean {
   return mode !== "single" && button === 1;
 }
 
+// 中文：松开区域手势后的处理方式。
 export type RegionReleaseAction = "discard" | "await-second-point" | "commit";
 
 /**
@@ -70,12 +75,14 @@ export type RegionReleaseAction = "discard" | "await-second-point" | "commit";
  * drag immediately, while a click leaves an anchor for a second click. A miss
  * does neither, even if noisy pointer events claimed that the hand moved.
  */
+// 中文：根据是否拖动及是否有盒子决定松开行为。
 export function regionReleaseAction(moved: boolean, hasBox: boolean): RegionReleaseAction {
   if (!hasBox) return "discard";
   return moved ? "commit" : "await-second-point";
 }
 
 /** A cuboid named by two independently clicked cells, clipped to the map. */
+// 中文：两点区域框，并裁剪到地图。
 export function twoPointRegionBox(first: Cell, second: Cell, grid: MapGrid): CellBox | null {
   return clipBox(cellBox(first, second), grid);
 }
@@ -87,6 +94,7 @@ export function twoPointRegionBox(first: Cell, second: Cell, grid: MapGrid): Cel
  * will expect one press of Ctrl+Z to take back -- not the thirty placements it
  * happened to make on the way.
  */
+// 中文：笔刷描边拖拽状态。
 export interface StrokeDrag {
   kind: "stroke";
   /** The newest raw pointer cell on the plane fixed by the press. */
@@ -103,6 +111,7 @@ export interface StrokeDrag {
  * cells. Reported anyway, so that everything watching a drag -- the readout,
  * and the app's own claim on Page Up and Page Down -- knows one is in progress.
  */
+// 中文：区域框拖拽状态。
 export interface RegionDrag {
   kind: "region";
   box: CellBox | null;
@@ -127,6 +136,7 @@ export interface RegionDrag {
  * screen, so it always has a box to report -- what it is reporting is where
  * that box has got to, live, for the readout and the panel's numbers.
  */
+// 中文：区域面手柄拖拽状态。
 export interface HandleDrag {
   kind: "face";
   box: CellBox;
@@ -134,11 +144,13 @@ export interface HandleDrag {
 }
 
 /** The selection being dragged somewhere else, in cells. */
+// 中文：移动手势的累计位移。
 export interface MoveDrag {
   kind: "move";
   delta: Cell;
 }
 
+// 中文：进行中的编辑手势。
 export type EditDrag = StrokeDrag | RegionDrag | HandleDrag | MoveDrag;
 
 /** A region gesture after release, once its adjustable face has been chosen. */
@@ -148,10 +160,13 @@ export interface RegionCommit {
   face: RegionFace;
 }
 
+// 中文：释放时会落到持久状态的三种手势。
 /** The three gestures that apply persistent editor state on release. */
 export type EditCommit = RegionCommit | HandleDrag | MoveDrag;
 
+// 中文：画框或推面后共享的区域状态。
 /** The shared state produced by drawing a box or pushing one of its faces. */
+// 中文：从区域/面手势中取出盒子与面。
 export function committedRegion(commit: EditCommit): { box: CellBox; face: RegionFace } | null {
   return commit.kind === "region" || commit.kind === "face"
     ? { box: commit.box, face: commit.face }
@@ -176,6 +191,7 @@ function dominantAxis(normal: Vec3Like): 0 | 1 | 2 {
  * plane, and a box whose far corner freezes the moment you look up is a box you
  * cannot draw around anything tall.
  */
+// 中文：由按下时的法线固定一个单元轴的层平面。
 export class LayerPlane {
   private readonly plane = new Plane();
   private readonly point = new Vector3();
@@ -213,6 +229,7 @@ export class LayerPlane {
 }
 
 /** Where a press landed, as much of it as a drag needs to fix its layer. */
+// 中文：按下时确定的单元、法线与是否已定型。
 export interface DragSeed {
   /** The cell the press named -- the one the armed tool would act on. */
   cell: Cell;
@@ -296,6 +313,7 @@ function reachable(cell: Cell, grid: MapGrid): boolean {
  *   axes come from the pointer on the layer, and this is the other one, driven
  *   by Page Up and Page Down before release or by the standing box afterwards.
  */
+// 中文：在锁定层上拖出区域框。
 export class PlaneDrag {
   /** The ray the press was made along, so a layer found later can place the anchor. */
   private readonly press: Ray;
@@ -425,6 +443,7 @@ export class PlaneDrag {
 }
 
 /** One press-drag-release with a repeating tool, and the rules it obeys. */
+// 中文：单层内的连续描边采样，跳过未移动的指针。
 export class Stroke {
   readonly layer: LayerPlane;
   private lastCell: Cell;

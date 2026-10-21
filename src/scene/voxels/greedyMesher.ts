@@ -1,5 +1,7 @@
+// 中文：体素贪心网格化：合并同表面矩形面片，再输出索引几何。
 export type VoxelFace = 0 | 1 | 2 | 3 | 4 | 5;
 
+// 中文：单个体素描述子：是否遮挡邻面，以及六个方向的合并 key。
 export interface VoxelDescriptor {
   /** Whether an adjacent opaque voxel may omit the face between them. */
   occludes: boolean;
@@ -7,6 +9,7 @@ export interface VoxelDescriptor {
   faces: readonly [number, number, number, number, number, number];
 }
 
+// 中文：块快照：尺寸 + 带一圈 halo 的描述子索引。
 export interface VoxelChunkSnapshot {
   /** Home-cell dimensions. The halo is one cell larger on every side. */
   size: readonly [number, number, number];
@@ -16,6 +19,7 @@ export interface VoxelChunkSnapshot {
   descriptors: readonly VoxelDescriptor[];
 }
 
+// 中文：贪心合并后的矩形面片（含所在轴与宽高）。
 export interface GreedyQuad {
   face: VoxelFace;
   mergeKey: number;
@@ -52,6 +56,7 @@ function descriptorAt(snapshot: VoxelChunkSnapshot, x: number, y: number, z: num
 }
 
 /** Generate maximal same-surface rectangles for every exposed voxel face. */
+// 中文：对每个外露面生成最大同材质矩形（贪心算法）。
 export function greedyMesh(snapshot: VoxelChunkSnapshot): GreedyQuad[] {
   const dims = snapshot.size;
   const expected = (dims[0] + 2) * (dims[1] + 2) * (dims[2] + 2);
@@ -148,6 +153,7 @@ function canonicalQuadUvs(quad: GreedyQuad): readonly [number, number, number, n
 }
 
 /** Build one indexed geometry per merge key; four vertices and six indices per quad. */
+// 中文：将矩形面片转换为按合并 key 分组的顶点/索引数据。
 export function emitGreedyGeometry(quads: readonly GreedyQuad[]): Map<number, VoxelGeometryData> {
   const byKey = new Map<number, GreedyQuad[]>();
   for (const quad of quads) {

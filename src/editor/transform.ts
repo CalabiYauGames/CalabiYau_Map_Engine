@@ -8,6 +8,7 @@
  * inverse; Rust tests and real-map artifact tests pin the WASM side separately.
  */
 
+// 中文：Unreal 变换与场景坐标的双向换算，以及旋转合成与角度吸附。
 export type Vector3 = [number, number, number];
 export type Quaternion = [number, number, number, number];
 type Matrix3 = [Vector3, Vector3, Vector3];
@@ -32,19 +33,23 @@ const BASIS: Matrix3 = [
  */
 const ANGLE_EPSILON = 1e-6;
 
+// 中文：Unreal 厘米坐标转场景米坐标。
 export function ueLocationToScene(location: readonly number[]): Vector3 {
   return [-location[0] * CENTIMETRES_TO_METRES, location[2] * CENTIMETRES_TO_METRES, -location[1] * CENTIMETRES_TO_METRES];
 }
 
+// 中文：场景米坐标转 Unreal 厘米坐标。
 export function sceneToUeLocation(point: readonly number[]): Vector3 {
   return [-point[0] / CENTIMETRES_TO_METRES, -point[2] / CENTIMETRES_TO_METRES, point[1] / CENTIMETRES_TO_METRES];
 }
 
+// 中文：在场景轴与 Unreal 轴之间交换缩放分量。
 /** Unreal's XYZ scale in the scene's axes -- self-inverse, so one function. */
 export function swapScaleAxes(scale: readonly number[]): Vector3 {
   return [scale[0], scale[2], scale[1]];
 }
 
+// 中文：按因子缩放；折叠轴可从零恢复。
 /** Scale deltas grow a collapsed axis from the outward distance past neutral. */
 export function scaleByFactors(scale: readonly number[], factor: readonly number[], recoverZero = true): Vector3 {
   return [0, 1, 2].map((axis) =>
@@ -87,6 +92,7 @@ function unrealRotationMatrix(rotation: readonly number[]): Matrix3 {
   ];
 }
 
+// 中文：把世界轴缩放映射到基数旋转后的局部轴。
 /** Map world-axis scale factors to the local axes of a cardinal rotation. */
 export function worldScaleToLocalAxes(factor: readonly number[], rotation: readonly number[]): Vector3 {
   const unchanged: Vector3 = [factor[0], factor[1], factor[2]];
@@ -153,6 +159,7 @@ function matrixFromQuaternion(q: Quaternion): Matrix3 {
   ];
 }
 
+// 中文：FRotator 转场景四元数。
 export function ueRotationToQuaternion(rotation: readonly number[]): Quaternion {
   return quaternionFromMatrix(sceneRotationMatrix(rotation));
 }
@@ -171,6 +178,7 @@ export function ueRotationToQuaternion(rotation: readonly number[]): Quaternion 
  * back is exact for every case, and `quaternionToUeRotation` already knows how
  * to pick a rotator out of the result.
  */
+// 中文：在场景基下组合两个旋转。
 export function multiplyQuaternions(a: Quaternion, b: Quaternion): Quaternion {
   const [ax, ay, az, aw] = a;
   const [bx, by, bz, bw] = b;
@@ -182,6 +190,7 @@ export function multiplyQuaternions(a: Quaternion, b: Quaternion): Quaternion {
   ]);
 }
 
+// 中文：绕场景轴生成四元数。
 /** A turn about a scene-space axis, which is how a ring handle reports itself. */
 export function quaternionFromAxisAngle(axis: readonly number[], radians: number): Quaternion {
   const length = Math.hypot(axis[0], axis[1], axis[2]);
@@ -191,6 +200,7 @@ export function quaternionFromAxisAngle(axis: readonly number[], radians: number
   return normalizeQuaternion([axis[0] * scale, axis[1] * scale, axis[2] * scale, Math.cos(half)]);
 }
 
+// 中文：用四元数旋转向量。
 /** Turn a scene-space vector by a scene-space rotation. */
 export function rotateVector(q: Quaternion, v: readonly number[]): Vector3 {
   const m = matrixFromQuaternion([...q] as Quaternion);
@@ -214,6 +224,7 @@ export function rotateVector(q: Quaternion, v: readonly number[]): Vector3 {
  */
 const LOCATION_EPSILON = 1e-6;
 
+// 中文：把接近整厘米的位置吸附为整数。
 export function snapLocation(location: readonly number[]): Vector3 {
   return [0, 1, 2].map((axis) => {
     const value = location[axis];
@@ -223,6 +234,7 @@ export function snapLocation(location: readonly number[]): Vector3 {
   }) as Vector3;
 }
 
+// 中文：折角到 [0, 360)，并清理整度附近的浮点噪声。
 /** Fold an angle into [0, 360), then clean up float noise around whole degrees. */
 export function normalizeAngle(degrees: number): number {
   if (!Number.isFinite(degrees)) return 0;
@@ -232,6 +244,7 @@ export function normalizeAngle(degrees: number): number {
   return snapped === 360 ? 0 : snapped;
 }
 
+// 中文：从场景四元数反解 FRotator。
 /**
  * Recover the `FRotator` behind a scene-space rotation.
  *
@@ -253,12 +266,14 @@ export function quaternionToUeRotation(quaternion: Quaternion): Vector3 {
   return [signedAngle(pitch * RAD2DEG), normalizeAngle(yaw * RAD2DEG), signedAngle(roll * RAD2DEG)];
 }
 
+// 中文：折角到 (-180, 180]。
 /** The same fold, but into (-180, 180] -- how pitch and roll read to a user. */
 export function signedAngle(degrees: number): number {
   const folded = normalizeAngle(degrees);
   return folded > 180 ? folded - 360 : folded;
 }
 
+// 中文：仅偏航的整四分之一圈映射为紧凑索引。
 /** The compact rotation index a yaw-only quarter turn maps to, or null. */
 export function compactRotationIndex(rotation: readonly number[]): number | null {
   const [pitch, yaw, roll] = [signedAngle(rotation[0]), normalizeAngle(rotation[1]), signedAngle(rotation[2])];

@@ -1,3 +1,4 @@
+// 中文：加载 items-v1.json，构建物品、可染色列表与自定义参数查找表。
 import { requestJson } from "./client";
 import { failureFrom, invalid, isAbort, loaded, REVALIDATE, versionMismatch, type ArtifactResult } from "./artifact";
 import type { ItemAttribute, ItemCatalog, ItemCatalogEntry } from "./contracts";
@@ -6,10 +7,12 @@ import type { ItemParamTable } from "../data/compileInWorker";
 export const ITEM_CATALOG_URL = "/artifacts/items-v1.json";
 const ITEM_CATALOG_SCHEMA = 6;
 
+// 中文：物品表的 transformMode 只允许 1、2、3。
 function isTransformMode(value: unknown): value is ItemCatalogEntry["transformMode"] {
   return value === 1 || value === 2 || value === 3;
 }
 
+// 中文：按 ItemID 查找物品及其可染色标记、默认参数与属性。
 export interface ItemLookup {
   byId: Map<number, ItemCatalogEntry>;
   paintableItemIds: number[];
@@ -25,6 +28,7 @@ export interface ItemLookup {
   attributeById: Map<number, ItemAttribute>;
 }
 
+// 中文：把物品表整理成按 ID 查找的结构，并过滤非有限的默认参数。
 export function buildItemLookup(catalog: ItemCatalog): ItemLookup {
   const byId = new Map<number, ItemCatalogEntry>();
   const itemParams: ItemParamTable = {};
@@ -53,6 +57,7 @@ export function buildItemLookup(catalog: ItemCatalog): ItemLookup {
  * running without it is a supported configuration: it falls back to raw
  * ItemIDs and per-ItemID hues rather than failing the scene load.
  */
+// 中文：加载物品表；缺失时回退到原始 ItemID 与按 ID 推导的颜色。
 export async function loadItemCatalog(signal?: AbortSignal): Promise<ArtifactResult<ItemLookup>> {
   try {
     const catalog = await requestJson<ItemCatalog>(ITEM_CATALOG_URL, REVALIDATE, signal);

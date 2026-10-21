@@ -27,6 +27,8 @@ import { applySunShadow, sunShadowUniforms } from "./shadows/SunShadow";
 import { applyAmbientOcclusion, ambientOcclusionUniforms } from "./ssao/AmbientOcclusion";
 import { applySurfaceVaryings } from "./surfaceCommon";
 
+// 中文：天空穹顶、地面与水面图层——纯装饰，不参与拾取与编辑。
+
 /**
  * The sky and the ground the game would draw around this map.
  *
@@ -208,6 +210,7 @@ export class EnvironmentLayer {
     this.scene.add(this.dome);
   }
 
+  // 中文：把全景图上半球映射到穹顶，穹顶 UV 的 v 覆盖 0..1（地平线以下被钳制）。
   private static buildDome(): SphereGeometry {
     const geometry = new SphereGeometry(DOME_RADIUS, DOME_SEGMENTS, DOME_RINGS);
     const uv = geometry.attributes.uv;
@@ -220,6 +223,7 @@ export class EnvironmentLayer {
   }
 
   /** The presets and their textures, or null once they are gone. */
+  // 中文：切换贴图库与天空/地面预设索引（null 表示隐藏该层）。
   setLibrary(library: EnvironmentLibrary | null): void {
     if (this.library === library) return;
     this.library = library;
@@ -237,6 +241,7 @@ export class EnvironmentLayer {
    * next -- relight, and regenerate a radiance map -- is far more expensive
    * than the comparison.
    */
+  // 中文：应用预设索引并重建；参数未变时跳过返回 false。
   apply(sky: number | null, ground: number | null, grid: MapGrid): boolean {
     const unchanged = sky === this.skyIndex
       && ground === this.groundIndex
@@ -273,6 +278,7 @@ export class EnvironmentLayer {
     return sky ? this.library?.averageByPath.get(sky.panorama) ?? null : null;
   }
 
+  // 中文：构建天空穹顶材质：全景图 + 渐变洗色 + 高度雾补丁。
   private buildSky(): void {
     const sky = this.sky;
     const panorama = sky ? this.library?.byPath.get(sky.panorama) ?? null : null;
@@ -304,6 +310,7 @@ export class EnvironmentLayer {
     this.dome.visible = sky !== null && (panorama !== null || average !== null);
   }
 
+  // 中文：构建地面平面，尺寸对齐建造网格的覆盖率范围。
   private buildGround(): void {
     this.clearGround();
     const preset = this.groundIndex === null ? null : this.library?.grounds.get(this.groundIndex) ?? null;
@@ -390,6 +397,7 @@ export class EnvironmentLayer {
     applySurfaceFog(shader);
   }
 
+  // 中文：构建水面与焦散层（焦散为叠加混合）。
   private buildWater(preset: EnvironmentGroundPreset, placement: Footprint): void {
     const water = preset.water;
     if (!water) return;
@@ -455,6 +463,7 @@ export class EnvironmentLayer {
    * centred: a dome left at the origin would be flown out of, and from outside
    * a back-faced sphere shows nothing at all.
    */
+  // 中文：让穹顶随相机平移（不旋转），并把相机高度交给雾 uniform。
   follow(camera: Camera): void {
     // The camera's height is half of where every fog ray starts, so it is
     // carried in whether or not a dome is up: the ground is fogged too.
@@ -474,6 +483,7 @@ export class EnvironmentLayer {
     this.waves = null;
   }
 
+  // 中文：释放所有几何体、材质与纹理。
   dispose(): void {
     this.clearGround();
     this.dome.parent?.remove(this.dome);

@@ -1,3 +1,4 @@
+// 中文：MOSA 角色名/ID 组合框：搜索、键盘导航、中文输入法守卫与浮层定位。
 import {
   useEffect,
   useId,
@@ -344,6 +345,7 @@ export function MosaRoleCombobox(props: MosaRoleComboboxProps) {
         delete event.currentTarget.dataset.mosaRoleComposing;
       }}
       onKeyDown={(event) => {
+        // 中文：输入法组合中不处理方向键/回车，避免打断候选词。
         if (composingRef.current || event.nativeEvent.isComposing || event.keyCode === 229) return;
         if (event.key === "ArrowDown") {
           moveActive(event, 1);

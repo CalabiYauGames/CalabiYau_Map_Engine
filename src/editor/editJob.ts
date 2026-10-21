@@ -1,5 +1,7 @@
+// 中文：把大规模模型编辑分批执行，并保持单个撤销组。
 import type { EditorModel } from "./model";
 
+// 中文：超过该规模才分帧执行。
 /** Jobs at or above this size are cooperatively split across main-thread turns. */
 export const EDIT_JOB_STREAM_THRESHOLD = 50_000;
 /** Keep editor work below one quarter of a 60 Hz frame by default. */
@@ -9,8 +11,10 @@ export const EDIT_JOB_BATCH_UNITS = 256;
 /** A hard cap prevents a stalled or low-resolution clock from creating a long task. */
 export const EDIT_JOB_MAX_UNITS_PER_CHUNK = 4_096;
 
+// 中文：任务状态。
 export type EditJobStatus = "completed" | "cancelled" | "failed";
 
+// 中文：一个已完成分块的进度信息。
 export interface EditJobChunk {
   /** Zero-based chunk number. */
   index: number;
@@ -33,11 +37,13 @@ interface EditJobResultBase {
   commitPolicy: "commit-partial";
 }
 
+// 中文：任务结果；取消或失败时仍保留已完成分块。
 export type EditJobResult =
   | (EditJobResultBase & { status: "completed" })
   | (EditJobResultBase & { status: "cancelled"; reason: unknown })
   | (EditJobResultBase & { status: "failed"; error: unknown });
 
+// 中文：任务请求：同步应用分块并可选发布进度。
 export interface EditJobRequest {
   model: EditorModel;
   label: string;
@@ -60,6 +66,7 @@ export interface EditJobRequest {
   publish?(chunk: EditJobChunk): void | Promise<void>;
 }
 
+// 中文：调度参数，测试可注入时钟与让出函数。
 export interface EditJobRunnerOptions {
   streamThreshold?: number;
   timeBudgetMs?: number;
@@ -94,6 +101,7 @@ function monotonicNow(): number {
   return globalThis.performance?.now() ?? Date.now();
 }
 
+// 中文：让出主线程，尽量等到下一帧绘制后再继续。
 function yieldToMainThread(): Promise<void> {
   const requestFrame = globalThis.requestAnimationFrame;
   const pageVisible = typeof globalThis.document === "undefined"
@@ -120,6 +128,7 @@ function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
     && typeof value.then === "function";
 }
 
+// 中文：协作式编辑任务运行器。
 /**
  * Cooperatively execute large model edits without turning one gesture into
  * many undo commands.
@@ -160,6 +169,7 @@ export class EditJobRunner {
     this.yieldControl = options.yieldControl ?? yieldToMainThread;
   }
 
+  // 中文：执行任务；取消或失败时保留已完成分块。
   async run(request: EditJobRequest): Promise<EditJobResult> {
     const totalUnits = nonNegativeInteger(request.totalUnits, "Edit job total");
     const streamed = totalUnits >= this.streamThreshold && totalUnits > 0;

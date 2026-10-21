@@ -1,3 +1,4 @@
+// 中文：当前地图结构树：结构体/对象/预制件实例分组，展开状态随项目持久化。
 import { useState } from "react";
 import {
   Boxes,
@@ -227,6 +228,7 @@ export function CurrentMapStructure({
   onSelect?(target: CurrentMapStructureSelectionTarget): void;
 }) {
   const expansion = useWorkspaceStore((state) => model.projectKey
+    // 中文：展开状态按 projectKey 存在工作区 store 中，切回项目可恢复。
     ? state.structureExpansion[model.projectKey] ?? EMPTY_EXPANSION
     : EMPTY_EXPANSION);
   const setExpanded = useWorkspaceStore((state) => state.setStructureExpanded);

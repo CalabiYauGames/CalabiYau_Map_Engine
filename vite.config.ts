@@ -1,3 +1,4 @@
+// 中文：构建配置——开发时服务 generated/ 资产，构建时复制并审计产物。
 import { createReadStream, existsSync, cpSync, mkdirSync, readdirSync } from "node:fs";
 import { extname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -5,6 +6,7 @@ import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 
 const here = fileURLToPath(new URL(".", import.meta.url));
+// 中文：离线烘焙产物目录，不是地图数据，所以不放在 src/ 下。
 // The baked game-data libraries are produced offline by the tools in ../tools
 // and written here by `python -m tools.map_baker`. They are static assets, not
 // map data, so they live beside the app rather than in src/.
@@ -25,6 +27,7 @@ const CONTENT_TYPES: Record<string, string> = {
  * libraries into `dist/artifacts` on build, so the pure-frontend app needs no
  * backend to reach its baked meshes, textures and item tables.
  */
+// 中文：开发时提供 /artifacts，构建时复制库到 dist，无后端也能取到烘焙资源。
 function serveArtifacts(): Plugin {
   return {
     name: "map-engine-artifacts",
@@ -69,6 +72,7 @@ function serveArtifacts(): Plugin {
 }
 
 /** Refuse a release that exposes the decrypted core or source maps. */
+// 中文：构建审计——产物中禁止出现裸 .wasm 与 sourcemap。
 function auditDistribution(): Plugin {
   return {
     name: "map-engine-protected-build-audit",
@@ -99,10 +103,12 @@ function auditDistribution(): Plugin {
  * Pruning `.claude` and refusing to follow links keeps it near 200 MB.
  */
 const WATCH = { ignored: ["**/.claude/**"], followSymlinks: false };
+// 中文：忽略 .claude 且不跟随符号链接，避免监视器扫入十万级外部文件。
 
 export default defineConfig({
   plugins: [react(), serveArtifacts(), auditDistribution()],
   // ugc.pack is the encrypted WASM core, imported with `?url`.
+  // 中文：加密后的 WASM 核心以 URL 形式引入。
   assetsInclude: ["**/*.pack"],
   server: { host: "0.0.0.0", port: 5173, strictPort: true, watch: WATCH },
   preview: { host: "0.0.0.0", port: 5173, strictPort: true },

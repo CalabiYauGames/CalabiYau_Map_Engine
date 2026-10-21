@@ -10,11 +10,15 @@ import type { PaintCandidate } from "../imageMap/paintFormula";
 import { PLATE_ITEM_ID, PLATE_THICKNESS } from "../imageMap/plate";
 import { GRID_EPSILON, type Vec3 } from "./cube";
 
+// 中文：模型生成可用的方块能力表——原生 Transform 模式与实测几何原型。
+
+// 中文：方块的原生变换模式：1 整格、2 完整浮点、3 整数缩放。
 export type NativeTransformMode = 1 | 2 | 3;
 export type ModelPrimitiveKind = "cube" | "plate";
 export type ModelScaleKind = "fixed" | "integer" | "continuous";
 export type ModelRotationKind = "quarter-turn" | "none" | "continuous";
 
+// 中文：单个方块的实测几何能力与可用的持久化方式。
 export interface ModelBlockCapability {
   readonly itemId: number;
   /** Measured local geometry; never inferred from the native transform mode. */
@@ -32,11 +36,13 @@ export interface ModelBlockCapability {
   readonly maxScale: number | null;
 }
 
+// 中文：带模型构件信息的涂装候选方块。
 export type ModelPaintCandidate = PaintCandidate & {
   primitiveKind: ModelPrimitiveKind;
   transformMode: NativeTransformMode;
 };
 
+// 中文：模型中候选方块允许的尺寸约束：自由、整数、单位格或不可用。
 export type ModelVoxelScaleConstraint = "free" | "integer" | "unit" | "unavailable";
 
 const FIXED_CUBE_IDS = [1, 2, 4, 29, 37, 45, 121] as const;
@@ -84,6 +90,7 @@ const CAPABILITIES: ReadonlyMap<number, ModelBlockCapability> = new Map([
 ]);
 
 /** IDs whose baked meshes and pivots are explicitly supported by this planner. */
+// 中文：按角色（普通整格或可塑形表面）返回支持的 ItemID 列表。
 export function modelBlockItemIds(role: "ordinary" | "surface" | "all" = "all"): number[] {
   return [...CAPABILITIES.values()]
     .filter((capability) => role === "all"
@@ -92,6 +99,7 @@ export function modelBlockItemIds(role: "ordinary" | "surface" | "all" = "all"):
     .sort((a, b) => a - b);
 }
 
+// 中文：查表获取方块的实测能力，未知物品返回 null。
 export function modelBlockCapability(itemId: number): ModelBlockCapability | null {
   return CAPABILITIES.get(itemId) ?? null;
 }
@@ -105,6 +113,7 @@ export function modelBlockCapability(itemId: number): ModelBlockCapability | nul
  * Loaded catalog evidence must exist and agree; otherwise the item is disabled
  * instead of writing a transform its native actor will discard.
  */
+// 中文：结合已烘焙目录校验原生模式；不一致时禁用该方块。
 export function verifiedModelBlockCapability(
   itemId: number,
   catalogMode?: number | null,
@@ -115,6 +124,7 @@ export function verifiedModelBlockCapability(
   return capability;
 }
 
+// 中文：将普通涂装候选项升级为带几何能力的模型候选项。
 export function makeModelPaintCandidate(
   candidate: PaintCandidate,
   catalogMode?: number | null,
@@ -129,6 +139,7 @@ export function makeModelPaintCandidate(
 }
 
 /** Return the measured capability only when the request has not forged it. */
+// 中文：验证候选自带的构件信息未被伪造，通过则返回能力表项。
 export function capabilityForCandidate(candidate: ModelPaintCandidate): ModelBlockCapability | null {
   const capability = modelBlockCapability(candidate.itemId);
   if (
@@ -155,6 +166,7 @@ export interface VoxelCandidateContext {
 }
 
 /** Why a candidate cannot represent one voxel, or null when it can. */
+// 中文：判断候选能否表示一个体素；不能时返回原因文案。
 export function voxelCandidateIssue(
   candidate: ModelPaintCandidate,
   context: VoxelCandidateContext,
@@ -186,6 +198,7 @@ export function voxelCandidateIssue(
  * time, so a more capable candidate expands the valid size set instead of a
  * less capable candidate unnecessarily restricting it.
  */
+// 中文：合并所有候选的尺寸约束，取其中最宽松的能力。
 export function voxelScaleConstraint(candidates: readonly ModelPaintCandidate[]): ModelVoxelScaleConstraint {
   const capabilities = candidates
     .map(capabilityForCandidate)
@@ -206,6 +219,7 @@ export function maximumOrdinaryVoxelScale(candidates: readonly ModelPaintCandida
 }
 
 /** Maximum voxel counts a merged box may span without exceeding actor scale. */
+// 中文：合并体素盒时，单轴最多可跨多少个体素。
 export function maxVoxelSpans(
   candidate: ModelPaintCandidate,
   cellSize: { x: number; y: number; z: number },
@@ -227,6 +241,7 @@ export interface ModelBoxTransform {
 }
 
 /** Convert a world-space cover box through the prototype's measured pivot. */
+// 中文：将世界空间盒转换为该原型实测枢轴下的位置与缩放。
 export function modelBoxTransform(
   candidate: ModelPaintCandidate,
   min: Vec3,

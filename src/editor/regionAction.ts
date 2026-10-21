@@ -1,3 +1,4 @@
+// 中文：把区域操作应用到裁剪后的地图范围，并支持分批执行。
 import { placedTransform, type NewActor } from "./actors";
 import {
   boxSize,
@@ -14,14 +15,17 @@ import {
 } from "./editJob";
 import type { EditorModel, FillMode, PlacementRequest } from "./model";
 
+// 中文：选区更新方式。
 export type SelectionMode = "replace" | "add" | "toggle";
 
+// 中文：区域操作请求（填充/擦除/上色/选择）。
 export type RegionActionRequest =
   | { action: "fill"; placement: Omit<PlacementRequest, "cell">; mode: FillMode }
   | { action: "erase" }
   | { action: "paint"; color: [number, number, number] }
   | { action: "select"; mode: SelectionMode };
 
+// 中文：分批任务的可注入选项。
 export interface RegionActionJobOptions {
   /** Injected by tests and callers that tune scheduling for the current device. */
   runner?: EditJobRunner;
@@ -54,6 +58,7 @@ function regionActionLabel(request: RegionActionRequest): string {
   return "Region select";
 }
 
+// 中文：同步应用区域操作，先裁剪到可建造范围。
 /** Apply one editor verb to the part of a region inside the buildable map. */
 export function applyRegionAction(
   model: EditorModel,
@@ -75,6 +80,7 @@ export function applyRegionAction(
   return true;
 }
 
+// 中文：分批应用区域操作，并保持单个撤销组。
 /**
  * Apply a clipped region lazily, publishing bounded chunks while retaining one
  * model undo group. Returns `null` when the region misses the buildable map.

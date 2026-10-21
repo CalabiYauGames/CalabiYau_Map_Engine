@@ -1,3 +1,4 @@
+// 中文：单字段命名弹窗（新建文件夹/项目、重命名），边输入边校验。
 import { useEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
 import { isPrimaryButton } from "../pointerGuards";
@@ -40,6 +41,7 @@ export function NameDialog(props: NameDialogProps) {
     // Where the focus was, so it can be put back: without this it falls to the
     // body when the dialog closes, and the tree that opened it stops hearing
     // the keyboard until something is clicked again.
+    // 中文：记录并恢复原焦点；重命名时只选中主文件名，保留扩展名。
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     input.focus();
     input.setSelectionRange(0, props.selectionEnd ?? props.initialValue.length);

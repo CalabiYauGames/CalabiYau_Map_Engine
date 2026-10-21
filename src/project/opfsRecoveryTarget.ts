@@ -1,3 +1,4 @@
+// 中文：崩溃恢复——基于 OPFS 的兜底快照读写与重生绑定。
 import { sha256Hex } from "../api/sha256";
 import { DEFAULT_CUGC_LIMITS } from "./cugc";
 import {
@@ -75,6 +76,7 @@ async function slotDigest(projectId: string, targetIdentity: string): Promise<st
   return sha256Hex(Uint8Array.from(bytes).buffer);
 }
 
+// 中文：打开项目/目标作用域的 OPFS 恢复槽，不触碰用户主文件。
 /**
  * Open a project/target-scoped OPFS recovery slot. The dedicated directory and
  * recovery-only identity prevent it from ever acknowledging or replacing the
@@ -204,6 +206,7 @@ export interface DiscoveredOpfsRecoveryTarget {
   readonly fingerprint: TargetFingerprint | null;
 }
 
+// 中文：只查已知项目与目标标识对应的槽，不枚举目录。
 /**
  * Discover one exact recovery slot for a persisted draft.
  *
@@ -273,6 +276,7 @@ export async function discoverOpfsRecoverySaveTarget(
   });
 }
 
+// 中文：主目标改名/移动后重新绑定恢复槽，旧槽保留不删除。
 /**
  * Re-scope a project's recovery slot after its main target is renamed or moved.
  *

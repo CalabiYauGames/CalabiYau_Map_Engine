@@ -1,3 +1,4 @@
+// 中文：工程领域模型——不可变数据、引用校验、命令总线与撤销历史。
 import {
   actorLocation,
   offsetTransform,
@@ -53,6 +54,7 @@ export type ProjectDomainErrorCode =
   | "PREFAB_BROKEN_REFERENCE"
   | "PREFAB_TRANSFORM_UNSUPPORTED";
 
+// 中文：领域错误，携带稳定的错误码与可选上下文。
 export class ProjectDomainError extends Error {
   constructor(
     readonly code: ProjectDomainErrorCode,
@@ -1182,6 +1184,7 @@ function resolvePrefab(
   };
 }
 
+// 中文：以事务方式修改工程数据，维护 revision、撤销/重做与预制件缓存。
 export class ProjectModel {
   #data: ProjectData;
   #lastSavedRevision: number | null;
@@ -1618,6 +1621,7 @@ function patchActor(actor: ActorRecord, patch: ActorPatch): ActorRecord {
   }, actor.id);
 }
 
+// 中文：对外暴露的具名命令集合，每个命令作为一个事务提交。
 export class ProjectCommandBus {
   readonly #control: ModelControl;
 

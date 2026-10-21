@@ -1,3 +1,4 @@
+// 中文：按需加载 environment-v1 烘焙库（天空/地面预设与贴图）。
 import { ClampToEdgeWrapping, type Texture } from "three";
 import { requestBuffer, requestJson } from "./client";
 import type { GpuPreference } from "../scene/gpuSupport";
@@ -17,6 +18,7 @@ const SCHEMA_VERSION = 3;
  * preview switches in 地图设置 ever ask for, and a viewer that never turns them
  * on should not pay for them.
  */
+// 中文：环境预设与预上传纹理的集合，按索引与路径建立查找表。
 export interface EnvironmentLibrary {
   /** `skyLevelNameIndex` to its preset. */
   skies: Map<number, EnvironmentSkyPreset>;
@@ -46,6 +48,7 @@ export interface EnvironmentLibrary {
 }
 
 /** Whether an index entry is shaped the way this build reads presets. */
+// 中文：校验索引是否具备本版本所需的字段。
 function hasPresets(index: EnvironmentLibraryIndex | null): boolean {
   return Boolean(index && Array.isArray(index.skies) && Array.isArray(index.grounds) && Array.isArray(index.textures) && index.url);
 }
@@ -59,6 +62,7 @@ function hasPresets(index: EnvironmentLibraryIndex | null): boolean {
  * edge for everything below and relies on the clamp to hold the horizon row
  * there. Wrapping instead would fold the zenith back under the map.
  */
+// 中文：加载并校验环境库，版本或校验和不符时返回具体原因。
 export async function loadEnvironmentLibrary(
   signal?: AbortSignal,
   gpuPreference: GpuPreference = "high-performance",

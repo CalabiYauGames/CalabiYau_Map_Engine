@@ -1,3 +1,5 @@
+// 中文：屏幕空间环境光遮蔽（SSAO）：由深度重建法线并估算接触阴影。
+
 /**
  * Screen-space ambient occlusion, with the parameters the level's own
  * post-process volume states.
@@ -92,6 +94,7 @@ export const AO_FRAGMENT = /* glsl */ `{
 	vec3 totalDiffuse = reflectedLight.directDiffuse + reflectedLight.indirectDiffuse;
 `;
 
+// 中文：注入 AO：仅乘到间接光照项，保留直射光不受影响。
 export function applyAmbientOcclusion(shader: { fragmentShader: string }): void {
   shader.fragmentShader = shader.fragmentShader
     .replace("void main() {", AO_UNIFORMS + "\nvoid main() {")
@@ -259,6 +262,7 @@ function aoTarget(width: number, height: number): WebGLRenderTarget {
  */
 let owner: AmbientOcclusion | null = null;
 
+// 中文：AO 渲染器：生成 + 深度感知双向模糊。
 export class AmbientOcclusion {
   private target: WebGLRenderTarget | null = null;
   private scratch: WebGLRenderTarget | null = null;
@@ -323,6 +327,7 @@ export class AmbientOcclusion {
   }
 
   /** Adopt the level's own occlusion parameters. */
+  // 中文：读取关卡后处理参数（半径、强度、静态比例、淡出距离）。
   configure(post: EnvironmentPostProcess | null): void {
     const settings = post?.ambientOcclusion;
     const uniforms = this.occlusion.uniforms;
@@ -342,6 +347,7 @@ export class AmbientOcclusion {
    * the buffer being written: the shader divides `gl_FragCoord` by it, so it has
    * to be the size of the frame rather than the size of this pass.
    */
+  // 中文：生成 AO（半分辨率）、两次可分离深度感知模糊，然后发布给材质。
   render(
     renderer: WebGLRenderer,
     depth: DepthTexture,

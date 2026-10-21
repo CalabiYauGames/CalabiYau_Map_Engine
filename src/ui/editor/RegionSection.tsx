@@ -1,3 +1,4 @@
+// 中文：区域选框面板：数字精确定义起点/尺寸，并提供填充、删除、涂装等操作。
 import { Eraser, MousePointer2, PaintBucket, PackagePlus, X } from "lucide-react";
 import type { MapGrid } from "../../data/mapGrid";
 import { boxSize, boxVolume, type CellBox } from "../../editor/cells";
@@ -49,6 +50,7 @@ export function RegionSection(props: RegionSectionProps) {
   // A start typed into the field slides the whole box, keeping its size: the
   // other reading -- pinning the far side and stretching -- is what the 尺寸
   // row is for, and one field cannot honestly mean both.
+  // 中文：输入起点会整体平移选框并保持尺寸。
   const setStart = (axis: number, value: number): void => {
     const delta: [number, number, number] = [0, 0, 0];
     delta[axis] = Math.round(value) - box.min[axis];
@@ -56,6 +58,7 @@ export function RegionSection(props: RegionSectionProps) {
   };
   // A size grows from the start, which is the corner the number row above is
   // already about.
+  // 中文：尺寸从起点开始增长，与上方起点行对应。
   const setSize = (axis: number, value: number): void => {
     const wanted = Math.max(1, Math.round(value));
     const next = withFace(box, { axis: axis as 0 | 1 | 2, side: 1 }, box.min[axis] + wanted - 1, grid);

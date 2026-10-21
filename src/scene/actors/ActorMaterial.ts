@@ -1,3 +1,4 @@
+// 中文：把游戏材质参数翻译成 Three 材质，并注入各类着色器补丁。
 import {
   AdditiveBlending,
   Color,
@@ -137,6 +138,7 @@ diffuseColor.a = 1.0;` : ""}`,
   material.needsUpdate = true;
 }
 
+// 中文：推进共享动画时钟（秒），循环取模避免浮点精度劣化。
 export function advanceActorTime(seconds: number): void {
   // Wrapped well beyond any tiling period so a long session cannot walk the
   // float into the range where a UV offset visibly quantises.
@@ -168,6 +170,7 @@ const sceneDepthRange = { value: new Vector2(0.01, 2500) };
 const sceneDepthSize = { value: new Vector2(1, 1) };
 const sceneDepthReady = { value: 0 };
 
+// 中文：写入深度预通道结果及其近远平面，供深度淡出使用。
 export function setSceneDepth(
   texture: Texture,
   width: number,
@@ -329,6 +332,7 @@ export const SILHOUETTE_FRAGMENT_ANCHOR = "vec4 diffuseColor = vec4( diffuse, op
  * chunk, because three resolves includes after this runs and a declaration
  * inside `main` would not reach the fragment stage.
  */
+// 中文：按朝向透明度画出无贴图的半透明体积，避免堆叠发白。
 export function applySilhouetteAlpha(shader: { vertexShader: string; fragmentShader: string }): void {
   shader.vertexShader = shader.vertexShader
     .replace("void main() {", "varying float vFacing;\nvoid main() {")
@@ -345,6 +349,7 @@ export function applySilhouetteAlpha(shader: { vertexShader: string; fragmentSha
  * while the instance matrix is still out of scope; the varying is simply
  * recomputed once it is in scope.
  */
+// 中文：按实例缩放分格平铺 UV，使拉伸块保持单元尺寸的纹理。
 export function applyCellTiling(vertexShader: string, tileByInstanceScale = true): string {
   return vertexShader
     .replace("void main() {", CELL_TILING_UNIFORMS)
@@ -372,6 +377,7 @@ export const NORMAL_MAP_ANCHOR = "vec3 mapN = texture2D( normalMap, vNormalMapUv
 const NORMAL_MAP_RECONSTRUCTED = /* glsl */ `vec3 mapN = vec3( texture2D( normalMap, vNormalMapUv ).xy * 2.0 - 1.0, 0.0 );
 	mapN.z = sqrt( max( 1.0 - dot( mapN.xy, mapN.xy ), 0.0 ) );`;
 
+// 中文：重建 BC5 双通道法线图的 Z 分量。
 export function applyTwoChannelNormals(fragmentShader: string): string {
   return expandChunk(fragmentShader, "normal_fragment_maps").replace(NORMAL_MAP_ANCHOR, NORMAL_MAP_RECONSTRUCTED);
 }
@@ -397,6 +403,7 @@ const RMO_SWIZZLES: readonly (readonly [keyof typeof ShaderChunk, string, string
   ["aomap_fragment", "texture2D( aoMap, vAoMapUv ).r", "texture2D( aoMap, vAoMapUv ).b"],
 ];
 
+// 中文：对使用 RMO 通道顺序的贴图重排采样通道。
 export function applyRotatedOrmChannels(fragmentShader: string): string {
   return RMO_SWIZZLES.reduce(
     (shader, [chunk, from, to]) => expandChunk(shader, chunk).replace(from, to),
@@ -713,6 +720,7 @@ function isAnimated(surface: ActorSurface): boolean {
   return surface.uvPan[0] !== 0 || surface.uvPan[1] !== 0;
 }
 
+// 中文：生成表面唯一 key，用于将相同表面归并到同一批次。
 export function surfaceKeyForTiling(surface: ActorSurface, tileByInstanceScale: boolean): string {
   return [
     surface.mode,
@@ -802,6 +810,7 @@ export function surfaceKey(surface: ActorSurface): string {
  * them -- three multiplies the constant by the sampled channel, and any other
  * constant would scale the authored values rather than honour them.
  */
+// 中文：根据混合模式与贴图构建材质，并叠加雾/阴影/AO 等补丁。
 export function createActorMaterial(
   surface: ActorSurface,
   textures: SurfaceTextures = {},
@@ -1005,6 +1014,7 @@ export function createActorMaterial(
  * shared clock. One-shot emitters are pinned to their final sample and stay
  * static; see `applyParticleAnimation`.
  */
+// 中文：判断该表面是否依赖共享时钟而需每帧重绘。
 export function needsAnimation(surface: ActorSurface): boolean {
   const scrollsMask = surface.mask !== "" && (surface.maskPan[0] !== 0 || surface.maskPan[1] !== 0);
   const scrollsFlame = isFlameShell(surface.flame)
@@ -1014,6 +1024,7 @@ export function needsAnimation(surface: ActorSurface): boolean {
 }
 
 /** Whether this surface reads the opaque scene's depth to fade against it. */
+// 中文：判断该表面是否需要读取场景深度做淡出。
 export function needsSceneDepth(surface: ActorSurface): boolean {
   return isBlended(surface.mode) && surface.depthFade > 0;
 }

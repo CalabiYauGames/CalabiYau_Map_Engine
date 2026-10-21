@@ -1,3 +1,4 @@
+// 中文：文件树的路径键与排序工具：键跨刷新稳定，重命名后同步重映射。
 import type { MapSource, SourceDirectory, SourceListing, SourceRoot } from "../../api/contracts";
 import { splitEntryId } from "../../fs/mapRoots";
 
@@ -93,5 +94,6 @@ export function remapExpandedPaths(
     return path.startsWith(`${fromKey}/`) ? `${toKey}${path.slice(fromKey.length)}` : path;
   });
   // A move can land a folder where a key for that path already existed.
+  // 中文：移动可能使目标路径已存在同名键，这里去重。
   return [...new Set(moved)];
 }

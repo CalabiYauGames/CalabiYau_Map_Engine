@@ -5,6 +5,7 @@
  * set in the same order and neither can quietly grow a third meaning of 保存.
  */
 
+// 中文：生成器弹窗底部：说明即将写入的目标，并统一提供预览/保存/覆盖按钮。
 import { Download, Eye, SaveAll } from "lucide-react";
 import type { ReactNode } from "react";
 import {

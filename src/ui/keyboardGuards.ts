@@ -1,3 +1,4 @@
+// 中文：全局键盘守卫：拦截浏览器默认命令并阻止视口在弹窗/输入框下误响应。
 /**
  * What the keyboard is allowed to do to the browser.
  *
@@ -43,6 +44,7 @@ const TEXT_ENTRY_TYPES = new Set(["email", "number", "password", "search", "tel"
 
 /** Controls that answer a bare Space, Enter or arrow key on their own. */
 const KEYED_CONTROLS = "a[href], button, details, input, select, summary, textarea, [contenteditable], [tabindex]";
+// 中文：控件自身处理按键时，视口的相机/编辑快捷键应让位。
 
 /** Whether a control, rather than the map viewport, owns this keyboard target. */
 export function isKeyboardControl(target: EventTarget | null): boolean {
@@ -137,6 +139,7 @@ export function suppressesBrowserDefault(event: GuardedKeystroke): boolean {
   if (isTextEntryTarget(event.target)) {
     // Alt is never touched over a field: AltGr reports as Ctrl+Alt, and it is
     // how a good part of Europe types the characters above the number row.
+    // 中文：输入框内不拦截 Alt，因为 AltGr 会以 Ctrl+Alt 形式上报。
     if (event.altKey) return false;
     return FUNCTION_KEY.test(event.key) || (control && (CHROME_CODES.has(event.code) || ZOOM_CODES.has(event.code)));
   }

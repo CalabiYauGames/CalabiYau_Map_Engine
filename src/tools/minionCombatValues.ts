@@ -1,3 +1,5 @@
+// 中文：小兵战斗数值——模板属性、模式曲线与按波次/经济的推算。
+
 export const MINION_ITEM_IDS = [140, 142] as const;
 export type MinionItemId = typeof MINION_ITEM_IDS[number];
 
@@ -7,6 +9,7 @@ export interface MinionMovementSpeeds {
   sprinting: number;
 }
 
+// 中文：小兵模板的固定基础值（血量、护盾、攻击段与移动速度）。
 export interface MinionTemplate {
   itemId: MinionItemId;
   roleId: number;
@@ -23,6 +26,7 @@ export interface MinionTemplate {
 }
 
 /** Role, weapon, movement-component and AI-init values before UGC scaling. */
+// 中文：两种小兵（140 近战 / 142 远程）的模板数据。
 export const MINION_TEMPLATES: Readonly<Record<MinionItemId, MinionTemplate>> = {
   140: {
     itemId: 140,
@@ -53,6 +57,7 @@ export const MINION_TEMPLATES: Readonly<Record<MinionItemId, MinionTemplate>> = 
   },
 };
 
+// 中文：推塔模式支持的各类游戏模式 ID。
 export const COMBAT_MODE_IDS = [2, 13, 15, 27, 36, 23, 39, 21] as const;
 export type CombatModeId = typeof COMBAT_MODE_IDS[number];
 
@@ -65,6 +70,7 @@ export interface ModeCombatCurvePoint {
   speedFactor: number;
 }
 
+// 中文：单个模式的开局属性曲线：血量、护甲、伤害与速度系数。
 export interface ModeCombatCurve {
   gameMode: CombatModeId;
   label: string;
@@ -106,6 +112,7 @@ function standardPoints(health: number, armor: readonly number[] | number): Mode
 const STANDARD_ARMOR = [80, 85, 90, 80, 80, 80, 80] as const;
 
 /** Mode initialization values from each mode's init CurveTable. */
+// 中文：各游戏模式的开局属性表，键为游戏模式 ID。
 export const MODE_COMBAT_CURVES: Readonly<Record<CombatModeId, ModeCombatCurve>> = {
   2: {
     gameMode: 2,
@@ -165,6 +172,7 @@ export const MODE_COMBAT_CURVES: Readonly<Record<CombatModeId, ModeCombatCurve>>
   },
 };
 
+// 中文：按游戏模式取属性曲线，未知模式返回 null。
 export function modeCombatCurveFor(gameMode: number): ModeCombatCurve | null {
   return COMBAT_MODE_IDS.includes(gameMode as CombatModeId)
     ? MODE_COMBAT_CURVES[gameMode as CombatModeId]
@@ -172,6 +180,7 @@ export function modeCombatCurveFor(gameMode: number): ModeCombatCurve | null {
 }
 
 /** Exact-key lookup only; no role, level, wave or interpolation meaning is assumed. */
+// 中文：按曲线键精确查点，不做插值或等级推断。
 export function modeCombatPointAt(gameMode: number, curveKey: number): ModeCombatCurvePoint | null {
   return modeCombatCurveFor(gameMode)?.points.find((point) => point.curveKey === curveKey) ?? null;
 }
@@ -187,6 +196,7 @@ export interface MinionPerWaveMultipliers {
   attack: number;
 }
 
+// 中文：小兵缩放后的数值：初始倍率、血量、攻击段与移动速度。
 export interface MinionScaledValues {
   multipliers: MinionInitialMultipliers;
   source: "mode" | "template";
@@ -244,6 +254,7 @@ export interface ConditionalPushTowerEconomyWave {
   note: string;
 }
 
+// 中文：推塔模式下击杀奖励的逐波候选值。
 export interface PushTowerEconomyValues {
   baseGold: number;
   baseExperience: number;
@@ -337,6 +348,7 @@ function waveCandidate(
   };
 }
 
+// 中文：推塔模式经济计算；首波是否计入一圈尚未确认，故保留两种候选。
 function pushTowerEconomy(
   input: PushTowerEconomyInput,
   wave: number | undefined,
@@ -389,6 +401,7 @@ function pushTowerEconomy(
  * template. The two wave candidates preserve the unresolved CurWaveIndex
  * convention instead of presenting either interpretation as final.
  */
+// 中文：只计算有证据支持的数值；优先用模式曲线，否则回退到模板。
 export function calculateMinionCombatValues(input: MinionCombatValuesInput): MinionCombatValues | null {
   const template = MINION_TEMPLATES[input.itemId as MinionItemId];
   if (!template) return null;

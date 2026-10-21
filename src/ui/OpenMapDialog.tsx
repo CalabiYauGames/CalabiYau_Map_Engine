@@ -1,3 +1,4 @@
+// 中文：打开项目弹窗：桌面端浏览文件目录，移动端使用系统文件选择器。
 import { useState } from "react";
 import { AlertTriangle, ChevronRight, Download, File, FileInput, FileUp, Folder, FolderOpen, FolderPlus, FolderUp, HardDrive, RefreshCw, X } from "lucide-react";
 import type { MapSource, SourceBrowserListing, SourceDirectory, SourceRoot } from "../api/contracts";
@@ -35,6 +36,7 @@ export function MobileMapFilePicker({ busy, onSelectFiles }: {
       // Clear before opening as well as after change. Mobile Safari and Android
       // Chrome otherwise suppress change when the same named file is picked a
       // second time, which makes retrying a failed import appear to do nothing.
+      // 中文：每次选择前先清空 value，否则移动端重选同名文件不会触发 change。
       onClick={(event) => { event.currentTarget.value = ""; }}
       onChange={(event) => {
         const files = Array.from(event.currentTarget.files ?? []);

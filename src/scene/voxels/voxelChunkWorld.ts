@@ -1,3 +1,4 @@
+// 中文：体素块世界：稀疏占用表、描述子去重与带去抖的块快照。
 import type { MapGrid } from "../../data/mapGrid";
 import type { EditorActor } from "../../editor/actors";
 import { ChunkedCellIndex, encodeCellOwner } from "../../editor/chunkedCellIndex";
@@ -8,6 +9,7 @@ import type { VoxelDescriptor } from "./greedyMesher";
 import type { HaloRevisionVector, VoxelMeshCorrelation } from "./voxelMesherProtocol";
 import type { VoxelChunkOrigin } from "./voxelMeshArena";
 
+// 中文：体素块边长（16），块内单元以位运算取模。
 export const VOXEL_CHUNK_SIZE = 16;
 const VOXEL_CHUNK_VOLUME = VOXEL_CHUNK_SIZE ** 3;
 
@@ -110,6 +112,7 @@ function stateActor(state: ActorRenderState): EditorActor | null {
 }
 
 /** Sparse editable voxel ownership and the revisioned snapshots sent to the mesher. */
+// 中文：可编辑体素占用与发给网格化器器的版本化快照。
 export class VoxelChunkWorld {
   readonly occupancy: ChunkedCellIndex;
   private readonly chunks = new Map<string, VoxelChunk>();
@@ -446,6 +449,7 @@ export class VoxelChunkWorld {
   }
 
   /** Rebase current voxel ownership from source plus the model's sparse overlay. */
+  // 中文：替换编辑覆盖并返回发生变化的块 key。
   resetEdits(overlayActors: readonly EditorActor[], hiddenSourceRecords: Iterable<number>): string[] {
     const entries = new Map<number, VoxelEntry | null>();
     const pendingDescriptors = new Map<number, PendingVoxelDescriptor>();
@@ -461,6 +465,7 @@ export class VoxelChunkWorld {
   }
 
   /** Apply final actor states as one revision step and return boundary-related dirty chunks. */
+  // 中文：应用最终 actor 状态，只标脏相关块。
   applyChanges(changes: readonly ActorRenderChange[]): string[] {
     const entries = new Map<number, VoxelEntry | null>();
     const pendingDescriptors = new Map<number, PendingVoxelDescriptor>();
@@ -490,6 +495,7 @@ export class VoxelChunkWorld {
   }
 
   /** Build the exact 16-cube home snapshot plus its one-cell halo. */
+  // 中文：为一块生成带 halo 的快照，供 Worker 网格化。
   meshJob(key: string): VoxelChunkJob | null {
     const chunk = this.chunks.get(key);
     if (!chunk) return null;
@@ -559,6 +565,7 @@ export class VoxelChunkWorld {
     };
   }
 
+  // 中文：校验快照的块与 halo 版本是否仍为最新。
   correlationIsCurrent(correlation: VoxelMeshCorrelation): boolean {
     const chunk = this.chunks.get(correlation.chunkKey);
     if (!chunk || chunk.revision !== correlation.chunkRevision) return false;

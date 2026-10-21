@@ -1,3 +1,4 @@
+// 中文：文件浏览通用工具：列表统计、面包屑上一级、根目录失效判断。
 import type { SourceDirectory, SourceDirectorySummary, SourceListing } from "../api/contracts";
 
 export function listingSummary(listing: Pick<SourceListing, "directories" | "sources" | "summary">): SourceDirectorySummary {

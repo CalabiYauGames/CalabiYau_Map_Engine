@@ -22,6 +22,9 @@
 
 import type { VoxelGridSize } from "./voxelize";
 
+// 中文：把带标签的体素网格贪心合并为尽量少的拉伸盒。
+
+// 中文：合并结果：每个盒的最小角、尺寸与共享标签。
 export interface BoxSet {
   /** Voxel min corner, three per box. */
   mins: Int32Array;
@@ -32,6 +35,7 @@ export interface BoxSet {
   count: number;
 }
 
+// 中文：合并选项：跨度上限、是否合并与按标签的尺寸限制。
 export interface MergeOptions {
   /**
    * Longest run, in voxels, any box may cover on one axis; 0 for no limit.
@@ -80,6 +84,7 @@ function boxLimit(value: number | undefined): number {
  * boxes overlap. With `merge: false`, labels not listed in `forceMergeLabels`
  * use the degenerate one-box-per-voxel cover.
  */
+// 中文：贪心扫描：先沿 X 生长，再 Y，再 Z，保证无重叠且完全划分。
 export function mergeVoxelBoxes(size: VoxelGridSize, labels: Int32Array, options: MergeOptions = {}): BoxSet {
   const merge = options.merge !== false;
   const globalLimit = positiveSpan(options.maxSpan);

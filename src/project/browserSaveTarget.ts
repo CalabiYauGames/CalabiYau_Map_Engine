@@ -1,3 +1,4 @@
+// 中文：把浏览器文件系统适配为 SaveCoordinator 的 .cugc 保存目标。
 import type { MapSource } from "../api/contracts";
 import {
   createMapFile,
@@ -29,6 +30,7 @@ function copiedBytes(bytes: Uint8Array | ArrayBuffer): Uint8Array<ArrayBuffer> {
     : Uint8Array.from(new Uint8Array(bytes));
 }
 
+// 中文：将任意文件名归一为 .cugc 叶子名，拒绝路径分隔符。
 /**
  * Produce a leaf filename for a CUGC project, never a path.
  * Existing `.data` suggestions are migrated; other names gain `.cugc`.
@@ -83,6 +85,7 @@ async function readSnapshot(
   });
 }
 
+// 中文：适配已打开的 .cugc 文件，以字节加内容指纹标识目标。
 /** Adapt an already-opened writable CUGC directory source to SaveCoordinator. */
 export function existingCugcSaveTarget(
   sourceId: string,
@@ -112,6 +115,7 @@ function copiedSource(source: MapSource): MapSource {
   return Object.freeze({ ...source });
 }
 
+// 中文：首次写入前为占位目标预留文件名；内部写队列避免并发重复创建。
 /**
  * A stable logical target for a file that does not exist yet.
  *
@@ -160,6 +164,7 @@ export function newDirectoryCugcSaveTarget(
   return Object.freeze(target);
 }
 
+// 中文：触发另存为/下载；返回的布尔值不代表保存已确认。
 /** Trigger the `.cugc` save picker/download; its boolean never acknowledges a save. */
 export async function saveCugcCopy(
   bytes: Uint8Array,

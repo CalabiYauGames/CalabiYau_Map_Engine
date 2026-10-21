@@ -21,6 +21,9 @@
 
 import type { Mask, PaintBlockSurface, Rgb } from "./paintFormula";
 
+// 中文：可涂装方块表——每个方块的染料遮罩 M、备选名与推荐标记。
+
+// 中文：方块的涂装默认值及选择器需要的附加信息。
 export interface PaintBlockDefaults extends PaintBlockSurface {
   itemId: number;
   /** Shown when the item catalog is missing; otherwise the catalog name wins. */
@@ -37,6 +40,7 @@ export const WHITE: Rgb = [255, 255, 255];
 export const DEFAULT_PAINT_ITEM_ID = 1;
 
 /** Blocks whose mask has actually been measured; `base` is only a fallback. */
+// 中文：已实测遮罩的方块；base 字段仅作为无烘焙资源时的回退。
 export const PAINT_BLOCK_DEFAULTS: PaintBlockDefaults[] = [
   { itemId: 1, fallbackName: "结构金属块", base: [...WHITE] as Rgb, mask: 1, recommended: true },
   { itemId: 121, fallbackName: "积雪块", base: [...WHITE] as Rgb, mask: 0.48, recommended: true },
@@ -58,8 +62,10 @@ const KNOWN_FALLBACK_NAMES = new Map<number, string>([[7, "斜坡"]]);
  * is visibly wrong on a block that keeps part of its own colour, which is the
  * point: it prompts a measurement rather than hiding one.
  */
+// 中文：未实测方块的默认表面：全可染，因此公式退化为平方根曲线。
 export const UNMEASURED_SURFACE: PaintBlockSurface = { base: [...WHITE] as Rgb, mask: 1 };
 
+// 中文：取方块的默认表面；未知方块使用白色假定。
 export function defaultSurfaceFor(itemId: number): PaintBlockSurface {
   const known = BY_ITEM_ID.get(itemId);
   return known ? { base: [...known.base] as Rgb, mask: known.mask } : { base: [...UNMEASURED_SURFACE.base] as Rgb, mask: UNMEASURED_SURFACE.mask };
@@ -70,17 +76,20 @@ export function isMeasured(itemId: number): boolean {
   return BY_ITEM_ID.has(itemId);
 }
 
+// 中文：推荐方块列表，供选择器优先展示。
 export function recommendedItemIds(): number[] {
   return PAINT_BLOCK_DEFAULTS.filter((block) => block.recommended).map((block) => block.itemId);
 }
 
 /** Recommended blocks checked in a generator's auto-pick pool by default. */
+// 中文：生成器自动选块池默认勾选的方块。
 export function defaultAutoBlockItemIds(): number[] {
   return PAINT_BLOCK_DEFAULTS
     .filter((block) => block.autoSelected ?? block.recommended)
     .map((block) => block.itemId);
 }
 
+// 中文：目录缺失时使用的方块显示名。
 export function fallbackNameFor(itemId: number): string {
   return BY_ITEM_ID.get(itemId)?.fallbackName ?? KNOWN_FALLBACK_NAMES.get(itemId) ?? `物品 ${itemId}`;
 }
@@ -103,6 +112,7 @@ export {
 } from "../../data/mapGrid";
 
 /** The dyeable mask as a whole percentage, for display and for parsing back. */
+// 中文：遮罩的百分数表示，用于界面展示与回解析。
 export function maskPercent(mask: Mask): number {
   return Math.round(mask * 1000) / 10;
 }

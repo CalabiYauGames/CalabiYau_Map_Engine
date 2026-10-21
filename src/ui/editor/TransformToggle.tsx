@@ -1,3 +1,4 @@
+// 中文：视口角落的变换模式开关：移动/旋转/缩放、吸附与单次移动步长。
 import { useEffect, useId, useRef, useState } from "react";
 import { Magnet, Move3D, RotateCw, Scale3D } from "lucide-react";
 import type { GizmoSnap, TransformMode } from "../../editor/gizmo";
@@ -100,6 +101,7 @@ function MoveStepInput(props: Pick<TransformToggleProps, "moveStep" | "compactSe
       }}
       onKeyDown={(event) => {
         if (event.key === "Escape") {
+          // 中文：Escape 放弃输入并还原，Enter 则失焦提交。
           event.preventDefault();
           cancelBlur.current = true;
           reset();

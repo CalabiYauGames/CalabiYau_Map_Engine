@@ -1,3 +1,4 @@
+// 中文：涂装预计效果色块：把染料叠在方块本色上正向计算一次。
 import { usePaintSurface } from "../../state/paintBlockStore";
 import { applyPaint, clampByte, type Rgb } from "../../tools/imageMap/paintFormula";
 

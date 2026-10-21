@@ -1,3 +1,4 @@
+// 中文：角落里的轻量提示，不拦截指针，用于自动保存等非阻塞反馈。
 import { Check } from "lucide-react";
 
 /** A short-lived line of feedback: what just happened, or what is happening. */

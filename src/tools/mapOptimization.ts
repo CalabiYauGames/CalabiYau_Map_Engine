@@ -3,6 +3,8 @@ import type { Cell } from "../editor/cells";
 import type { Vector3 } from "../editor/transform";
 import { modelBlockCapability } from "./modelVoxel/blockCapabilities";
 
+// 中文：地图优化工具——重叠方块去重，以及模型空腔/外壳的删减逻辑。
+
 const HIDDEN_SETTINGS_ITEM_ID = 999;
 const MAX_ITEM_ID = 0xffff;
 
@@ -15,6 +17,7 @@ const FACE_NEIGHBOURS: readonly Cell[] = [
   [0, 0, 1],
 ];
 
+// 中文：优化作用域中的演员：id、物品与变换。
 export interface OptimizationScopeActor {
   readonly id: number;
   readonly itemId: number;
@@ -26,6 +29,7 @@ interface OverlapGroupBase {
   readonly actors: OptimizationScopeActor[];
 }
 
+// 中文：重叠组：同一位置/单元格上堆叠的多个演员。
 export type OverlapGroup =
   | (OverlapGroupBase & {
     readonly mode: 1;
@@ -38,12 +42,14 @@ export type OverlapGroup =
     readonly cell?: never;
   });
 
+// 中文：按 ItemID 过滤：仅保留或排除列表中的物品。
 export interface ItemIdFilter {
   readonly mode: "only" | "exclude";
   readonly itemIds: readonly number[];
 }
 
 /** Parse the comma, semicolon or whitespace separated ItemID list used by the dialog. */
+// 中文：解析对话框中逗号/分号/空白分隔的 ItemID 列表，去重并排序。
 export function parseItemIdList(text: string): number[] {
   const result = new Set<number>();
   for (const token of text.trim().split(/[\s,;|\uFF0C\uFF1B]+/)) {
@@ -71,6 +77,7 @@ function vectorKey(vector: readonly number[]): string {
  * Free transforms deliberately use their authored values rather than a rounded
  * cell: grouping a nearby actor here would make optimization destructive.
  */
+// 中文：重叠判定键：整格用 cell，自由变换用位置/缩放/旋转的原值。
 function overlapKey(transform: EditorTransform): string | null {
   if (transform.mode === 1) {
     return finiteVector(transform.cell) ? `1|${vectorKey(transform.cell)}` : null;
@@ -117,6 +124,7 @@ function compareGroups(a: OverlapGroup, b: OverlapGroup): number {
   return a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
 }
 
+// 中文：按变换完全一致分组，返回至少两个成员的重叠组。
 export function findOverlapGroups(
   actors: readonly OptimizationScopeActor[],
   filter: ItemIdFilter,
@@ -158,6 +166,7 @@ export function findOverlapGroups(
  * requested member when it still belongs to the group, or their first stable
  * member otherwise.
  */
+// 中文：计算重叠组中应删除的演员；被引用的演员强制保留。
 export function findOverlapRemovalIds(
   groups: readonly OverlapGroup[],
   keepByGroup: ReadonlyMap<string, number> = new Map<string, number>(),
@@ -200,6 +209,7 @@ function validModelCell(cell: readonly number[]): cell is Cell {
 }
 
 /** Only measured fixed cubes are safe to interpret as one occupied grid cell. */
+// 中文：只有实测固定大小的立方体才能当作一个占用的整格。
 export function isModelOptimizationActor(actor: OptimizationScopeActor): boolean {
   if (actor.itemId === HIDDEN_SETTINGS_ITEM_ID || actor.transform.mode !== 1) return false;
   const capability = modelBlockCapability(actor.itemId);
@@ -229,6 +239,7 @@ function sortedIds(ids: Set<number>): number[] {
   return [...ids].sort(compareNumber);
 }
 
+// 中文：完全被六个面邻居包围的内部方块，可以直接删除。
 function hollowRemovalIds(occupied: ReadonlyMap<string, OccupiedCell>): number[] {
   const removed = new Set<number>();
   for (const entry of occupied.values()) {
@@ -253,6 +264,7 @@ interface AirRun {
  * A million-cell gap is one run, while an enclosed cavity costs its projected
  * surface area rather than its volume.
  */
+// 中文：沿最长轴把空气洪泛成连续段，判断空格是否连通到边界。
 class ExteriorAir {
   private readonly runAxis: Axis;
   private readonly crossAxes: readonly [Axis, Axis];
@@ -395,6 +407,7 @@ class ExteriorAir {
   }
 }
 
+// 中文：剔除不接触外部空气的方块，只留下外壳。
 function shellRemovalIds(occupied: ReadonlyMap<string, OccupiedCell>): number[] {
   const cells = [...occupied.values()];
   if (cells.length === 0) return [];
@@ -411,6 +424,7 @@ function shellRemovalIds(occupied: ReadonlyMap<string, OccupiedCell>): number[] 
   return sortedIds(removed);
 }
 
+// 中文：模型优化的入口：按 hollow（空腔）或 shell（外壳）返回待删 id。
 export function findModelOptimizationRemovalIds(
   actors: readonly OptimizationScopeActor[],
   mode: "hollow" | "shell",

@@ -1,3 +1,4 @@
+// 中文：世界编辑器侧栏：将场景结构、Prefab 库与摆放目录合为一个工作面。
 import { useRef } from "react";
 import type { ItemCatalogEntry } from "../api/contracts";
 import type { AssetLookup } from "../api/loadAssetMap";
@@ -18,6 +19,7 @@ import {
 } from "./workspace/currentMapStructureModel";
 
 export interface EditorPanelProps {
+  // 中文：侧栏宽度、忙碌状态与编辑器当前选中的工具/物件。
   width: number;
   busy: boolean;
   hasScene: boolean;

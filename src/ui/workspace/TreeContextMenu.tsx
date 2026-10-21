@@ -1,3 +1,4 @@
+// 中文：文件树/工程预览共用的右键菜单：固定定位、边界夹取与键盘导航。
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 export interface TreeMenuItem {
@@ -155,6 +156,7 @@ export function TreeContextMenu({ x, y, items, returnFocusTo, ariaLabel = "地�
       if (document.querySelector('[data-shortcut-help="true"]')) return;
       // Stopped here so the panel's own Escape (clear the selection) does not
       // also fire on the press that only meant "put this menu away".
+      // 中文：Escape 只关闭菜单并把焦点还给触发元素。
       event.preventDefault();
       event.stopPropagation();
       close(true);
@@ -206,6 +208,7 @@ export function TreeContextMenu({ x, y, items, returnFocusTo, ariaLabel = "地�
       if (event.key === "Tab") {
         // Return to the invoking row before the browser performs its ordinary
         // Tab movement, so focus continues from a stable element after unmount.
+        // 中文：Tab 前先回到触发元素，避免卸载后焦点丢失。
         onClose();
         if (returnFocusTo?.isConnected) returnFocusTo.focus();
         return;

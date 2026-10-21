@@ -1,3 +1,4 @@
+// 中文：基于版本号的离屏缓存失效机制（阴影/深度/AO 通道共用）。
 export const RENDER_REVISION_AXES = [
   "camera",
   "geometry",
@@ -59,6 +60,7 @@ function copyRevisions(source: RenderRevisions): RenderRevisions {
  * successfully. A thrown render therefore leaves the old stamp stale and the
  * next frame retries instead of treating a partial target as cached.
  */
+// 中文：记录各输入域版本号，判断哪些离屏通道需要重绘。
 export class RenderInvalidation {
   private readonly current: RenderRevisions = ZERO_REVISIONS();
   private readonly rendered: Record<CachedRenderPass, RenderRevisions | null> = {
@@ -76,6 +78,7 @@ export class RenderInvalidation {
   }
 
   /** Increment one semantic input without changing any unrelated revision. */
+  // 中文：只递增指定输入域，避免无关缓存失效。
   invalidate(axis: RenderRevisionAxis): void {
     this.current[axis] += 1;
   }
@@ -110,6 +113,7 @@ export class RenderInvalidation {
     if (dynamicAppearance) this.invalidateAppearance();
   }
 
+  // 中文：比对渲染时的版本快照，判断该通道是否需重绘。
   shouldRender(pass: CachedRenderPass): boolean {
     const stamp = this.rendered[pass];
     if (!stamp) return true;
@@ -117,6 +121,7 @@ export class RenderInvalidation {
   }
 
   /** Record the exact dependency revisions visible after a successful pass. */
+  // 中文：通道成功绘制后记录当前版本快照，用于下次比对。
   markRendered(pass: CachedRenderPass): void {
     this.rendered[pass] = copyRevisions(this.current);
   }

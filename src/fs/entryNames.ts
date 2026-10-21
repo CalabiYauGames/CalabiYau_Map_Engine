@@ -12,10 +12,13 @@
  * exactly like a delete -- the file would simply stop being there.
  */
 
+// 中文：地图根目录内文件名/文件夹名的校验、扩展名与自动命名规则。
+
 export const MAP_EXTENSION = ".data";
 export const PROJECT_EXTENSION = ".cugc";
 export const PREFAB_PACKAGE_EXTENSION = ".ugcp";
 
+// 中文：编辑器能识别的三种授权文件：地图、工程、预制体包。
 export type AuthoringFileKind = "data" | "project" | "prefab-package";
 
 const EXTENSION_BY_FILE_KIND: Readonly<Record<AuthoringFileKind, string>> = Object.freeze({
@@ -58,6 +61,7 @@ export type EntryKind = "file" | "directory";
  * empty rather than a name made of spaces, which is a thing Windows will not
  * store anyway.
  */
+// 中文：按 Windows 文件系统规则校验名称，返回可读错误或 null。
 export function entryNameError(
   name: string,
   kind: EntryKind,
@@ -91,6 +95,7 @@ export function hasPrefabPackageExtension(name: string): boolean {
   return name.toLowerCase().endsWith(PREFAB_PACKAGE_EXTENSION);
 }
 
+// 中文：按扩展名推断授权文件类型，未知扩展名返回 null。
 export function authoringFileKind(name: string): AuthoringFileKind | null {
   if (hasProjectExtension(name)) return "project";
   if (hasMapExtension(name)) return "data";
@@ -117,6 +122,7 @@ export function withPrefabPackageExtension(name: string): string {
 }
 
 /** A file name split where a suffix has to go: before the extension. */
+// 中文：在扩展名前切开文件名；以点开头的隐藏文件名按无扩展名处理。
 export function splitFileName(name: string): { stem: string; extension: string } {
   const dot = name.lastIndexOf(".");
   // A leading dot is the whole name of a hidden file, not an extension.
@@ -151,6 +157,7 @@ export function freeEntryName(taken: Iterable<string>, name: string): string {
 }
 
 /** What 创建副本 calls its result: `地图 副本.data`, then `地图 副本 2.data`. */
+// 中文：副本命名规则，重名时依次追加序号。
 export function copyEntryName(taken: Iterable<string>, name: string): string {
   const used = takenSet(taken);
   const { stem, extension } = splitFileName(name);

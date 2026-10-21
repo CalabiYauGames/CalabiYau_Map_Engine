@@ -1,3 +1,4 @@
+// 中文：轻量上下文帮助气泡：悬停/聚焦临时显示，点击可固定，兼容触屏。
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { CircleHelp } from "lucide-react";
 
@@ -62,6 +63,7 @@ export function ContextHelp({ label, children, className = "" }: ContextHelpProp
       aria-controls={tooltipId}
       aria-describedby={visible ? tooltipId : undefined}
       onClick={() => {
+        // 中文：点击切换“固定”状态，触屏无悬停时靠它查看说明。
         const next = !pinned;
         setPinned(next);
         setVisible(next);

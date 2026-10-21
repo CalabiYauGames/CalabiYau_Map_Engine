@@ -1,3 +1,4 @@
+// 中文：侧栏宽度拖拽手柄：宽度取指针到面板左边缘的距离，避免漂移。
 import { useCallback, useState } from "react";
 import { WORKSPACE_MAX_WIDTH, WORKSPACE_MIN_WIDTH } from "../state/workspaceStore";
 import { isPrimaryButton } from "./pointerGuards";
@@ -38,6 +39,7 @@ export function PanelResizer({ panelRef, width, onWidthChange }: PanelResizerPro
       // A resize is a left drag and nothing else. The strip is six pixels of
       // the page's full height, so it collects stray presses of every button,
       // and the right one is already busy turning the camera.
+      // 中文：只响应左键拖拽，右键留给相机操作。
       if (!isPrimaryButton(event)) return;
       event.preventDefault();
       event.currentTarget.setPointerCapture(event.pointerId);
@@ -51,6 +53,7 @@ export function PanelResizer({ panelRef, width, onWidthChange }: PanelResizerPro
     onLostPointerCapture={() => setDragging(false)}
     onKeyDown={(event) => {
       if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+      // 中文：键盘方向键每次调整 16px，便于无鼠标操作。
       event.preventDefault();
       onWidthChange(width + (event.key === "ArrowRight" ? 16 : -16));
     }}

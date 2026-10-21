@@ -1,4 +1,6 @@
+// 中文：SHA-256 摘要模块，优先使用 Web Crypto，非安全上下文时降级到本地实现。
 /** SHA-256 round constants, as unsigned 32-bit words. */
+// 中文：SHA-256 轮常量。
 const ROUND_CONSTANTS = new Uint32Array([
   0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5,
   0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -18,6 +20,7 @@ const ROUND_CONSTANTS = new Uint32Array([
   0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 ]);
 
+// 中文：SHA-256 初始哈希状态。
 const INITIAL_STATE = new Uint32Array([
   0x6a09e667,
   0xbb67ae85,
@@ -29,6 +32,7 @@ const INITIAL_STATE = new Uint32Array([
   0x5be0cd19,
 ]);
 
+// 中文：32 位循环右移。
 function rotateRight(value: number, bits: number): number {
   return (value >>> bits) | (value << (32 - bits));
 }
@@ -39,6 +43,7 @@ function rotateRight(value: number, bits: number): number {
  * Only the final one or two blocks are copied, so the large baked texture and
  * mesh payloads do not acquire a second full-size allocation on mobile.
  */
+// 中文：纯 JS 回退实现，只额外复制尾部一两个块以省内存。
 function fallbackSha256Hex(buffer: ArrayBuffer): string {
   const bytes = new Uint8Array(buffer);
   const state = new Uint32Array(INITIAL_STATE);
@@ -122,6 +127,7 @@ function fallbackSha256Hex(buffer: ArrayBuffer): string {
  * Prefer the native implementation where it is available and use the local
  * implementation when it is absent or a partial implementation rejects.
  */
+// 中文：返回小写十六进制 SHA-256，在非安全上下文也能工作。
 export async function sha256Hex(buffer: ArrayBuffer): Promise<string> {
   try {
     const subtle = globalThis.crypto?.subtle;

@@ -1,3 +1,4 @@
+// 中文：保存协调——修订号与 CAS 校验、验证后确认、重启恢复。
 import { sha256Hex } from "../api/sha256";
 
 export interface SaveCandidateIdentity {
@@ -284,6 +285,7 @@ export interface SaveCoordinatorOptions {
   readonly externalLock?: SaveExternalLock;
 }
 
+// 中文：协调确认状态而非编码；同一目标串行化，Web Lock 跨标签保护。
 /**
  * Revision-aware optimistic save coordinator.
  *
@@ -477,6 +479,7 @@ export class SaveCoordinator {
     });
   }
 
+  // 中文：校验候选→记录待保存日志→入队→CAS 写入→回读确认。
   async save(request: SaveRequest): Promise<SaveResult> {
     if (!request.target.identity) throw new TypeError("Save target identity is required.");
     const sequence = ++this.#requestSequence;
@@ -572,6 +575,7 @@ export class SaveCoordinator {
     });
   }
 
+  // 中文：重启后根据实际字节判定已提交/未提交/不确定，不执行写入。
   /**
    * Reconcile a crash after write/close but before acknowledgement.
    * No write occurs: exact candidate => committed, exact old fingerprint =>

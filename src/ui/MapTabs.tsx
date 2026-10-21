@@ -1,3 +1,4 @@
+// 中文：视口顶部的已打开地图标签条，支持中键关闭。
 import { X } from "lucide-react";
 import type { WorkspaceMapEntry } from "./workspace/workspaceMaps";
 
@@ -46,6 +47,7 @@ export function MapTabs(props: MapTabsProps) {
       const active = entry.map.sceneKey === props.activeSceneKey;
       // Only the active tab can be dirty, so only it shows the dot in place of
       // its close cross.
+      // 中文：只有活动标签可能有未保存修改，因此只有它用圆点代替关闭叉。
       const dirty = active && props.dirty;
       return <div
         key={entry.map.sceneKey}
@@ -62,6 +64,7 @@ export function MapTabs(props: MapTabsProps) {
           // be cancelled as well as the click: on Windows a bare middle press
           // starts the page's autoscroll, which would leave a scroll cursor
           // stuck over the viewport.
+          // 中文：需同时取消 pointerdown，避免 Windows 中键触发页面自动滚动。
           onPointerDown={(event) => { if (event.button === 1) event.preventDefault(); }}
           onAuxClick={(event) => {
             if (event.button !== 1) return;

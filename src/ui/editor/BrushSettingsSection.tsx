@@ -1,3 +1,4 @@
+// 中文：右键面板中的笔刷设置：形状、维度、大小、间距与写入策略。
 import { useId } from "react";
 import {
   MAX_BRUSH_SIZE,
@@ -62,6 +63,7 @@ export function BrushSettingsSection(props: BrushSettingsSectionProps) {
   const maxSize = props.maxSize ?? MAX_BRUSH_SIZE;
   const maxSpacing = props.maxSpacing ?? MAX_BRUSH_SPACING;
   const sizeDisabled = constrained || shape === "point";
+  // 中文：套件物品只能单点放置，这里把其余选项统一锁定。
   const dimensionDisabled = constrained || shape === "point";
   const spacingDisabled = constrained || !continuous;
   const shapeLabelId = `${id}-shape-label`;

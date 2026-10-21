@@ -1,3 +1,4 @@
+// 中文：工具侧栏：列出生成器与实用优化工具，并说明哪些暂不可用。
 import { useRef } from "react";
 import { Boxes, Cuboid, Image, ScanSearch, Wrench } from "lucide-react";
 import { ContextHelp } from "./ContextHelp";

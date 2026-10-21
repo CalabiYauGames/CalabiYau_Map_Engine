@@ -10,6 +10,8 @@ import {
   type MapSettings,
 } from "../tools/mapSettings";
 
+// 中文：全局地图设置仓库——新生成地图的模式、尺寸、地面、天空与环境预览。
+
 /**
  * The map-wide settings a generated map is written with.
  *
@@ -32,6 +34,7 @@ import {
  * no business anywhere near that. They are durable for the same reason the
  * settings are: a builder who wants to see their sky wants to see it tomorrow.
  */
+// 中文：新建地图的模板设置与预览开关（两者分开持久化）。
 interface MapSettingsState {
   settings: MapSettings;
   preview: EnvironmentPreview;
@@ -41,6 +44,7 @@ interface MapSettingsState {
   reset(): void;
 }
 
+// 中文：地图设置仓库；不随打开的地图变化，仅作为新建地图的模板。
 export const useMapSettingsStore = create<MapSettingsState>()(
   persist(
     (set) => ({

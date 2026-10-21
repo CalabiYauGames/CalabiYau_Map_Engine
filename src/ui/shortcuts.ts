@@ -1,3 +1,4 @@
+// 中文：快捷键参考与上下文提示的数据源：按编辑状态/当前工具挑选展示条目。
 import type { EditDrag } from "../editor/drag";
 import { EDIT_TOOLS, TRANSFORM_MODES, type EditTool } from "../state/editorStore";
 import {
@@ -252,6 +253,7 @@ function keysFor(commands: readonly ShortcutCommandId[], bindings: ShortcutBindi
 }
 
 /** A deliberately small, priority-ordered set for the viewport corner. */
+// 中文：按优先级返回最多 4 条视口角提示，随编辑状态变化。
 export function contextualShortcuts(
   context: ShortcutContext,
   bindings: ShortcutBindings = DEFAULT_SHORTCUT_BINDINGS,

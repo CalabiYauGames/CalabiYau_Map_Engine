@@ -1,8 +1,10 @@
+// 中文：预制件实例到扁平 EditorModel 视图的投影与管理选取解析。
 import { offsetTransform } from "../editor/actors";
 import type { PrefabPlacementPreviewPlan } from "../editor/prefabPlacement";
 import type { EditorModel, ProjectedActorInput, ProjectedLinkInput } from "../editor/model";
 import type { AuthorTransform, ProjectModel } from "./model";
 
+// 中文：合并兼容链接组，仅丢弃无法满足单属主不变量的关系。
 /**
  * Project data is intentionally more permissive than the flat native Editor
  * link view. Coalesce compatible groups and omit only relationships that
@@ -159,6 +161,7 @@ export function projectedSelectionOwnerId(
   return ownerId;
 }
 
+// 中文：把全部就绪的预制件实例调和进编辑器视图，并保留已选属主。
 /**
  * Reconcile every ready Prefab instance into the flat EditorModel view.
  *
@@ -232,6 +235,7 @@ export function reconcileProjectPrefabInstanceProjection(
   return changed;
 }
 
+// 中文：将命中提升到授权属主；预制件始终整实例选中。
 /**
  * Promote a viewport hit to its authoring owner.
  *

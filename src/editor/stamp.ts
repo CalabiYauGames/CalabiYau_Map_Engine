@@ -14,6 +14,7 @@
  * cannot drift from what the editor does to actors it already holds.
  */
 
+// 中文：跨地图剪贴板——以相对原点存放 actor 与链接，便于复制、旋转与粘贴。
 import {
   actorCell,
   mode3Scale,
@@ -26,6 +27,7 @@ import {
 import type { EditorLink, LinkKind } from "./links";
 import type { Cell, CellBox } from "./cells";
 
+// 中文：印章中的一个 actor，坐标相对最低角。
 export interface StampActor {
   itemId: number;
   color: [number, number, number] | null;
@@ -35,6 +37,7 @@ export interface StampActor {
   transform: EditorTransform;
 }
 
+// 中文：印章内部链接，成员用 actors 下标表示。
 /**
  * A relationship inside the stamp, in *stamp indices*.
  *
@@ -49,6 +52,7 @@ export interface StampLink {
   children: number[];
 }
 
+// 中文：可序列化的复制组。
 export interface Stamp {
   actors: StampActor[];
   /** What is attached to what, by index into `actors`. */
@@ -89,6 +93,7 @@ function reanchor(actors: readonly StampActor[]): { actors: StampActor[]; size: 
   };
 }
 
+// 中文：把选区复制成印章，并只保留完整的链接。
 /**
  * Copy a resolved selection, keeping the relationships inside it.
  *
@@ -131,6 +136,7 @@ export function stampFrom(
   return { actors: anchored, links: stampLinks, size, label, copiedAt };
 }
 
+// 中文：绕自身角点旋转印章的四分之一圈。
 /**
  * Turn a stamp a quarter at a time, about its own corner.
  *
@@ -151,6 +157,7 @@ export function rotateStamp(stamp: Stamp, quarterTurns: number): Stamp {
   return { ...stamp, actors, size };
 }
 
+// 中文：生成粘贴将创建的 actor。
 /**
  * The actors a paste would create, with the stamp's corner at `anchor`.
  *
@@ -169,6 +176,7 @@ export function stampPlacements(stamp: Stamp, anchor: Cell): NewActor[] {
   }));
 }
 
+// 中文：粘贴锚点处的足迹盒子。
 /** The cells a paste at `anchor` would cover, for the outline and the clip. */
 export function stampBox(stamp: Stamp, anchor: Cell): CellBox {
   return {
@@ -177,6 +185,7 @@ export function stampBox(stamp: Stamp, anchor: Cell): CellBox {
   };
 }
 
+// 中文：让印章水平居中、竖直落地的锚点。
 /**
  * Where a stamp's corner goes when the cursor is on `cell`.
  *
@@ -226,6 +235,7 @@ function transformOf(value: unknown): EditorTransform | null {
   return location && scale && rotation ? { mode: 2, location, scale, rotation } : null;
 }
 
+// 中文：从存储数据重建印章，丢弃无法解析的项。
 /**
  * Rebuild a stamp from whatever local storage handed back.
  *

@@ -1,3 +1,4 @@
+// 中文：文件树选择与拖放规则：单击/Ctrl/Shift 选择、刷新后剪枝、重命名重映射。
 import type { MapSource, SourceDirectory, SourceRoot } from "../../api/contracts";
 import type { EntryKind } from "../../fs/entryNames";
 import type { EntryRef, PathChange } from "../../fs/mapRoots";
@@ -122,6 +123,7 @@ export function applySelectionClick(
   modifiers: { ctrl?: boolean; shift?: boolean },
 ): TreeSelection {
   if (modifiers.shift && selection.anchorId) {
+    // 中文：Shift 从锚点取连续区间，锚点不随区间点击移动。
     const from = order.indexOf(selection.anchorId);
     const to = order.indexOf(id);
     if (from >= 0 && to >= 0) {

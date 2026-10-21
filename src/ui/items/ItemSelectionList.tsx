@@ -1,3 +1,4 @@
+// 中文：可搜索的物品目录选择列表，放置工具与数据工具共用（单选/多选）。
 import { useMemo, useState } from "react";
 import { Check, Link2, Search, Sparkles, TriangleAlert } from "lucide-react";
 import type { ItemCatalogEntry } from "../../api/contracts";
@@ -113,6 +114,7 @@ export function ItemSelectionList(props: ItemSelectionListProps) {
   }, [items]);
 
   const visible = useMemo(() => {
+    // 中文：先按分类顺序再按物品 order 排序，符合建造时的取用习惯。
     const rank = (item: ItemCatalogEntry): number => {
       const category = CATEGORY_ORDER.indexOf(item.category);
       return (category < 0 ? CATEGORY_ORDER.length : category) * 100000 + item.order;
@@ -210,6 +212,7 @@ export function ItemSelectionList(props: ItemSelectionListProps) {
       </div>
     </div> : null}
     <ul className="palette-list" aria-label={listLabel}>
+      {/* 中文：最多渲染 240 行，避免超长目录拖慢侧栏。 */}
       {visible.slice(0, RESULT_LIMIT).map((item) => {
         const selected = selectedIds.has(item.id);
         return <li key={item.id}>

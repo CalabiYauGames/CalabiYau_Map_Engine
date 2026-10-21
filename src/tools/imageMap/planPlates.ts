@@ -26,6 +26,8 @@ import type { MapGrid } from "./paintBlocks";
 import type { PaintCandidate, ToneMapping } from "./paintFormula";
 import { solvePixels, type BoundsCheck, type Orientation, type PlanStats } from "./planImage";
 
+// 中文：图片转地图（全尺寸斜板模式）——分辨率和成品尺寸可以分开设定。
+
 /**
  * The most tiles one picture may hold.
  *
@@ -39,6 +41,7 @@ export const MAX_PLATES = 262_144;
 /** Above this the picture is legal but slow to build, load and edit. */
 export const PLATE_WARNING_THRESHOLD = 65_536;
 
+// 中文：全尺寸模式的输入：像素、分辨、成品尺寸与锚点。
 export interface PlatePlanRequest {
   pixels: Uint8ClampedArray;
   /** Tile counts: the picture's resolution, independent of its size. */
@@ -57,6 +60,7 @@ export interface PlatePlanRequest {
   alphaThreshold: number;
 }
 
+// 中文：斜板方案输出：位置、共享缩放/旋转与预览。
 export interface PlatePlan {
   kind: "plates";
   /** UE centimetre centres, three per plate. */
@@ -82,6 +86,7 @@ export interface PlatePlan {
  * and may start or end part way through a cell, so the test is against the
  * map's real extent (`cells` metres per axis) rather than an integer index.
  */
+// 中文：连续坐标下的边界检查，允许起点/终点落在格子内部。
 export function checkPlateBounds(
   orientation: Orientation,
   size: { width: number; height: number },
@@ -106,6 +111,7 @@ export function checkPlateBounds(
 }
 
 /** The largest picture, in cells, that still fits at this origin. */
+// 中文：当前锚点下可用的最大成品尺寸（格）。
 export function maxPlateCanvas(
   orientation: Orientation,
   origin: { x: number; y: number; z: number },
@@ -124,6 +130,7 @@ export function maxPlateCanvas(
  * last column lands exactly on the stated edge instead of a hundred additions'
  * worth of float drift short of it.
  */
+// 中文：将图片铺为等比缩放的斜板，块心由索引直接计算以避免误差累积。
 export function planImagePlates(request: PlatePlanRequest): PlatePlan {
   const { width, height, orientation, origin, size } = request;
   if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1) {
@@ -180,6 +187,7 @@ export function planImagePlates(request: PlatePlanRequest): PlatePlan {
  * carry more detail than the grid can, and the source's own pixels are exactly
  * how much detail there is to carry.
  */
+// 中文：图片原始像素对应的分辨率；超预算时按比例缩小。
 export function resolutionForImage(
   imageWidth: number,
   imageHeight: number,

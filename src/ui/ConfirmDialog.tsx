@@ -1,3 +1,4 @@
+// 中文：应用内确认弹窗，替代 window.confirm，可列出多条待确认明细。
 import { useEffect, useRef } from "react";
 import { AlertTriangle, X } from "lucide-react";
 import { useConfirmStore } from "../state/confirmStore";
@@ -27,6 +28,7 @@ export function ConfirmDialog() {
   useEffect(() => {
     if (!request) return;
     returnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    // 中文：危险操作默认聚焦“取消”，避免残留的回车误确认；关闭时把焦点还给触发元素。
     // A destructive question opens with the focus on 取消, so the Enter that
     // was already on its way to whatever raised the dialog cannot answer it.
     // The safe answer is the one that costs a click to change your mind about.
@@ -53,6 +55,7 @@ export function ConfirmDialog() {
       onMouseDown={(event) => event.stopPropagation()}
       onKeyDown={(event) => {
         if (event.key !== "Escape") return;
+        // 中文：在此阻止冒泡，Escape 只关闭弹窗，不会清空下层选择。
         // Stopped here: Escape means "not this dialog", not "clear the
         // selection in whatever is behind it".
         event.stopPropagation();

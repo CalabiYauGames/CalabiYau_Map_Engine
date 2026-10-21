@@ -1,3 +1,4 @@
+// 中文：工作区已打开地图的入口模型：来源类型、增删、目录修正与路径重映射。
 import type { ImportedMap } from "../../api/contracts";
 import { splitEntryId, type PathChange } from "../../fs/mapRoots";
 import { isUnderId, remapIdThrough } from "./treeSelection";
@@ -95,6 +96,7 @@ export function nextActiveAfterClose(
 ): string | null {
   const index = entries.findIndex((entry) => entry.map.sceneKey === sceneKey);
   if (index < 0) return null;
+  // 中文：关闭后优先激活右侧标签，没有则退回左侧。
   const neighbour = entries[index + 1] ?? entries[index - 1] ?? null;
   return neighbour?.map.sceneKey ?? null;
 }

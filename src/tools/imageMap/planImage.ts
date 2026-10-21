@@ -23,6 +23,8 @@ import {
   type ToneMapping,
 } from "./paintFormula";
 
+// 中文：图片转地图（逐格方块模式）——按像素求解方块与染料并生成方案。
+
 /**
  * Which plane the picture occupies.
  *
@@ -30,14 +32,17 @@ import {
  * columns-then-rows. Both wall orientations put image rows on Z so the picture
  * stands up; the floor lays it flat, which is what a minimap wants.
  */
+// 中文：图片占用平面：两侧墙或地面，名称即两条图像轴对应的世界轴。
 export type Orientation = "wall-xz" | "wall-yz" | "floor-xy";
 
+// 中文：图片所在平面的名称与方向说明。
 export const ORIENTATION_LABELS: Record<Orientation, string> = {
   "wall-xz": "立面（横向沿 X，高度沿 Z）",
   "wall-yz": "立面（横向沿 Y，高度沿 Z）",
   "floor-xy": "平铺（横向沿 X，纵向沿 Y）",
 };
 
+// 中文：一次图片转方块的输入参数。
 export interface PlanRequest {
   /** Straight RGBA bytes, `width * height * 4`, already resampled to size. */
   pixels: Uint8ClampedArray;
@@ -63,6 +68,7 @@ export interface PlanRequest {
   alphaThreshold: number;
 }
 
+// 中文：求解统计：用块数、透明像素、裁剪数、误差与颜色分布。
 export interface PlanStats {
   /** Blocks the plan places. */
   blocks: number;
@@ -80,6 +86,7 @@ export interface PlanStats {
   mix: { itemId: number; count: number }[];
 }
 
+// 中文：逐格方案的输出：格子、染料、物品 ID 与预览图像。
 export interface ImageMapPlan {
   kind: "blocks";
   cells: Uint16Array;
@@ -100,6 +107,7 @@ export interface ImageMapPlan {
   stats: PlanStats;
 }
 
+// 中文：图幅尺寸与锚点的边界检查结果。
 export interface BoundsCheck {
   ok: boolean;
   /** Human-readable reason, in the UI's language; empty when `ok`. */
@@ -109,6 +117,7 @@ export interface BoundsCheck {
 }
 
 /** The world span a picture of this size covers, by orientation. */
+// 中文：按朝向计算图片占据的世界尺寸（格）。
 export function planSpan(orientation: Orientation, width: number, height: number): { x: number; y: number; z: number } {
   if (orientation === "wall-xz") return { x: width, y: 1, z: height };
   if (orientation === "wall-yz") return { x: 1, y: width, z: height };
@@ -125,6 +134,7 @@ export function planSpan(orientation: Orientation, width: number, height: number
  * Checked before any pixel work: a canvas that cannot be placed is a mistake to
  * report while the user is still editing the number, not after a full solve.
  */
+// 中文：逐轴检查图片能否放在指定锚点，并给出错误文案。
 export function checkBounds(
   orientation: Orientation,
   width: number,
@@ -150,6 +160,7 @@ export function checkBounds(
 }
 
 /** The largest canvas that still fits at this origin, per axis. */
+// 中文：当前锚点下各轴可用的最大画布尺寸。
 export function maxCanvas(
   orientation: Orientation,
   origin: { x: number; y: number; z: number },
@@ -192,6 +203,7 @@ function cellFor(
  * `place` receives the image column already mirrored, so a caller maps it
  * straight to a position without repeating the flip.
  */
+// 中文：逐像素求解，把每个已放置像素交给 place 回调。
 export function solvePixels(
   request: Pick<PlanRequest, "pixels" | "width" | "height" | "palette" | "mapping" | "flipHorizontal" | "alphaThreshold">,
   place: (column: number, row: number, input: Rgb, itemId: number) => void,
@@ -262,6 +274,7 @@ export function solvePixels(
  * than grown per block: a transparent-heavy PNG would otherwise reallocate
  * thousands of times, and the worst case here is a single 16k-element copy.
  */
+// 中文：逐格模式主入口：输出每个像素一个立方体的方案。
 export function planImageMap(request: PlanRequest): ImageMapPlan {
   const { width, height, orientation, origin } = request;
   const bounds = checkBounds(orientation, width, height, origin, request.grid);
@@ -299,6 +312,7 @@ export function planImageMap(request: PlanRequest): ImageMapPlan {
 }
 
 /** Fit `width x height` into a box while keeping the aspect ratio, at least 1x1. */
+// 中文：按宽高比缩放到给定框内，最小 1×1。
 export function fitAspect(width: number, height: number, maxWidth: number, maxHeight: number): { width: number; height: number } {
   if (width <= 0 || height <= 0 || maxWidth <= 0 || maxHeight <= 0) return { width: 1, height: 1 };
   const scale = Math.min(maxWidth / width, maxHeight / height, 1);

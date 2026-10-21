@@ -1,3 +1,4 @@
+// 中文：仅元数据的待保存日志，用于崩溃/重启后的保存协调恢复。
 import { DEFAULT_CUGC_LIMITS } from "./cugc";
 import type { PendingSaveRecord, SaveTargetKind, TargetFingerprint } from "./saveCoordinator";
 
@@ -139,6 +140,7 @@ function journalKey(record: Pick<PendingSaveRecord, "projectId" | "targetIdentit
   return JSON.stringify([record.projectId, record.targetIdentity]);
 }
 
+// 中文：有界的 localStorage 日志；只存指纹与计数，不存候选字节。
 /**
  * A bounded metadata-only restart journal. Candidate CUGC bytes are never
  * accepted by this API and belong in an isolated recovery SaveTarget.
@@ -264,6 +266,7 @@ export class PendingSaveJournal {
   }
 }
 
+// 中文：受限环境下返回 null，不因 storage 访问异常而崩溃。
 /** Resolve the browser's persistent journal without crashing restricted modes. */
 export function browserPendingSaveJournal(
   injectedStorage?: PendingSaveJournalStorage,

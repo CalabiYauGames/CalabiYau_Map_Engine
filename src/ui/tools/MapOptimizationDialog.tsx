@@ -1,3 +1,4 @@
+// 中文：地图优化弹窗：方块重叠去重与模型内部抽空，支持选区/全图范围。
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   Box,
@@ -281,6 +282,7 @@ export function MapOptimizationDialog(props: MapOptimizationDialogProps) {
     const onKeyDown = (event: KeyboardEvent): void => {
       if (document.querySelector('[data-shortcut-help="true"]')) return;
       if (event.key === "Escape") {
+        // 中文：帮助气泡展开时先让 Escape 关闭它，而不是关整个弹窗。
         if (dialogRef.current?.querySelector(CONTEXT_HELP_OPEN_SELECTOR)) return;
         event.preventDefault();
         event.stopImmediatePropagation();

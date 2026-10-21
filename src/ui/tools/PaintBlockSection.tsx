@@ -11,6 +11,7 @@
  * pick, which is what `fixedItem` says.
  */
 
+// 中文：颜料方块设置：选择可染色方块、编辑底色/遮罩，供两个生成器共用。
 import { useCallback, useMemo, type ReactNode } from "react";
 import { RotateCcw } from "lucide-react";
 import type { ItemLookup } from "../../api/loadItemCatalog";
@@ -62,6 +63,7 @@ export function useSurfaceReader(): (itemId: number) => PaintBlockSurface {
  * `key` is a stable dependency for a solve effect: the array itself is new on
  * every render, so depending on it would re-solve forever.
  */
+// 中文：key 作为求解副作用的稳定依赖，避免每次渲染重算。
 export function usePaintPalette(itemId: number, picking: boolean, pool: readonly number[]): {
   palette: PaintCandidate[];
   key: string;

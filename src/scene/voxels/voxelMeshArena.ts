@@ -1,3 +1,4 @@
+// 中文：体素 GPU 页的版本门控与帧预算上传（旧页保持可见直到新页就绪）。
 import {
   sameVoxelMeshCorrelation,
   type HaloRevisionVector,
@@ -19,6 +20,7 @@ export interface VoxelMeshSurfaceGeometry extends VoxelMeshGeometry {
 }
 
 /** One worker result after its merge keys have been resolved to render surfaces. */
+// 中文：块上传载荷：块原点 + 已解析材质的几何页列表。
 export interface VoxelMeshChunkUpload extends VoxelMeshCorrelation {
   readonly origin: VoxelChunkOrigin;
   readonly pages: readonly VoxelMeshSurfaceGeometry[];
@@ -29,6 +31,7 @@ export interface VoxelMeshGpuPageSource extends VoxelMeshSurfaceGeometry, VoxelM
   readonly origin: VoxelChunkOrigin;
 }
 
+// 中文：GPU 页适配器抽象，便于 Three 实现与测试替身互换。
 export interface VoxelMeshPageAdapter<Page> {
   /** Create the fixed-capacity GPU page. It is made invisible before staging completes. */
   uploadPage(source: VoxelMeshGpuPageSource): Page;
@@ -146,6 +149,7 @@ export function voxelMeshChunkUpload(
  * then be grouped into one `stage` transaction. Old pages stay visible until
  * every new page is uploaded and every chunk correlation is still current.
  */
+// 中文：按版本门控、受帧预算限制的固定 GPU 页分配器。
 export class VoxelMeshArena<Page> {
   private readonly expectedByChunk = new Map<string, VoxelMeshCorrelation>();
   private readonly activeByChunk = new Map<string, ActiveChunk<Page>>();
@@ -260,6 +264,7 @@ export class VoxelMeshArena<Page> {
    * cannot move the gate backwards even if its chunk revision is lower after
    * an undo.
    */
+  // 中文：登记某块当前期望的结果版本；旧请求不能回溯。
   expectChunk(version: VoxelMeshCorrelation): boolean {
     this.assertActive();
     if (version.session !== this.currentSession) return false;
@@ -293,6 +298,7 @@ export class VoxelMeshArena<Page> {
   }
 
   /** Queue one atomic update spanning one or more chunks. Returns null when stale. */
+  // 中文：暂存一次跨块的原子更新；版本过期时返回 null。
   stage(chunks: readonly VoxelMeshChunkUpload[]): number | null {
     this.assertActive();
     if (chunks.length === 0) throw new RangeError("Voxel mesh transaction must contain at least one chunk");
@@ -334,6 +340,7 @@ export class VoxelMeshArena<Page> {
   }
 
   /** Perform one frame's bounded upload work, then publish any complete transactions. */
+  // 中文：执行一帧有界上传，并发布已完整的更新事务。
   flush(options: VoxelMeshFlushOptions = {}): VoxelMeshFlushResult {
     this.assertActive();
     const byteBudget = assertBudget(options.byteBudget ?? this.defaultByteBudget, "Voxel upload byte budget");

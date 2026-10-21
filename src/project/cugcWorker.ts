@@ -1,3 +1,4 @@
+// 中文：CUGC 持久化 Worker 的协议桥接：序列化 DTO、恢复冻结与客户端封装。
 import { CugcFormatError, type CugcCandidateIdentity, type CugcProjectPayload, type DecodeCugcOptions, type DecodedCugcProject, type EncodeCugcOptions } from "./cugc";
 import { OpaqueNativeBaseline, type NativeBaselineDescriptor } from "./nativeBaseline";
 
@@ -6,6 +7,7 @@ export interface WireBaseline {
   readonly bytes: Uint8Array;
 }
 
+// 中文：可结构化克隆的载荷类型；OpaqueNativeBaseline 需转为可传输字节。
 export type WireCugcPayload = Omit<CugcProjectPayload, "nativeBaseline"> & { readonly nativeBaseline: WireBaseline };
 export type WireDecodedCugc = Omit<DecodedCugcProject, "payload"> & { readonly payload: WireCugcPayload };
 export type CugcWorkerJob =
@@ -13,6 +15,7 @@ export type CugcWorkerJob =
   | { readonly type: "verify"; readonly bytes: Uint8Array; readonly options: Pick<DecodeCugcOptions, "limits" | "knownRequiredFeatures"> }
   | { readonly type: "encode"; readonly payload: WireCugcPayload; readonly options: EncodeCugcOptions };
 
+// 中文：Worker 请求/回复的消息形状，id 用于配对并发请求。
 export interface CugcWorkerRequest {
   readonly id: number;
   readonly job: CugcWorkerJob;
@@ -76,6 +79,7 @@ interface Pending {
   readonly reject: (reason: unknown) => void;
 }
 
+// 中文：串行复用单个 Worker，并统一处理错误与终止。
 export class CugcWorkerClient {
   private worker: Worker | null = null;
   private sequence = 0;
@@ -139,4 +143,5 @@ export class CugcWorkerClient {
   }
 }
 
+// 中文：全局共享的持久化 Worker 客户端实例。
 export const cugcWorker = new CugcWorkerClient();

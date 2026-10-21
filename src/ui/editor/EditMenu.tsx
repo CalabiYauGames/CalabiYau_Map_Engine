@@ -1,3 +1,4 @@
+// 中文：视口右键面板：浏览时展示详情，编辑时提供颜色/朝向/选区/剪贴板等。
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ClipboardCopy, ClipboardPaste, ClipboardX, RotateCcw, RotateCw, Scissors, X } from "lucide-react";
 import type { MapGrid } from "../../data/mapGrid";
@@ -104,6 +105,7 @@ export function EditMenu(props: EditMenuProps) {
   // Measured rather than guessed: the panel is as tall as the groups the state
   // allows, so a fixed offset would hang off the bottom for some clicks and not
   // for others. Same trick as the map tree's menu.
+  // 中文：按实际尺寸夹取位置，避免面板超出窗口边缘。
   useLayoutEffect(() => {
     const menu = menuRef.current;
     if (!menu) return;
@@ -125,6 +127,7 @@ export function EditMenu(props: EditMenuProps) {
       // Stopped here so the editor's own Escape -- clear the box, drop the
       // selection -- does not also fire on the press that only meant "put this
       // panel away".
+      // 中文：Escape 只关闭面板，阻止编辑器同时清空选框/选择。
       event.stopPropagation();
       onClose();
     };

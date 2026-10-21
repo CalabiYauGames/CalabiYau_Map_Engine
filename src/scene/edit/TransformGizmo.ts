@@ -1,3 +1,5 @@
+// 中文：变换 gizmo：平移箭头/旋转圆环/缩放手柄三套形态。
+
 /**
  * The transformer: a set of handles standing at the selection's centre.
  *
@@ -79,6 +81,7 @@ interface Part {
   axis: number;
 }
 
+// 中文：变换手柄控制器，按模式切换显示并保持屏幕尺寸恒定。
 export class TransformGizmo {
   private readonly root = new Group();
   /** One group per mode, so switching mode is a visibility flip. */
@@ -185,6 +188,7 @@ export class TransformGizmo {
    * The point is in scene metres -- the selection's own centre, which the app
    * works out from the file's centimetres.
    */
+  // 中文：摆放到指定中心点（场景米），或传 null 隐藏。
   set(origin: readonly [number, number, number] | null, mode: TransformMode, capabilities?: TransformCapabilities): void {
     this.placed = origin !== null;
     this.root.visible = this.placed;
@@ -266,6 +270,7 @@ export class TransformGizmo {
    * `viewportHeight / (2 d tan(fov/2))` pixels, so a gizmo wanting
    * `GIZMO_PIXELS` of them is that many metres across.
    */
+  // 中文：按相机距离缩放整体，使其屏幕尺寸恒定。
   faceCamera(camera: PerspectiveCamera, viewportHeight: number): void {
     if (!this.placed || !this.root.visible) return;
     const perPixel = 2 * Math.tan(camera.fov * Math.PI / 360) / Math.max(viewportHeight, 1);

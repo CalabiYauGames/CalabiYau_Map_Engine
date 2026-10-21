@@ -1,3 +1,4 @@
+// 中文：UGCP ZIP 中央目录预检——路径安全、条目数与压缩比配额。
 import { UgcpError } from "./ugcpTypes";
 
 export const MAX_UGCP_COMPRESSED_BYTES = 8 * 1024 * 1024;
@@ -73,6 +74,7 @@ function validateArchivePath(path: string): string {
   return path;
 }
 
+// 中文：解压前解析并限制单卷 ZIP；V1 明确拒绝 ZIP64。
 /**
  * Parse and bound a standard single-volume ZIP before decompression. UGCP V1
  * intentionally rejects ZIP64 because its tiny fixed entry set never needs it.

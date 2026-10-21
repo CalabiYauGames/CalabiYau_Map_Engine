@@ -1,3 +1,4 @@
+// 中文：把 .cugc 的校验、解包与打包放到 Worker，避免阻塞 UI。
 import { decodeCugc, encodeCugc, verifyCugcCandidate } from "../project/cugc";
 import {
   ownedPayload,
@@ -7,6 +8,7 @@ import {
 } from "../project/cugcWorker";
 
 // ZIP and JSON canonicalization stay off the UI thread.
+// 中文：处理三类作业：校验、解码、编码；大缓冲区以转移而非拷贝方式回传。
 self.onmessage = async (event: MessageEvent<CugcWorkerRequest>) => {
   const { id, job } = event.data;
   try {

@@ -10,6 +10,8 @@
 import type { LoadedModel } from "./loadModel";
 import type { ModelPlan, ModelPlanRequest } from "./planModel";
 
+// 中文：应用侧的体素 Worker 客户端——一次会话独占 Worker 与被传输的模型缓冲。
+
 interface WorkerReply {
   type: "ready" | "planned" | "error";
   id: number;
@@ -35,6 +37,7 @@ interface QueuedPlan {
 }
 
 /** Minimal worker surface, exported so lifecycle tests do not need a browser Worker. */
+// 中文：Worker 的最小接口，便于测试时替换。
 export interface ModelVoxelWorkerEndpoint {
   addEventListener(type: string, listener: EventListenerOrEventListenerObject): void;
   removeEventListener(type: string, listener: EventListenerOrEventListenerObject): void;
@@ -53,6 +56,7 @@ function cancelled(message = "模型解算已停止。"): DOMException {
 }
 
 /** Every unique backing buffer owned by a loaded source. */
+// 中文：收集源模型中所有可转移的底层缓冲。
 export function modelTransferList(model: LoadedModel): ArrayBuffer[] {
   const buffers = new Set<ArrayBuffer>();
   const add = (view: ArrayBufferView | null | undefined): void => {
@@ -73,6 +77,7 @@ export function modelTransferList(model: LoadedModel): ArrayBuffer[] {
 }
 
 /** One loaded model and all solve requests made against it. */
+// 中文：一个模型及其全部解算请求的会话客户端。
 export class ModelVoxelWorkerClient {
   private worker: ModelVoxelWorkerEndpoint | null = null;
   private modelReady = false;
@@ -246,6 +251,7 @@ export class ModelVoxelWorkerClient {
    * Transfer a model into a fresh worker, replacing and releasing the previous
    * worker even when it is in the middle of an expensive solve.
    */
+// 中文：把模型转移给新 Worker，同时释放旧 Worker 与旧模型。
   sendModel(model: LoadedModel): Promise<void> {
     this.stop(cancelled("模型已替换。"));
     const source = model.voxels
@@ -264,6 +270,7 @@ export class ModelVoxelWorkerClient {
   }
 
   /** Solve the model currently owned by this session. */
+// 中文：解算当前模型；有任务进行中时只保留最新请求排队。
   plan(request: Omit<ModelPlanRequest, "source">, signal?: AbortSignal): Promise<ModelPlan> {
     if (!this.modelReady) return Promise.reject(new Error("还没有载入模型。"));
     return this.activePlanId === null
@@ -272,6 +279,7 @@ export class ModelVoxelWorkerClient {
   }
 
   /** End all work, release the transferred model and reject every waiter. */
+// 中文：结束所有工作、释放模型并拒绝全部等待者。
   terminate(): void {
     this.stop(cancelled());
   }

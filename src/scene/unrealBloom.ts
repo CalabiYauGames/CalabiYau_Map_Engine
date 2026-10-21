@@ -1,3 +1,5 @@
+// 中文：Unreal glow（六级高斯级联）+ 输出调色两个后处理 pass。
+
 /**
  * Unreal's glow and its output stage, as the game's post-process volumes ask
  * for them.
@@ -263,7 +265,8 @@ interface GlowLevel {
   result: WebGLRenderTarget;
 }
 
-export class UnrealGlowPass extends Pass {
+export // 中文：Unreal 式辉光 pass：阈值下降采样 + 可分离模糊 + 合成，同时施加暗角。
+class UnrealGlowPass extends Pass {
   private post: EnvironmentPostProcess;
   private readonly blitter = new Blitter();
   private levels: GlowLevel[] = [];
@@ -325,6 +328,7 @@ export class UnrealGlowPass extends Pass {
     this.rebuild();
   }
 
+// 中文：按关卡宽度重建各级模糊目标。
   private rebuild(): void {
     this.release();
     // The first level is half the viewport, as Unreal's is: the setup pass
@@ -466,7 +470,8 @@ export class UnrealGlowPass extends Pass {
  * -- and because the alternative, grading inside the scene's materials, cannot
  * be invalidated reliably; see `unrealTonemap.ts`.
  */
-export class UnrealOutputPass extends Pass {
+export // 中文：输出 pass：曝光、分级与色调映射，最后编码到显示空间。
+class UnrealOutputPass extends Pass {
   private readonly blitter = new Blitter();
   private material: ShaderMaterial;
   private graded: boolean;

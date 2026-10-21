@@ -1,3 +1,4 @@
+// 中文：相机取景与裁剪面相关的几何工具。
 import { Box3, PerspectiveCamera, Vector3 } from "three";
 import type { Bounds } from "../../api/contracts";
 import { footprintOf, type MapGrid } from "../../data/mapGrid";
@@ -10,6 +11,7 @@ import { footprintOf, type MapGrid } from "../../data/mapGrid";
  * view ray survives being written down and read back without anyone having to
  * agree on an axis convention.
  */
+// 中文：相机位姿（位置 + 目标点），便于持久化与回放。
 export interface CameraPose {
   position: [number, number, number];
   target: [number, number, number];
@@ -25,6 +27,7 @@ export const HOME_CAMERA_HEIGHT = 5;
  * eye over that corner makes Home stable across maps, while aiming at the
  * footprint centre keeps every supported map size faced in the right direction.
  */
+// 中文：Home/首次加载视角：站在原点上空看向地图中心。
 export function homeCameraPose(grid: MapGrid): CameraPose {
   const footprint = footprintOf(grid);
   return {
@@ -41,6 +44,7 @@ export function homeCameraPose(grid: MapGrid): CameraPose {
  * in it does not fail loudly: it puts the camera nowhere and the map appears
  * to be gone.
  */
+// 中文：校验从存储读回的位姿是否合法（防止 NaN 导致看不到地图）。
 export function isCameraPose(value: unknown): value is CameraPose {
   const pose = value as CameraPose | null;
   const triple = (axis: unknown): boolean =>
@@ -60,6 +64,7 @@ export function boundsToBox(bounds: Bounds): Box3 {
  * at a different map from the one whose planes it still carries, and a near
  * plane fitted to a 256 x 256 map will z-fight its way across a small one.
  */
+// 中文：按地图尺寸与当前相机位置重设近/远裁剪面，避免跨图 z-fighting。
 export function fitClipPlanes(camera: PerspectiveCamera, bounds: Bounds): void {
   const box = boundsToBox(bounds);
   const size = box.getSize(new Vector3());
@@ -70,6 +75,7 @@ export function fitClipPlanes(camera: PerspectiveCamera, bounds: Bounds): void {
   camera.updateProjectionMatrix();
 }
 
+// 中文：将相机移动到可完整框住整个包围盒的位置。
 export function frameBounds(camera: PerspectiveCamera, bounds: Bounds): void {
   const box = boundsToBox(bounds);
   const center = box.getCenter(new Vector3());

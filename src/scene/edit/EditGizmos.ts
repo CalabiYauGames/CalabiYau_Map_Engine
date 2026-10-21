@@ -1,3 +1,5 @@
+// 中文：编辑器叠加层线框（悬停/选择/画笔/区域/连线）的容器。
+
 /**
  * The furniture an editor needs on top of the map: what the pointer is over,
  * what is selected, where a click with no surface under it will land, and where
@@ -37,6 +39,7 @@ import { roundBrushGeometry, type RoundBrushOutline } from "./roundBrushGeometry
 import { TransformGizmo } from "./TransformGizmo";
 
 /** What the hovered outline is telling the user is about to happen. */
+// 中文：悬停高亮色调，对应即将执行的编辑动作。
 export type HoverTone = "add" | "remove" | "paint" | "select";
 
 const HOVER_COLORS: Record<HoverTone, number> = {
@@ -156,6 +159,7 @@ function pairStyle(key: number): number {
   return Math.floor(Math.abs(key | 0) / 2) % (PAIR_LINK_COLORS.length * PAIR_LINK_PATTERNS.length);
 }
 
+// 中文：编辑 gizmo 总入口：所有编辑叠加层都挂在它的 root 下。
 export class EditGizmos {
   private readonly root = new Group();
   private readonly hover = outline(HOVER_COLORS.add);
@@ -229,6 +233,7 @@ export class EditGizmos {
   get regionVolume(): Object3D | null { return this.regionBox.volumeTarget; }
   regionFaceOf(object: Object3D | null | undefined): RegionFace | null { return this.regionBox.faceOf(object); }
   /** Per frame: keep the handles and the numbers the same size on screen. */
+  // 中文：逐帧缩放手柄，使其屏幕尺寸恒定。
   faceCamera(camera: PerspectiveCamera, viewportHeight: number): void {
     this.regionBox.faceCamera(camera, viewportHeight);
     this.transform.faceCamera(camera, viewportHeight);
@@ -241,6 +246,7 @@ export class EditGizmos {
    * knows an actor's position and this does not, and recomputing it would mean
    * teaching the gizmo layer about cells and transform modes for no gain.
    */
+  // 中文：绘制所有 actor 连接线（成对/分组/孤立三类）。
   setLinks(
     pairs: readonly PairLinkSegment[],
     groups: readonly number[],
@@ -462,6 +468,7 @@ export class EditGizmos {
     this.volume.visible = true;
   }
 
+  // 中文：绘制建造平面网格线框（挖空相应单元格）。
   setBuildPlanes(
     grid: MapGrid | null,
     values: Readonly<Record<BuildPlaneAxis, number>>,

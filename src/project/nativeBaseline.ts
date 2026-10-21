@@ -1,3 +1,4 @@
+// 中文：原生基线（native/base.data）的不可变封装、兼容档案与三级校验。
 import { sha256Hex } from "../api/sha256";
 import { NATIVE_PROFILE } from "./versionRegistry";
 
@@ -178,6 +179,7 @@ export function assertNativeBaselineDescriptor(
   }
 }
 
+// 中文：原生基线字节边界：构造时复制，每次读取返回副本。
 /**
  * An immutable byte boundary for `native/base.data`.
  *
@@ -203,6 +205,7 @@ export class OpaqueNativeBaseline {
   }
 }
 
+// 中文：按 profileId 管理可用的原生兼容档。
 export class NativeCompatibilityProfileRegistry {
   readonly #profiles = new Map<string, NativeCompatibilityProfile>();
 
@@ -389,6 +392,7 @@ export interface ValidateNativeBaselineOptions extends NativeBaselineValidityOpt
   readonly projectSettings?: ProjectSettingsOverlay;
 }
 
+// 中文：编辑/导出前依次校验 Valid、Supported、Applicable。
 /** Complete Valid -> Supported -> Applicable gate used before editing/export. */
 export async function validateNativeBaseline(
   baseline: OpaqueNativeBaseline,
@@ -410,6 +414,7 @@ export interface CreateNativeBaselineOptions {
   readonly requireEmpty?: boolean;
 }
 
+// 中文：构建并完整校验新的原生基线，失败则不返回任何字节。
 /** Build, describe, copy and fully validate a new opaque baseline transaction. */
 export async function createNativeBaseline(
   options: CreateNativeBaselineOptions,
@@ -459,6 +464,7 @@ export interface ImportNativeBaselineOptions {
   readonly registry?: NativeCompatibilityProfileRegistry;
 }
 
+// 中文：导入时复制字节并校验后才对外暴露不可变基线。
 /** Copy and fully validate imported bytes before exposing an opaque baseline. */
 export async function importNativeBaseline(
   options: ImportNativeBaselineOptions,

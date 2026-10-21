@@ -1,9 +1,12 @@
 import { gcm } from "@noble/ciphers/aes.js";
 
+// 中文：AES-256-GCM 解密；安全上下文用 WebCrypto，否则退回 noble。
+
 /** Runtime shape needed from Web Crypto; some insecure contexts expose neither method. */
 type AesGcmSubtle = Pick<SubtleCrypto, "decrypt" | "importKey">;
 
 function nativeAesGcm(): AesGcmSubtle | null {
+  // 中文：HTTP 局域网页面有 crypto 但没有 crypto.subtle。
   const subtle = globalThis.crypto?.subtle as Partial<AesGcmSubtle> | undefined;
   if (typeof subtle?.importKey !== "function" || typeof subtle.decrypt !== "function") return null;
   return subtle as AesGcmSubtle;

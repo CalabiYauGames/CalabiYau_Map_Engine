@@ -1,3 +1,4 @@
+// 中文：可复用的文件拖放区域：保留点击/键盘文件输入，并显示拖放遮罩。
 import { useEffect, useRef, useState, type DragEvent, type ReactNode } from "react";
 import { FileUp } from "lucide-react";
 
@@ -65,6 +66,7 @@ export function FileDropSurface(props: FileDropSurfaceProps) {
     }}
     onDragLeave={(event) => {
       if (!stopFileDrag(event)) return;
+      // 中文：用进入/离开计数避免子元素间移动时遮罩闪烁。
       dragDepth.current = Math.max(0, dragDepth.current - 1);
       if (dragDepth.current === 0) setDragging(false);
     }}

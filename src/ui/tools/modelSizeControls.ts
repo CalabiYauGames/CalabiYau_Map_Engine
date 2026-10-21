@@ -1,3 +1,4 @@
+// 中文：模型尺寸输入工具：旋转后的轴向换算、比例锁定与地图边界夹取。
 import {
   orientationPermutation,
   type ModelOrientation,
@@ -125,6 +126,7 @@ export function editModelSizeAxis(
   }
   // A contradictory minimum/maximum cannot preserve the ratio. Prefer the map
   // maximum: exceeding the map is worse than reporting a sub-minimum dimension.
+  // 中文：上下限矛盾时优先地图上限，避免生成越界模型。
   const factor = finitePositive(Math.min(lowerFactor, upperFactor), minimum / aspect[axis]);
   return {
     x: aspect.x * factor,

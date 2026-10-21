@@ -17,6 +17,7 @@
  * X and Z, so cell indices increase as the scene coordinate decreases.
  */
 
+// 中文：网格单元坐标与包围盒运算，场景坐标与 Unreal 坐标的唯一定义处。
 import type { MapGrid } from "../data/mapGrid";
 
 /** A grid index triple in the game's own axes: X, Y (horizontal), Z (height). */
@@ -28,11 +29,13 @@ export interface Vec3Like {
   z: number;
 }
 
+// 中文：求包含场景点的单元。
 /** The cell containing a scene-space point. */
 export function cellAt(point: Vec3Like): Cell {
   return [Math.floor(-point.x), Math.floor(-point.z), Math.floor(point.y)];
 }
 
+// 中文：单元对齐 actor 的原点位置，位于单元底面而非中心。
 /**
  * Where a cell-aligned actor's origin sits in the scene.
  *
@@ -83,6 +86,7 @@ export function cellsEqual(a: Cell, b: Cell): boolean {
  * Boxes of cells, which is what every region operation acts on.
  * -------------------------------------------------------------------------- */
 
+// 中文：两端都含的单元矩形块，是所有区域操作的基本单位。
 /**
  * A rectangular block of cells, inclusive at both ends.
  *
@@ -122,6 +126,7 @@ export function boxesEqual(a: CellBox, b: CellBox): boolean {
   return cellsEqual(a.min, b.min) && cellsEqual(a.max, b.max);
 }
 
+// 中文：把盒子裁剪到地图内，完全越界时返回 null。
 /**
  * The part of a box the map can actually hold, or null when none of it can.
  *
@@ -141,6 +146,7 @@ export function clipBox(box: CellBox, grid: MapGrid): CellBox | null {
   return min.every((axis, index) => axis <= max[index]) ? { min, max } : null;
 }
 
+// 中文：判断单元是否位于盒子表面而非内部。
 /**
  * Whether a cell is on the box's boundary rather than buried inside it.
  *
@@ -154,6 +160,7 @@ export function onBoxShell(box: CellBox, cell: Cell): boolean {
   ));
 }
 
+// 中文：逐单元遍历盒子，避免为大规模填充分配数组。
 /**
  * Walk a box, one cell at a time.
  *
@@ -168,6 +175,7 @@ export function forEachCell(box: CellBox, visit: (cell: Cell) => void): void {
   }
 }
 
+// 中文：盒子的场景空间角点，供渲染轮廓使用。
 /**
  * The scene-space corners of a cell box, for anything that has to draw it.
  *
@@ -185,6 +193,7 @@ export function boxBounds(box: CellBox): { min: [number, number, number]; max: [
   };
 }
 
+// 中文：把单元压成整数键，用作占用表索引。
 export function cellKey(cell: Cell): number {
   // Packed rather than joined: this keys an occupancy map with one entry per
   // placed block, and on the sample map that is ninety thousand strings.
@@ -204,6 +213,7 @@ export function offsetCell(cell: Cell, delta: Cell): Cell {
   return [cell[0] + delta[0], cell[1] + delta[1], cell[2] + delta[2]];
 }
 
+// 中文：沿法线偏移半格，避免面平面上 floor 的二义性。
 /**
  * The cell a ray hit belongs to, on either side of the surface it struck.
  *

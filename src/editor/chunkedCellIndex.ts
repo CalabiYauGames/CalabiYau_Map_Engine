@@ -1,3 +1,4 @@
+// 中文：稀疏 16³ 分块的单元占用索引，用位掩码快速遍历已占用单元。
 import type { MapGrid } from "../data/mapGrid";
 import type { Cell } from "./cells";
 
@@ -10,6 +11,7 @@ const CELL_CHUNK_MASK_WORDS = CELL_CHUNK_VOLUME >>> 5;
 const ADDED_HANDLE_BIT = 0x80000000;
 const HANDLE_PAYLOAD_MASK = 0x7fffffff;
 
+// 中文：编码编辑器 id，保持 0 表示空单元。
 /** Encode an editor id so zero remains the empty-cell sentinel. */
 export function encodeCellOwner(id: number): number {
   if (!Number.isSafeInteger(id)) throw new Error(`Invalid editor id: ${id}`);
@@ -22,6 +24,7 @@ export function encodeCellOwner(id: number): number {
   return (ADDED_HANDLE_BIT | ordinal) >>> 0;
 }
 
+// 中文：解码占用值，0 返回 null。
 export function decodeCellOwner(handle: number): number | null {
   const value = handle >>> 0;
   if (value === 0) return null;
@@ -43,6 +46,7 @@ function lowestSetBitIndex(bits: number): number {
   return 31 - Math.clz32(bits & -bits);
 }
 
+// 中文：可分批恢复的占用单元遍历游标。
 export interface ChunkedCellCursor {
   /** Occupied cells present when the cursor was created. */
   readonly totalUnits: number;
@@ -54,6 +58,7 @@ export interface ChunkedCellCursor {
   take(maxUnits: number, visit: (id: number, x: number, y: number, z: number) => void): number;
 }
 
+// 中文：分块稠密存储，只给已占用的块分配内存。
 /**
  * Dense cells inside sparse 16-cubed chunks.
  *
@@ -104,6 +109,7 @@ export class ChunkedCellIndex {
     return decodeCellOwner(this.chunks[slot]![cellOffset(cell[0], cell[1], cell[2])]);
   }
 
+  // 中文：写入占用；返回原值用于撤销。
   set(cell: Cell, id: number): number | null {
     const key = this.chunkKeyOf(cell);
     if (key < 0) throw new RangeError(`Cell is outside the map grid: ${cell.join(",")}`);
@@ -121,6 +127,7 @@ export class ChunkedCellIndex {
     return previous;
   }
 
+  // 中文：删除占用，块空时回收槽位。
   delete(cell: Cell): number | null {
     const key = this.chunkKeyOf(cell);
     if (key < 0) return null;
@@ -147,6 +154,7 @@ export class ChunkedCellIndex {
     this.occupiedCount = 0;
   }
 
+  // 中文：借助块掩码遍历全部已占用单元。
   forEach(visit: (id: number, cell: Cell) => void): void {
     for (let key = 0; key < this.slotTable.length; key += 1) {
       const slot = this.slotTable[key];
@@ -175,6 +183,7 @@ export class ChunkedCellIndex {
     }
   }
 
+  // 中文：创建可断点续遍历的游标。
   /** A resumable occupied-cell walk used by large-region edit jobs. */
   cursor(): ChunkedCellCursor {
     const totalUnits = this.occupiedCount;
@@ -256,6 +265,7 @@ export class ChunkedCellIndex {
     };
   }
 
+  // 中文：返回单元变更影响到的相邻块键。
   /** Home chunk plus face-neighbours affected by a boundary cell mutation. */
   dirtyChunkKeys(cell: Cell): number[] {
     const home = this.chunkKeyOf(cell);

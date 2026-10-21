@@ -12,8 +12,10 @@
  * Unreal's ACES preset -- the one the shader's own comments name.
  */
 
+// 中文：Unreal 默认后处理参数，供预设缺链时兜底和测试构造基线。
 import type { EnvironmentGradingTerms, EnvironmentPostProcess } from "./contracts";
 
+// 中文：一组中性调色参数，表示不做饱和、对比、伽马等偏移。
 function neutralTerms(): EnvironmentGradingTerms {
   return {
     saturation: [1, 1, 1, 1],
@@ -24,6 +26,7 @@ function neutralTerms(): EnvironmentGradingTerms {
   };
 }
 
+// 中文：返回一份完整的 Unreal 默认后处理链，每次调用都是新对象。
 export function defaultPostProcess(): EnvironmentPostProcess {
   return {
     film: { slope: 0.88, toe: 0.55, shoulder: 0.26, blackClip: 0, whiteClip: 0.04 },

@@ -1,6 +1,8 @@
+// 中文：把编辑器命令与项目级命令合并成单一时间线，供撤销/重做展示。
 import type { EditorHistoryTimelineEntry } from "./model";
 import type { HistoryStateToken } from "./packedHistory";
 
+// 中文：一条项目级命令跨越的编辑器状态范围。
 export interface CombinedHistoryCheckpoint {
   readonly label: string;
   readonly editorStateBefore: HistoryStateToken;
@@ -8,6 +10,7 @@ export interface CombinedHistoryCheckpoint {
   readonly projectionCoverage?: boolean;
 }
 
+// 中文：合并后的时间线与游标。
 export interface CombinedHistoryView {
   readonly timeline: readonly EditorHistoryTimelineEntry[];
   readonly cursor: number;
@@ -40,6 +43,7 @@ function projectEntry(
   };
 }
 
+// 中文：按时间顺序合并两类历史，复合命令折叠为一行。
 /**
  * Present Editor and Project commands as one chronological branch.
  *

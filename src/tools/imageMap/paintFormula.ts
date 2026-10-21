@@ -22,11 +22,14 @@
  * top of it would be inventing a step the measurement does not show.
  */
 
+// 中文：涂装公式——前向模拟染色结果，反向求解所需染料字节。
+
 export type Rgb = [number, number, number];
 
 /** How much of a block's surface accepts dye; 1 is fully dyeable. */
 export type Mask = number;
 
+// 中文：方块的涂装属性：自身基色与可染遮罩 M。
 export interface PaintBlockSurface {
   /** The block's own colour with no dye applied, 0-255 per channel. */
   base: Rgb;
@@ -34,6 +37,7 @@ export interface PaintBlockSurface {
   mask: Mask;
 }
 
+// 中文：捏入 0–255 并取整，非法值归零。
 export function clampByte(value: number): number {
   if (!Number.isFinite(value)) return 0;
   return value < 0 ? 0 : value > 255 ? 255 : Math.round(value);
@@ -45,11 +49,13 @@ export function clamp01(value: number): number {
 }
 
 /** What one channel looks like in game after being dyed with `input`. */
+// 中文：单通道的染色结果；对应游戏里的 base*[(1-M)+M*sqrt(input/255)]。
 export function applyPaintChannel(base: number, mask: Mask, input: number): number {
   return base * (1 - mask + mask * Math.sqrt(clamp01(input / 255)));
 }
 
 /** What the whole block looks like in game; the forward direction, for previews. */
+// 中文：整块方块染色后的颜色，供预览使用。
 export function applyPaint(surface: PaintBlockSurface, input: Rgb): Rgb {
   return [
     applyPaintChannel(surface.base[0], surface.mask, input[0]),
@@ -64,6 +70,7 @@ export function applyPaint(surface: PaintBlockSurface, input: Rgb): Rgb {
  * A zero mask collapses the two: the block simply is its base colour and no
  * picture can be painted on it at all.
  */
+// 中文：该通道可达的最暗与最亮值（含端点）。
 export function reachableChannel(base: number, mask: Mask): [number, number] {
   return [base * (1 - clamp01(mask)), base];
 }
@@ -81,6 +88,7 @@ export function reachableChannel(base: number, mask: Mask): [number, number] {
  * renders 16, so nothing between them exists. What this returns is the closest
  * of the dyes that do.
  */
+// 中文：反解单通道最接近目标值的染料字节，并标记是否被限制。
 export function solvePaintChannel(base: number, mask: Mask, target: number): { input: number; clipped: boolean } {
   const m = clamp01(mask);
   // An undyeable or black block has no solution; 0 is as good an answer as any.
@@ -109,6 +117,7 @@ export interface SolvedPixel {
 }
 
 /** The dye that gets closest to `target`, and what it will really look like. */
+// 中文：反解三通道染料，同时给出实际渲染颜色。
 export function solvePaint(surface: PaintBlockSurface, target: Rgb): SolvedPixel {
   const channels = [0, 1, 2].map((channel) => solvePaintChannel(surface.base[channel], surface.mask, target[channel]));
   const input: Rgb = [channels[0].input, channels[1].input, channels[2].input];
@@ -129,6 +138,7 @@ export function solvePaint(surface: PaintBlockSurface, target: Rgb): SolvedPixel
  * 52% of the range does not exist, clipping alone turns every shadow into one
  * flat grey.
  */
+// 中文：不可达颜色的处理方式：裁剪或整体拉伸到可达区间。
 export type ToneMapping = "clip" | "fit";
 
 /**
@@ -137,6 +147,7 @@ export type ToneMapping = "clip" | "fit";
  * Applied per channel with the same band on all three, so a neutral grey stays
  * neutral instead of drifting towards the block's own hue.
  */
+// 中文：按比例将值拉入区间，而不是直接裁切。
 export function fitToRange(value: number, low: number, high: number): number {
   if (high <= low) return low;
   return low + (clamp01(value / 255) * (high - low));
@@ -148,6 +159,7 @@ export function fitToRange(value: number, low: number, high: number): number {
  * The tightest of the three: a band any one channel cannot reach is not a band
  * the picture can be mapped into without shifting its hue.
  */
+// 中文：三通道共同的可达区间（取最窄交集）。
 export function sharedReachableRange(surface: PaintBlockSurface): [number, number] {
   let low = 0;
   let high = 255;
@@ -183,6 +195,7 @@ export interface PaintCandidate {
  * can do, not what any one block can: mapping into a snow block's narrow band
  * would throw away the darks a structural block was standing by to cover.
  */
+// 中文：多种候选方块可达区间的并集，用于混合调色板。
 export function unionReachableRange(candidates: readonly PaintCandidate[]): [number, number] {
   let low = Number.POSITIVE_INFINITY;
   let high = Number.NEGATIVE_INFINITY;
@@ -223,6 +236,7 @@ export interface ChosenPixel extends SolvedPixel {
  * order -- useful when two blocks can both hit a colour exactly and one of them
  * is the cheaper or more plentiful one to build with.
  */
+// 中文：在候选方块中选误差最小的一块，并给出其染料。
 export function solveBest(
   candidates: readonly PaintCandidate[],
   target: Rgb,

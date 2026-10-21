@@ -1,3 +1,5 @@
+// 中文：复刻 Unreal 色调映射：曝光、ACES 色空间分级、胶片曲线。
+
 /**
  * Unreal's tonemapper, as the game's own post-process volumes configure it.
  *
@@ -290,6 +292,7 @@ function colorCorrect(rgb: Vector3, terms: EnvironmentGradingTerms, global: Envi
  * whole structure is here because it costs nothing and the alternative is
  * discovering later that one preset moved a term this did not implement.
  */
+// 中文：在 AP1 空间按亮度区间（暗部/中间调/高光）混合调色。
 export function gradeColor(colorAP1: Vector3, grading: GradingSettings): Vector3 {
   const value = luma(colorAP1);
   const smoothstep = (edge0: number, edge1: number, x: number): number => {
@@ -309,6 +312,7 @@ export function gradeColor(colorAP1: Vector3, grading: GradingSettings): Vector3
 }
 
 /** The whole chain, for tests and for anything that has to predict a pixel. */
+// 中文：完整链路（曝光→AP1 分级→胶片曲线→回 sRGB），供测试与像素预测使用。
 export function unrealToneMap(linearSRGB: Vector3, post: EnvironmentPostProcess, exposure = 1): Vector3 {
   const exposed = linearSRGB.map((channel) => channel * exposure) as Vector3;
   const graded = gradeColor(transform(SRGB_2_AP1, exposed), post.grading);
@@ -328,6 +332,7 @@ export function unrealToneMap(linearSRGB: Vector3, post: EnvironmentPostProcess,
  * into that range gives one, so such a preset is graded exactly as the two that
  * lock it are, rather than at some invented adaptation.
  */
+// 中文：将关卡曝光参数换算为纯倍数（锁定曝光时即 2^bias）。
 export function exposureScale(post: EnvironmentPostProcess): number {
   const { minBrightness, maxBrightness, bias } = post.exposure;
   const adapted = Math.min(Math.max(1, minBrightness), Math.max(minBrightness, maxBrightness));
@@ -366,6 +371,7 @@ function gradingTerms(terms: EnvironmentGradingTerms, global: EnvironmentGrading
  * swapped underneath it, so a preset change would leave every already-compiled
  * material grading through the previous curve.
  */
+// 中文：生成内联了关卡参数的 tone mapping GLSL 代码块。
 export function toneMappingChunk(post: EnvironmentPostProcess, graded = true): string {
   const grading = post.grading;
   const global = grading.ranges.global;

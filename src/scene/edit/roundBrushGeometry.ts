@@ -1,7 +1,9 @@
+// 中文：圆形画笔的线框几何（平面圆环 / 三向大圆球）。
 import { Box3, BufferGeometry, Float32BufferAttribute, Vector3 } from "three";
 
 export type SceneAxis = 0 | 1 | 2;
 
+// 中文：圆形画笔轮廓参数：中心、半径、维度与裁剪范围。
 export interface RoundBrushOutline {
   center: Vector3;
   radius: number;
@@ -83,6 +85,7 @@ function appendRing(
  * Segments are clipped after construction instead of scaling the sphere into a
  * clipped bounding box, which would turn edge previews into false ellipsoids.
  */
+// 中文：按平面/体积两种模式生成固定段数的圆环线框，线段逐段裁剪。
 export function roundBrushGeometry(outline: RoundBrushOutline): BufferGeometry {
   const positions: number[] = [];
   if (outline.dimension === "volume") {

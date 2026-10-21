@@ -1,3 +1,4 @@
+// 中文：创建项目向导：先选保存位置，再填地图参数，两步都有效后才写入。
 import { useEffect, useId, useMemo, useState } from "react";
 import {
   Check,
@@ -37,6 +38,7 @@ import { isPrimaryButton } from "./pointerGuards";
 import { parentDirectoryId } from "./sourceBrowser";
 
 export interface CreateProjectLocation {
+  // 中文：保存目标：目录句柄，或无法访问目录时的浏览器下载回退。
   /** Null is the browser-download fallback used when directory handles are unavailable. */
   readonly directoryId: string | null;
   readonly label: string;
@@ -345,6 +347,7 @@ export function CreateProjectDialog(props: CreateProjectDialogProps) {
     if (!props.open) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || blocked) return;
+      // 中文：Escape 在参数步骤先退回上一步，不会直接关闭弹窗。
       if (step === "parameters") setStep("location");
       else props.onClose();
     };

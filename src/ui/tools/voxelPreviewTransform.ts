@@ -1,3 +1,4 @@
+// 中文：体素预览变换：将 UE 坐标/旋转/缩放换算为场景矩阵并扩展包围盒。
 import { Matrix4, Quaternion, Vector3 } from "three";
 import { ueRotationToQuaternion } from "../../editor/transform";
 import { PLATE_ITEM_ID } from "../../tools/imageMap/plate";
@@ -59,6 +60,7 @@ export function previewPrimitiveMatrix(
 
   // Compatibility with plans produced by a worker from before free primitive
   // transforms existed. Cube origins sit at the centre of their bottom face.
+  // 中文：兼容旧版 worker 的产物：仅位置/尺寸，方块原点在底面中心。
   const sizeX = plan.sizes[offset];
   const sizeY = plan.sizes[offset + 1];
   const sizeZ = plan.sizes[offset + 2];

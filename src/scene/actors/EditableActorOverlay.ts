@@ -1,3 +1,4 @@
+// 中文：可编辑 actor 的增量覆盖层——用分页 BatchedMesh 支持稳定槽位更新。
 import {
   BatchedMesh,
   Box3,
@@ -132,6 +133,7 @@ interface ActorEntry {
  * surface/asset it resolves to. Deleted slots are returned to BatchedMesh's
  * free list and reused before a page grows.
  */
+// 中文：编辑态 actor 渲染：按页/分块管理实例槽位，避免编辑时重建整批。
 export class EditableActorOverlay {
   private readonly builtins = new Map<string, BufferGeometry>([
     ["", createPlaceholderGeometry()],
@@ -392,6 +394,7 @@ export class EditableActorOverlay {
   }
 
   /** Insert an actor, or update its stable slots in place when its page keys did not change. */
+  // 中文：插入或就地更新 actor；分页 key 未变时复用原有槽位。
   upsert(actor: EditorActor): void {
     this.assertActive();
     const parts = this.resolve(actor);
@@ -435,6 +438,7 @@ export class EditableActorOverlay {
   }
 
   /** Resolve one BatchedMesh raycast result back to its stable editor actor ID. */
+  // 中文：将 BatchedMesh 的实例 id 反查为编辑器 actor id。
   idAt(mesh: BatchedMesh, instanceId: number): number | undefined {
     if (!Number.isInteger(instanceId) || instanceId < 0) return undefined;
     return this.pageByMesh.get(mesh)?.slots[instanceId]?.actorId;
@@ -499,6 +503,7 @@ export class EditableActorOverlay {
     return !target.isEmpty();
   }
 
+  // 中文：逐页做视锥剔除。
   updateCulling(camera: { projectionMatrix: Matrix4; matrixWorldInverse: Matrix4 }): void {
     this.viewProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
     if (this.frustumReady && this.culledViewProjection.equals(this.viewProjection)) return;

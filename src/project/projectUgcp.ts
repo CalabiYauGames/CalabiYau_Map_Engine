@@ -1,3 +1,4 @@
+// 中文：工程与 UGCP 预制件包之间的导出/导入适配与 ID 重映射。
 import { sha256Hex } from "../api/sha256";
 import {
   actorLocation,
@@ -352,6 +353,7 @@ function assertExportMetadataIds(
   }
 }
 
+// 中文：编码并预检导出包，不修改 ProjectModel 状态。
 /** Encode and preflight one package without mutating ProjectModel state. */
 export async function prepareProjectPrefabUgcp(
   model: ProjectModel,
@@ -452,6 +454,7 @@ export async function prepareProjectPrefabUgcp(
   return prepared;
 }
 
+// 中文：仅在字节真正写入成功后提交导出收据。
 /**
  * Commit the receipt only after the caller successfully wrote these exact
  * bytes. A cancelled/failed picker simply never calls this function.
@@ -751,6 +754,7 @@ export interface ImportedProjectPrefabUgcp {
   readonly command: PrefabUgcpCommandResult;
 }
 
+// 中文：解码、预检、重映射后通过一次命令事务提交导入。
 /** Decode, preflight, remap, and commit through one ProjectCommandBus transaction. */
 export async function importProjectPrefabUgcp(
   model: ProjectModel,

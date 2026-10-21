@@ -1,3 +1,4 @@
+// 中文：世界编辑器预览：场景结构、预制件库与放置目录的标签工作区。
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   Box,
@@ -610,6 +611,7 @@ export function ProjectPreviews({
 }: ProjectPreviewsProps) {
   const placementAvailable = placement !== null && placement !== undefined;
   const [tab, setTab] = useState<PreviewTab>(() => (
+    // 中文：初始标签跟随当前工具：放置工具下直接进入物件目录。
     editing && activeTool === "place" && placementAvailable ? "placement" : "scene"
   ));
   const [query, setQuery] = useState("");

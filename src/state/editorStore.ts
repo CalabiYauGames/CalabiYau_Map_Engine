@@ -28,6 +28,8 @@ import {
   type RevisionVector,
 } from "../editor/editDelta";
 
+// 中文：编辑器状态仓库——工具、笔刷、选区、变换器与会话历史句柄。
+
 /**
  * What a click does.
  *
@@ -43,8 +45,10 @@ import {
  * the viewport means "move this exactly", which is not a thing any of the other
  * four can be asked for.
  */
+// 中文：点击工具（选择/放置/涂装/删除/变换/连接）。
 export type EditTool = "select" | "place" | "paint" | "erase" | "transform" | "connect";
 
+// 中文：工具列表及各自的快捷键，供工具栏与快捷键绑定使用。
 export const EDIT_TOOLS: readonly { id: EditTool; label: string; key: string }[] = [
   { id: "select", label: "选择", key: "1" },
   { id: "place", label: "放置", key: "2" },
@@ -55,6 +59,7 @@ export const EDIT_TOOLS: readonly { id: EditTool; label: string; key: string }[]
 ];
 
 /** What the transformer's handles do, and the key that arms each. */
+// 中文：变换器模式（移动/旋转/缩放）及其快捷键与操作提示。
 export const TRANSFORM_MODES: readonly { id: TransformMode; label: string; key: string; hint: string }[] = [
   { id: "translate", label: "移动", key: "Q", hint: "沿轴或平面拖动，微调位置" },
   { id: "rotate", label: "旋转", key: "E", hint: "绕轴任意角度旋转" },
@@ -68,6 +73,7 @@ export const TRANSFORM_MODES: readonly { id: TransformMode; label: string; key: 
  * one transaction, so Esc costs nothing and the undo stack never sees half a
  * 传送门.
  */
+// 中文：功能套件的前半部分：已选物品与格子，等待配对物的点击。
 export interface PendingPair {
   /** The item the user picked, e.g. 传送门 (112). */
   itemId: number;
@@ -79,6 +85,7 @@ export interface PendingPair {
 }
 
 /** A 连接 in progress: one main and the children picked for it, in order. */
+// 中文：进行中的连接会话：主物品、允许的子物品与已选子项顺序。
 export interface ConnectSession {
   main: number;
   /** The ItemID the main accepts, from its Blueprint's `ChildItemID`. */
@@ -87,6 +94,7 @@ export interface ConnectSession {
 }
 
 /** How a region fill treats the cells it covers. */
+// 中文：区域填充方式：实心、空心（仅边界）或只填空格。
 export const FILL_MODES: readonly { id: FillMode; label: string; hint: string }[] = [
   { id: "solid", label: "实心", hint: "框里每一格都放上方块" },
   { id: "shell", label: "空心", hint: "只放边界：平面留下边框，立体留下外壳" },
@@ -94,6 +102,7 @@ export const FILL_MODES: readonly { id: FillMode; label: string; hint: string }[
 ];
 
 /** What the pointer is currently over, in the terms the tools care about. */
+// 中文：指针悬停信息：目标格、命中角色、是否贴外表以及固定轴。
 export interface HoverState {
   /** The cell the armed tool would act on. */
   cell: Cell;
@@ -107,6 +116,7 @@ export interface HoverState {
   planeAxis: 0 | 1 | 2;
 }
 
+// 中文：编辑器完整状态与操作接口；模型内容本身在可变的 EditorModel 中。
 interface EditorState {
   /** Whether the viewport is in edit mode at all. */
   enabled: boolean;
@@ -236,8 +246,10 @@ interface EditorState {
   setConnecting(session: ConnectSession | null): void;
 }
 
+// 中文：连续操作上限：最近使用物品保留的数量。
 const RECENT_LIMIT = 12;
 
+// 中文：编辑器设置的本地存储键，升级存储版本时需同步修改。
 export const EDITOR_STORAGE_KEY = "map-engine.editor.v1";
 
 function defaultBrushes(): Record<BrushTool, BrushSettings> {
@@ -280,11 +292,13 @@ function placeableRecentItemIds(value: unknown): number[] {
  * Only the tool settings persist. A session belongs to an open file and is
  * rebuilt whenever one is compiled.
  */
+// 中文：编辑器状态仓库；只持久化工具设置，会话随打开的文件重建。
 export const useEditorStore = create<EditorState>()(
   persist(
     (set, get) => {
       let pendingRenderDelta: RenderDelta | null = null;
       let activeEditJobModel: EditorModel | null = null;
+      // 中文：合并模型产生的增量渲染补丁，返回值表示画面是否真的变了。
       const collectModelDelta = (model: EditorModel): boolean => {
         const delta = model.drainDelta();
         if (!delta) return false;
@@ -324,6 +338,7 @@ export const useEditorStore = create<EditorState>()(
       pendingPair: null,
       connecting: null,
 
+      // 中文：由已编译的演员数据开启一次新的编辑会话。
       beginSession: (actorBuffer, grid, links, customParams, paintableItemIds, transformModes) => {
         activeEditJobModel = null;
         pendingRenderDelta = null;
@@ -345,6 +360,7 @@ export const useEditorStore = create<EditorState>()(
         });
         return model;
       },
+      // 中文：切换到已构建好的会话，并丢弃其旧的增量补丁。
       activateSession: (model) => {
         activeEditJobModel = null;
         pendingRenderDelta = null;
@@ -368,6 +384,7 @@ export const useEditorStore = create<EditorState>()(
           connecting: null,
         });
       },
+      // 中文：结束会话并清空所有编辑相关的临时状态。
       endSession: () => {
         activeEditJobModel = null;
         pendingRenderDelta = null;
@@ -388,6 +405,7 @@ export const useEditorStore = create<EditorState>()(
           connecting: null,
         });
       },
+      // 中文：执行一次修改后发布版本号；无实际变化时不重渲染。
       mutate: (run) => {
         const model = get().model;
         if (!model || activeEditJobModel !== null) return;
@@ -409,12 +427,14 @@ export const useEditorStore = create<EditorState>()(
           });
         }
       },
+      // 中文：取得模型独占权，供分帧协作式编辑任务使用。
       beginEditJob: (model) => {
         if (activeEditJobModel !== null || get().model !== model) return false;
         activeEditJobModel = model;
         set({ editJobActive: true });
         return true;
       },
+      // 中文：发布任务当前分块的结果，但不释放独占权。
       publishEditJob: (model) => {
         if (activeEditJobModel !== model || get().model !== model) return false;
         const renderChanged = collectModelDelta(model);
@@ -431,6 +451,7 @@ export const useEditorStore = create<EditorState>()(
         }
         return true;
       },
+      // 中文：释放独占权并发布收尾后的历史状态。
       endEditJob: (model) => {
         if (activeEditJobModel !== model) return;
         activeEditJobModel = null;
@@ -448,11 +469,13 @@ export const useEditorStore = create<EditorState>()(
           regionFace: region?.face ?? null,
         });
       },
+      // 中文：取走并清空累积的渲染补丁，供渲染器消费一次。
       takeRenderDelta: () => {
         const delta = pendingRenderDelta;
         pendingRenderDelta = null;
         return delta;
       },
+      // 中文：记录保存检查点，不替换正在编辑的会话。
       markSaved: (model, contentRevision) => {
         if (get().model !== model || activeEditJobModel !== null) return false;
         if (model.markSaved(contentRevision)) {
@@ -460,6 +483,7 @@ export const useEditorStore = create<EditorState>()(
         }
         return true;
       },
+      // 中文：开关编辑模式；退出时同步清除选区与悬停状态。
       setEnabled: (enabled) => {
         const model = get().model;
         if (activeEditJobModel !== null) return;
@@ -529,6 +553,7 @@ export const useEditorStore = create<EditorState>()(
        */
       setPendingPair: (pendingPair) => set({ pendingPair }),
       setConnecting: (connecting) => set({ connecting }),
+      // 中文：设置视口中的区域盒及其当前拖动的面，并同步给模型。
       setRegionBox: (regionBox, face) => {
         const model = get().model;
         if (activeEditJobModel !== null) return;
@@ -555,6 +580,7 @@ export const useEditorStore = create<EditorState>()(
     {
       name: EDITOR_STORAGE_KEY,
       version: 1,
+      // 中文：只持久化工具偏好，渲染相关的会话字段永不出盘。
       partialize: (state) => ({
         tool: state.tool,
         itemId: state.itemId,
@@ -571,6 +597,7 @@ export const useEditorStore = create<EditorState>()(
         transformMoveStep: state.transformMoveStep,
         recentItemIds: state.recentItemIds,
       }),
+      // 中文：读回持久化设置时做范围校验，并强行重置所有会话状态。
       merge: (persisted, current) => {
         const saved = {
           ...((persisted as (Partial<typeof current> & { buildPlaneAxis?: unknown }) | null) ?? {}),

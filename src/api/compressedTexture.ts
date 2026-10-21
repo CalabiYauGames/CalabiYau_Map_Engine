@@ -1,3 +1,4 @@
+// 中文：把烘焙好的压缩/未压缩纹理数据转换成 three.js 纹理，并处理格式与色彩空间。
 import {
   ClampToEdgeWrapping,
   CompressedCubeTexture,
@@ -32,6 +33,7 @@ import type { TextureLibraryEntry } from "./contracts";
  */
 
 /** Cooked pixel format to the three.js constant, and the extension it needs. */
+// 中文：烘焙像素格式到 three.js 常量及所需 WebGL 扩展的映射。
 const FORMATS: Record<string, { format: CompressedPixelFormat; extension: string }> = {
   PF_BC7: { format: RGBA_BPTC_Format, extension: "EXT_texture_compression_bptc" },
   PF_DXT1: { format: RGB_S3TC_DXT1_Format, extension: "WEBGL_compressed_texture_s3tc" },
@@ -56,6 +58,7 @@ const FORMATS: Record<string, { format: CompressedPixelFormat; extension: string
  * `SRGB` at its default on every one of them, so Unreal linearises them on the
  * way in and reading them any other way would reshape the falloff they carry.
  */
+// 中文：只有颜色类贴图标记 sRGB，法线与 ORM 保持线性。
 const COLOUR_ROLES = new Set(["diffuse", "mask"]);
 
 /**
@@ -66,6 +69,7 @@ const COLOUR_ROLES = new Set(["diffuse", "mask"]);
  * for block compression to be worth it, so the game ships them raw. They need
  * no extension and no capability probe, only a channel swap.
  */
+// 中文：唯一使用的未压缩格式，只有渐变类小贴图会用到。
 const UNCOMPRESSED_FORMAT = "PF_B8G8R8A8";
 
 /** Every block-compressed format here is 4x4; nothing smaller is a valid level. */
@@ -79,6 +83,7 @@ const BLOCK_SIZE = 4;
  * textures be skipped -- their surfaces stay untextured -- instead of being
  * uploaded as garbage.
  */
+// 中文：探测当前上下文支持的压缩格式集合。
 export function supportedFormats(gl: WebGL2RenderingContext | WebGLRenderingContext | null): Set<string> {
   const supported = new Set<string>();
   if (!gl) return supported;
@@ -89,6 +94,7 @@ export function supportedFormats(gl: WebGL2RenderingContext | WebGLRenderingCont
 }
 
 /** The answer from one policy's throwaway context. */
+// 中文：在一次性上下文中探测某类 GPU 策略支持的格式。
 export function availableFormats(powerPreference: GpuPreference = "high-performance"): Set<string> {
   return withProbeContext(supportedFormats, new Set<string>(), powerPreference);
 }
@@ -108,6 +114,7 @@ export function availableFormats(powerPreference: GpuPreference = "high-performa
  * Every successful probe hands its context straight back so this does not use
  * up the browser's small live-context budget.
  */
+// 中文：取所有 GPU 策略的交集，避免切换显卡后纹理上传失败。
 export function switchSafeFormats(preferredFirst: GpuPreference = "high-performance"): Set<string> {
   const preferences: readonly GpuPreference[] = [
     preferredFirst,
@@ -135,6 +142,7 @@ export function switchSafeFormats(preferredFirst: GpuPreference = "high-performa
  * mip is taken: the ramps are a couple of hundred texels and the chain exists
  * for a streaming system this viewer does not have.
  */
+// 中文：构造未压缩纹理，并把 BGRA 就地交换成 RGBA（只取顶层 mip）。
 function uncompressedTexture(entry: TextureLibraryEntry, payload: ArrayBuffer): Texture | null {
   const mip = entry.mips[0];
   if (!mip || mip.byteLength < mip.width * mip.height * 4) return null;
@@ -150,6 +158,7 @@ function uncompressedTexture(entry: TextureLibraryEntry, payload: ArrayBuffer): 
   return texture;
 }
 
+// 中文：用整条 mip 链构造压缩纹理，多级时启用 mipmap 过滤。
 function compressedTexture(entry: TextureLibraryEntry, payload: ArrayBuffer, format: CompressedPixelFormat): Texture | null {
   if (entry.mips.length === 0) return null;
   const mipmaps = entry.mips.map((mip) => ({
@@ -175,6 +184,7 @@ function compressedTexture(entry: TextureLibraryEntry, payload: ArrayBuffer, for
  * Only ranges are fatal. An entry with no mips at all cannot throw, so it is
  * left to be skipped like any other undecodable one.
  */
+// 中文：返回首个越界 mip 所属路径，避免一条坏数据拖垮整库。
 export function outOfRange(entry: TextureLibraryEntry, byteLength: number): string | null {
   for (const mip of entry.mips) {
     const raw = entry.pixelFormat === UNCOMPRESSED_FORMAT ? mip.width * mip.height * 4 : mip.byteLength;
@@ -184,6 +194,7 @@ export function outOfRange(entry: TextureLibraryEntry, byteLength: number): stri
 }
 
 /** Faces packed into each of an entry's mips; one on any library that predates cubes. */
+// 中文：兼容旧索引：未标记 slices 时按单面处理。
 export function facesOf(entry: TextureLibraryEntry): number {
   return entry.slices && entry.slices > 1 ? entry.slices : 1;
 }
@@ -204,6 +215,7 @@ export function facesOf(entry: TextureLibraryEntry): number {
  * radiance map convolved partly out of uninitialised memory. The two levels
  * this drops are a 2x2 and a 1x1 that were a padded block each anyway.
  */
+// 中文：按面切分载荷构造立方体贴图，丢弃小于 4x4 的 mip。
 function compressedCube(
   entry: TextureLibraryEntry,
   payload: ArrayBuffer,
@@ -234,6 +246,7 @@ function compressedCube(
  * Wall and floor meshes address their maps well past 1.0, and the effects
  * scroll theirs without bound, so wrapping is required rather than cosmetic.
  */
+// 中文：按索引条目构造可直接绑定的纹理，不支持时返回 null。
 export function textureFrom(entry: TextureLibraryEntry, payload: ArrayBuffer, available: Set<string>): Texture | null {
   const descriptor = FORMATS[entry.pixelFormat];
   const faces = facesOf(entry);
@@ -257,6 +270,7 @@ export function textureFrom(entry: TextureLibraryEntry, payload: ArrayBuffer, av
 }
 
 /** The average as the index states it, or null when it is unusable. */
+// 中文：校验并返回索引给出的平均色，不可用时返回 null。
 export function averageOf(entry: TextureLibraryEntry): [number, number, number] | null {
   const average = entry.average;
   if (!Array.isArray(average) || average.length < 3) return null;

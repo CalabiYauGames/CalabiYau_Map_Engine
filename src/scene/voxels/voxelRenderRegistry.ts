@@ -1,3 +1,4 @@
+// 中文：体素渲染注册表：蓄水池白名单 + 材质解析（体素表面的唯一入口）。
 import { Vector3, type Material } from "three";
 import type { AssetLookup, AssetPart } from "../../api/loadAssetMap";
 import type { ItemLookup } from "../../api/loadItemCatalog";
@@ -12,6 +13,7 @@ interface MaterialSpec {
   readonly part: AssetPart;
 }
 
+// 中文：注册表所需资源：资产/网格/贴图/物品库。
 export interface VoxelRenderRegistryResources {
   readonly assets: AssetLookup | null;
   readonly library: MeshLibrary | null;
@@ -21,6 +23,7 @@ export interface VoxelRenderRegistryResources {
 }
 
 /** Strict voxel eligibility plus render-style/material resolution. */
+// 中文：严格体素资格 + 渲染样式/材质解析。
 export class VoxelRenderRegistry implements VoxelSurfaceResolver {
   readonly eligibleItemIds: readonly number[];
   private readonly eligible: ReadonlySet<number>;
@@ -46,6 +49,7 @@ export class VoxelRenderRegistry implements VoxelSurfaceResolver {
     return actor.color.map((channel) => Math.round(kept + mask * channel)) as [number, number, number];
   }
 
+  // 中文：染色作为实例颜色，不进入材质 key，保证大量颜色仍合批。
   surfaceFor(itemId: number, color: readonly [number, number, number]): VoxelSurfaceRef | null {
     if (!this.eligible.has(itemId)) return null;
     const part = this.partByItemId.get(itemId);

@@ -1,3 +1,4 @@
+// 中文：顶部工具栏：文件菜单、视图开关、编辑模式与编辑工具。
 import { useEffect, useRef, useState } from "react";
 import {
   Box,
@@ -157,6 +158,7 @@ export function TopToolbar(props: TopToolbarProps) {
     const closeFromKeyboard = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
       setFileMenuOpen(false);
+      // 中文：Escape 关闭菜单后把焦点还给触发按钮。
       fileMenuTriggerRef.current?.focus();
     };
     updatePlacement();
@@ -271,6 +273,7 @@ export function TopToolbar(props: TopToolbarProps) {
       {/* Editing sits in its own group next to the scene toggles rather than by
           the file commands: what it changes is what a click in the viewport
           means, which is a property of the view, not of the file. */}
+      {/* 中文：编辑模式与场景开关同组：它改的是点击语义，而不是文件内容。 */}
       <div className="toolbar-group toolbar-group--divided">
         <ToolButton title={commandTitle("编辑模式", "edit-mode")} active={props.editing} disabled={!props.hasScene || props.projectReadOnly || props.prefabEditing} onClick={props.onToggleEditing}>
           <PencilRuler size={17} /><span>编辑</span>

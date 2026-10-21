@@ -21,6 +21,8 @@
 
 import type { Orientation } from "./planImage";
 
+// 中文：斜板（物品 7）的几何与朝阳——让图片分辨率与其尺寸解耦。
+
 /** ItemID of 斜板 / `SM_PlaneType`. Its geometry is what this module encodes. */
 export const PLATE_ITEM_ID = 7;
 
@@ -55,6 +57,7 @@ export type Vec3 = [number, number, number];
  * the negative of whichever world axis the plate is thin along, which is what
  * puts the picture's visible face flush with its stated bounds.
  */
+// 中文：每种朝向下的旋转角与缩放轴映射。
 export interface PlateAim {
   rotation: Vec3;
   /** Index into the UE scale vector that carries the picture's width. */
@@ -65,6 +68,7 @@ export interface PlateAim {
   thicknessAxis: 0 | 1 | 2;
 }
 
+// 中文：三种图片朝向的旋转与缩放轴槽位。
 export const PLATE_AIM: Record<Orientation, PlateAim> = {
   "wall-yz": { rotation: [0, 0, 0], widthAxis: 1, heightAxis: 2, thicknessAxis: 0 },
   "wall-xz": { rotation: [0, 90, 0], widthAxis: 1, heightAxis: 2, thicknessAxis: 0 },
@@ -79,6 +83,7 @@ export const PLATE_AIM: Record<Orientation, PlateAim> = {
  * `width` and `height` are the tile's size in metres; because the plate's face
  * is 1x1 m at scale 1, they are the scale factors unchanged.
  */
+// 中文：单个瓦片的 UE 缩放向量；面尺寸直接等于缩放值。
 export function plateScale(orientation: Orientation, width: number, height: number, thickness = 1): Vec3 {
   const aim = PLATE_AIM[orientation];
   const scale: Vec3 = [1, 1, 1];
@@ -98,6 +103,7 @@ export function plateScale(orientation: Orientation, width: number, height: numb
  * `plateScale`, or a picture would be laid out along one pair of axes and
  * stretched along another.
  */
+// 中文：单个瓦片中心的 UE 厘米坐标；与 plateScale 的轴向必须一致。
 export function plateCentre(
   orientation: Orientation,
   originCell: { x: number; y: number; z: number },
@@ -115,6 +121,7 @@ export function plateCentre(
 }
 
 /** The world-space span, in cells, a picture of this size covers. */
+// 中文：图片在世界中占据的尺寸（格），含板厚。
 export function plateSpan(orientation: Orientation, width: number, height: number): { x: number; y: number; z: number } {
   const thickness = PLATE_THICKNESS;
   if (orientation === "wall-xz") return { x: width, y: thickness, z: height };

@@ -1,3 +1,5 @@
+// 中文：可拖拽区域盒：淡体积 + 棱线 + 六个面手柄 + 轴向尺寸标签。
+
 /**
  * The standing region box: a volume of cells you can take hold of.
  *
@@ -101,6 +103,7 @@ function labelTexture(text: string): CanvasTexture {
   return texture;
 }
 
+// 中文：区域盒 gizmo，手柄支持拾取与拖拽。
 export class RegionGizmo {
   private readonly root = new Group();
   private readonly volume: Mesh;
@@ -189,6 +192,7 @@ export class RegionGizmo {
    * targets around a rectangle that is still following the pointer are noise,
    * and there is nothing to grab them with anyway.
    */
+  // 中文：设置区域盒与高亮面；handles 为 false 时隐藏手柄。
   set(box: CellBox | null, active: RegionFace | null, hovered: RegionFace | null, handles = true): void {
     const moved = box === null || this.box === null ? box !== this.box : !boxesEqual(box, this.box);
     this.box = box === null ? null : { min: [...box.min], max: [...box.max] };
@@ -253,6 +257,7 @@ export class RegionGizmo {
    * covers `viewportHeight / (2 d tan(fov/2))` pixels, so a handle wanting
    * `HANDLE_PIXELS` of them is that many metres across.
    */
+  // 中文：按距离缩放，使手柄/标签在屏幕上的像素尺寸恒定。
   faceCamera(camera: PerspectiveCamera, viewportHeight: number): void {
     const box = this.box;
     if (!box || !this.root.visible) return;

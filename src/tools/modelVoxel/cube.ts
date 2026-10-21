@@ -22,6 +22,8 @@
 
 import { CENTIMETRES_PER_CELL } from "../imageMap/plate";
 
+// 中文：体素立方体的几何与落位：原点在底面中心，因此缩放只向上生长。
+
 /** ItemID of 结构金属块 / `SM_TileType0`, the plain full-cell cube. */
 export const CUBE_ITEM_ID = 1;
 
@@ -49,6 +51,7 @@ export const GRID_EPSILON = 1e-6;
  * Horizontally that is the box's centre; vertically it is its floor, because
  * the mesh grows upwards from its origin rather than about it.
  */
+// 中文：覆盖盒在 UE 中的厘米坐标：水平取中心，垂直取底面。
 export function boxLocation(min: Vec3, size: Vec3): Vec3 {
   return [
     (min[0] + size[0] / 2) * CENTIMETRES_PER_CELL,
@@ -58,6 +61,7 @@ export function boxLocation(min: Vec3, size: Vec3): Vec3 {
 }
 
 /** The Unreal scale for a box of this size in metres -- the size unchanged. */
+// 中文：盒子尺寸直接作为 UE 缩放值（1 缩放 = 1 米）。
 export function boxScale(size: Vec3): Vec3 {
   return [size[0], size[1], size[2]];
 }
@@ -71,6 +75,7 @@ export function boxScale(size: Vec3): Vec3 {
  * player places a block by hand. Everything else -- anything stretched, or
  * anything at a sub-metre voxel size -- has to be a mode 2 record.
  */
+// 中文：单位整格盒可写成更紧凑的 mode 1 记录，否则返回 null。
 export function gridCellFor(min: Vec3, size: Vec3): Vec3 | null {
   const cell: Vec3 = [0, 0, 0];
   for (let axis = 0; axis < 3; axis += 1) {

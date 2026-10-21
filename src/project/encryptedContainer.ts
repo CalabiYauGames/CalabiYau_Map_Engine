@@ -1,3 +1,4 @@
+// 中文：CUGC/UGCP 外层 .data 加密容器封装，兼容旧明文 ZIP。
 import {
   openArchiveEnvelope,
   sealArchiveEnvelope,
@@ -50,6 +51,7 @@ export function encryptedContainerByteLength(archiveBytes: number): number {
   return DATA_HEADER_BYTES + Math.ceil(plaintextBytes / AES_BLOCK_BYTES) * AES_BLOCK_BYTES;
 }
 
+// 中文：新文件一律走加密封装；明文 ZIP 仅在迁移旧文件时出现。
 /** New files always take this branch; the worker keeps `.data` crypto inside WASM. */
 export async function sealEncryptedContainer(
   kind: ArchiveEnvelopeKind,
@@ -69,6 +71,7 @@ export async function sealEncryptedContainer(
   }
 }
 
+// 中文：解密并校验外层信封，返回内部 ZIP 字节。
 /** Plain ZIP input is accepted only to migrate existing CUGC/UGCP files. */
 export async function openEncryptedContainer(
   kind: ArchiveEnvelopeKind,

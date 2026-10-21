@@ -13,6 +13,7 @@
  * thing without a second lookup table.
  */
 
+// 中文：单个 actor 的编辑表示——三种持久化变换模式、镜像、旋转与缩放运算。
 import type { ActorRecord } from "../api/contracts";
 import type { ActorEditSpec, ActorSpec, TransformSpec } from "../data/compileInWorker";
 import type { MapGrid } from "../data/mapGrid";
@@ -43,6 +44,7 @@ import {
   type Vector3,
 } from "./transform";
 
+// 中文：变换的三种持久化形态：网格单元、自由变换、仅位移/缩放的自由变换。
 export type EditorTransform =
   | { mode: 1; cell: Cell; rotationIndex: number }
   | { mode: 2; location: Vector3; scale: Vector3; rotation: Vector3 }
@@ -74,6 +76,7 @@ export interface TransformCapabilities {
   scale: boolean;
 }
 
+// 中文：求一组变换共同支持的旋转轴与缩放能力。
 /** Capabilities every selected record can persist at the same time. */
 export function transformCapabilities(transforms: readonly EditorTransform[]): TransformCapabilities {
   return {
@@ -95,6 +98,7 @@ export function isDefaultDyeColor(color: readonly number[] | null): boolean {
   );
 }
 
+// 中文：可编辑 actor：id、物品、变换、染色与自定义参数。
 export interface EditorActor {
   /** Source record index when >= 0; a session-local counter when negative. */
   id: number;
@@ -142,6 +146,7 @@ function colorBytes(record: ActorRecord): [number, number, number] | null {
   ];
 }
 
+// 中文：从编译后的 actor 记录还原编辑形态。
 /** Recover the authoring form without changing the record's persistence mode. */
 export function actorFromRecord(record: ActorRecord, params: readonly number[] = []): EditorActor {
   const rotation = quaternionToUeRotation(record.quaternion as Quaternion);
@@ -172,6 +177,7 @@ export interface ScenePlacement {
   scale: Vector3;
 }
 
+// 中文：把编辑变换换算为渲染用的位置、四元数与缩放。
 export function scenePlacement(transform: EditorTransform): ScenePlacement {
   if (transform.mode === 1) {
     return {
@@ -217,6 +223,7 @@ export function actorScale(transform: EditorTransform): Vector3 {
   return transform.mode === 1 ? [1, 1, 1] : [...transform.scale];
 }
 
+// 中文：把浮点缩放量化为 mode 3 的无符号 uint8 整数。
 /** The exact integer scale range encoded by mode 3's three uint8 fields. */
 export function mode3Scale(scale: readonly number[]): Vector3 {
   return [0, 1, 2].map((axis) => {
@@ -243,6 +250,7 @@ export function placedTransform(mode: PersistentTransformMode, cell: Cell, rotat
     : { mode: 3, location, scale: [1, 1, 1] };
 }
 
+// 中文：按记录模式收敛变换，避免展示无法持久化的值。
 /**
  * Apply the constraints of the record mode selected by the actor's native
  * class. A mode is never promoted by editing: the game chooses it again while
@@ -261,6 +269,7 @@ export function normalizeTransform(transform: EditorTransform): EditorTransform 
   return transform;
 }
 
+// 中文：提升为自由变换（mode 2），以便旋转或缩放。
 /** The free form of a transform, so scale and free rotation have somewhere to go. */
 export function promoteTransform(transform: EditorTransform): Extract<EditorTransform, { mode: 2 }> {
   if (transform.mode === 2) return transform;
@@ -275,6 +284,7 @@ export function promoteTransform(transform: EditorTransform): Extract<EditorTran
   };
 }
 
+// 中文：把任意变换重新表达为指定持久化模式。
 /** Re-express a transform in the persistence mode selected by its native item. */
 export function transformForMode(transform: EditorTransform, mode: PersistentTransformMode): EditorTransform {
   if (mode === 2) return promoteTransform(transform);
@@ -292,6 +302,7 @@ export function transformForMode(transform: EditorTransform, mode: PersistentTra
   };
 }
 
+// 中文：按网格步长平移，自由变换同时吸附到厘米。
 export function translateTransform(transform: EditorTransform, delta: Cell): EditorTransform {
   if (transform.mode === 1) {
     return { mode: 1, cell: [transform.cell[0] + delta[0], transform.cell[1] + delta[1], transform.cell[2] + delta[2]], rotationIndex: transform.rotationIndex };
@@ -314,6 +325,7 @@ export function moveTransformTo(transform: EditorTransform, cell: Cell): EditorT
   ]);
 }
 
+// 中文：在选区包围盒内按轴镜像布局，而非使用负缩放。
 /**
  * Move an actor to the cell reflected across one axis of a selection's bounds.
  *
@@ -333,6 +345,7 @@ export function flipTransformInCells(
   return moveTransformTo(transform, target);
 }
 
+// 中文：Item 7 斜坡的水平镜像，保持正交旋转并使用成对缓存。
 /**
  * Mirror Item 7 across Unreal's world X axis without introducing a negative scale.
  *
@@ -363,6 +376,7 @@ export function mirrorSlopeHorizontalTransform(transform: EditorTransform): Edit
   return mirrored;
 }
 
+// 中文：绕枢轴旋转四分之一圈的整数倍，并同步旋转索引/偏航角。
 /**
  * Turn an actor a quarter at a time, about a pivot cell.
  *
@@ -412,6 +426,7 @@ export function withRotation(transform: EditorTransform, rotation: Vector3): Edi
  * cannot store, so the viewport always matches the next saved-and-reloaded map.
  * -------------------------------------------------------------------------- */
 
+// 中文：按 Unreal 厘米偏移自由移动，可离开网格。
 /** Shift by an Unreal centimetre delta, off the grid if it has to. */
 export function offsetTransform(transform: EditorTransform, delta: Vector3): EditorTransform {
   if (delta.every((axis) => axis === 0)) return transform;
@@ -425,6 +440,7 @@ export function offsetTransform(transform: EditorTransform, delta: Vector3): Edi
   return { ...transform, location: moved };
 }
 
+// 中文：绕枢轴以场景四元数旋转 actor。
 /**
  * Turn an actor by an arbitrary rotation about a pivot.
  *
@@ -493,6 +509,7 @@ export function mode3ScaleResult(scale: readonly number[], factor: readonly numb
   return { scale: result, factor: effective };
 }
 
+// 中文：以枢轴为中心按各轴因子缩放。
 export function scaleTransformAbout(transform: EditorTransform, factor: Vector3, pivot: Vector3, recoverZero = true): EditorTransform {
   if (transform.mode === 1) return transform;
   const axes = [0, 1, 2] as const;
@@ -508,6 +525,7 @@ export function scaleTransformAbout(transform: EditorTransform, factor: Vector3,
   return { ...transform, location, scale };
 }
 
+// 中文：求一组变换的质心，作为旋转/缩放的枢轴。
 /** Where a group turns and scales about, in Unreal centimetres. */
 export function transformPivot(transforms: readonly EditorTransform[]): Vector3 | null {
   if (transforms.length === 0) return null;
@@ -554,6 +572,7 @@ export function actorsEqual(a: EditorActor, b: EditorActor): boolean {
     && transformsEqual(a.transform, b.transform);
 }
 
+// 中文：把 actor 限制在可建造网格内。
 /** Keep an actor inside the buildable volume, dragging a free one by its cell. */
 export function clampToGrid(transform: EditorTransform, grid: MapGrid): EditorTransform {
   const cell = actorCell(transform);
@@ -570,6 +589,7 @@ function transformSpec(transform: EditorTransform): TransformSpec {
   return { mode: 2, location: [...transform.location], scale: [...transform.scale], rotation: [...transform.rotation] };
 }
 
+// 中文：把编辑 actor 转换成写入器所需的 spec。
 /**
  * Hand one actor to the writer, with the parameter tail its item needs.
  *
@@ -599,6 +619,7 @@ export function actorSpec(actor: EditorActor, defaults?: readonly number[]): Act
   return spec;
 }
 
+// 中文：只输出与原记录不同的字段，便于保留未知字节。
 /**
  * What changed about a source actor, or null when nothing did.
  *

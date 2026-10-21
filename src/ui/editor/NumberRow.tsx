@@ -1,3 +1,4 @@
+// 中文：每个轴一个数字输入的行控件，由检查器与区域面板共用。
 import type { ChangeEvent } from "react";
 
 interface NumberRowProps {

@@ -1,3 +1,4 @@
+// 中文：加载 icon-v1 索引，图标本身由浏览器在需要时按 URL 拉取。
 import { requestJson } from "./client";
 import { failureFrom, invalid, isAbort, loaded, REVALIDATE, versionMismatch, type ArtifactResult } from "./artifact";
 import type { IconLibraryIndex } from "./contracts";
@@ -6,6 +7,7 @@ export const ICON_INDEX_URL = "/artifacts/icon-v1/index.json";
 // `entry.url` is relative to the artifact root, not to the index's own folder.
 const ARTIFACT_BASE = "/artifacts/";
 
+// 中文：ItemID / CardId 到图标 URL 的映射。
 export interface IconLibrary {
   /** Where each item or MOSA card icon is, by ItemID or CardId. */
   urlById: Map<number, string>;
@@ -22,6 +24,7 @@ export interface IconLibrary {
  * Like every other baked library this one is optional: without it the palette
  * lists the same items under the same names, just without their pictures.
  */
+// 中文：加载图标索引；缺失时仅缺少图标，不影响物品列表。
 export async function loadIconLibrary(signal?: AbortSignal): Promise<ArtifactResult<IconLibrary>> {
   try {
     const index = await requestJson<IconLibraryIndex>(ICON_INDEX_URL, REVALIDATE, signal);

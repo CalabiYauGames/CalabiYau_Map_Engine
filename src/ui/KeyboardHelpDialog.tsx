@@ -1,3 +1,4 @@
+// 中文：键位/触控操作参考面板，支持录制新键位与冲突检测。
 import { useEffect, useRef, useState } from "react";
 import { Hand, Keyboard, Pencil, RotateCcw, X } from "lucide-react";
 import {
@@ -44,6 +45,7 @@ export function KeyboardHelpDialog({ open, sections, onClose }: KeyboardHelpDial
   const inputMode = useInputInterfaceMode();
   useEffect(() => {
     if (!open) return;
+    // 中文：打开时记录原焦点并移入对话框，关闭时归还。
     returnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     dialogRef.current?.focus({ preventScroll: true });
     return () => {
@@ -56,6 +58,7 @@ export function KeyboardHelpDialog({ open, sections, onClose }: KeyboardHelpDial
     if (!open) return;
     const onKeyDown = (event: KeyboardEvent): void => {
       if (capturing) {
+        // 中文：录制中吞掉所有键事件，避免同时触发视口快捷键。
         event.preventDefault();
         event.stopImmediatePropagation();
         if (event.repeat) return;
@@ -85,6 +88,7 @@ export function KeyboardHelpDialog({ open, sections, onClose }: KeyboardHelpDial
         return;
       }
       if (event.target instanceof Node && dialogRef.current?.contains(event.target)) return;
+      // 中文：焦点逃逸时拉回对话框，防止按键落到视口。
       // A focus escape must not turn a help-page key into a viewport command.
       event.preventDefault();
       event.stopImmediatePropagation();

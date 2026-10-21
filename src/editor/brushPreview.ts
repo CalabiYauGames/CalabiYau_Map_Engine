@@ -1,3 +1,4 @@
+// 中文：笔刷放置的幽灵预览，按实际提交规则过滤并限制重建规模。
 import type { ItemParamTable } from "../data/compileInWorker";
 import type { PendingPair } from "../state/editorStore";
 import type { PersistentTransformMode } from "./actors";
@@ -13,8 +14,10 @@ import { placementPreviewActors } from "./placementPreview";
  * Larger brushes and stamps still show their complete cell outline and commit
  * every requested cell; only the expensive transient actor batch is omitted.
  */
+// 中文：每次悬停重建真实几何的预览 actor 上限。
 export const MAX_PLACEMENT_GHOST_ACTORS = 512;
 
+// 中文：超限时返回 null，让界面只绘制轮廓。
 /** Return all preview actors, or `null` when the UI should use its outline only. */
 export function placementGhostActorsOrNull<T>(actors: readonly T[]): readonly T[] | null {
   return actors.length <= MAX_PLACEMENT_GHOST_ACTORS ? actors : null;
@@ -34,6 +37,7 @@ interface PlacementBrushPreviewOptions {
   transformModeFor?: (itemId: number) => PersistentTransformMode;
 }
 
+// 中文：判断配对放置的单元是否可占用。
 /** Match the occupancy rules `EditorModel.placePair` applies to either half. */
 export function placementPairCellAvailable(
   model: EditorModel,
@@ -45,6 +49,7 @@ export function placementPairCellAvailable(
   return policy === "replace" && model.linkFor(occupant) === null;
 }
 
+// 中文：只生成模型真正会提交的放置预览。
 /** Build only the placement ghosts the model would actually commit. */
 export function placementBrushPreviewActors({
   cells,

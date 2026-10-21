@@ -1,3 +1,4 @@
+// 中文：选中模块参数弹窗：编辑自定义属性，先存本地草稿，确认后再应用。
 import { useEffect, useRef, useState } from "react";
 import { Minus, Plus, SlidersHorizontal, X } from "lucide-react";
 import type { ItemAttribute, ItemCatalogEntry } from "../../api/contracts";
@@ -417,6 +418,7 @@ export function SelectionParametersDialog(props: SelectionParametersDialogProps)
     const onKeyDown = (event: KeyboardEvent): void => {
       // F1 opens a higher modal. While it is present, its focus trap owns every
       // key (including Escape and shortcut rebinding) until it closes.
+      // 中文：快捷键帮助层打开时，由它的焦点陷阱优先处理所有按键。
       if (document.querySelector('[data-shortcut-help="true"]')) return;
       if (event.key === "Escape") {
         event.preventDefault();

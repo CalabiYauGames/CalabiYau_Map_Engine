@@ -4,6 +4,9 @@ import type { AssetLookup } from "../api/loadAssetMap";
 import type { IconLibrary } from "../api/loadIconLibrary";
 import type { ItemLookup } from "../api/loadItemCatalog";
 
+// 中文：查看器运行时仓库——加载阶段、当前地图、资源目录与图层可见性。
+
+// 中文：查看器内存状态，不持久化；每次启动由服务器重新加载。
 interface ViewerState {
   phase: ViewerPhase;
   config: ServerConfig | null;
@@ -38,8 +41,10 @@ interface ViewerState {
   setError(message: string | null): void;
 }
 
+// 中文：空指标初值，供状态栏在首次渲染前展示。
 const emptyMetrics: ViewerMetrics = { fps: 0, drawCalls: 0, triangles: 0, visibleChunks: 0, totalChunks: 0, camera: [0, 0, 0] };
 
+// 中文：查看器仓库本体，提供各字段的写入方法。
 export const useViewerStore = create<ViewerState>((set) => ({
   phase: "booting-api",
   config: null,

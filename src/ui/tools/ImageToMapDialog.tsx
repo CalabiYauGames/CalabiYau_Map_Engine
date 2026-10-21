@@ -1,3 +1,4 @@
+// 中文：图片转地图画弹窗：把图片按方块色域反解为染色方块并生成地图。
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Image as ImageIcon, RotateCcw, Upload, X } from "lucide-react";
 import type { ImportedMap } from "../../api/contracts";
@@ -55,6 +56,7 @@ const MODE_LABELS: Record<BuildMode, string> = {
 };
 
 export interface ImageToMapSubmission {
+  // 中文：生成结果与写入目标（预览/保存/覆盖）。
   batch: ActorBatch;
   target: BuildTarget;
   /** Which file the result goes to; see `tools/generatorOutput`. */
@@ -138,6 +140,7 @@ function PreviewCanvas({ plan, label }: { plan: AnyPlan | null; label: string })
 }
 
 export function ImageToMapDialog(props: ImageToMapDialogProps) {
+  // 中文：编辑图片、尺寸、方块与色差，实时预览后生成。
   const { open, onClose } = props;
   const fieldId = useId();
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -244,6 +247,7 @@ export function ImageToMapDialog(props: ImageToMapDialogProps) {
 
   useEffect(() => {
     if (!open) return;
+    // 中文：生成/加载进行中时 Escape 不关闭弹窗。
     const onKeyDown = (event: KeyboardEvent) => { if (event.key === "Escape" && working === null) onClose(); };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
@@ -256,6 +260,7 @@ export function ImageToMapDialog(props: ImageToMapDialogProps) {
       return;
     }
     let cancelled = false;
+    // 中文：取消标记防止旧采样结果覆盖新结果。
     setWorking("planning");
     const run = async (): Promise<void> => {
       try {

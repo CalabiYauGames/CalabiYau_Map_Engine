@@ -1,3 +1,4 @@
+// 中文：单指触摸仲裁：区分场景点击/拖拽与双指相机手势的首次接触。
 export interface PrimaryPointerInput {
   pointerId: number;
   clientX: number;
@@ -26,6 +27,7 @@ export type PrimaryTouchEnd =
  * scene; a later finger is then ignored by the scene rather than retroactively
  * cancelling edits that may already have landed.
  */
+// 中文：在滑动容差内保持可逆，超出后锁定为场景操作。
 export class PrimaryTouchArbiter {
   private pending: PrimaryPointerInput | null = null;
   private activePointerId: number | null = null;
@@ -75,6 +77,7 @@ export class PrimaryTouchArbiter {
   }
 
   /** The camera may claim only while the first contact is still reversible. */
+  // 中文：相机仅能在首次接触仍可逆时接管。
   claimCamera(): boolean {
     if (this.activePointerId !== null) return false;
     this.pending = null;

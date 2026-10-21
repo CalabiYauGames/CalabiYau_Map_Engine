@@ -1,3 +1,4 @@
+// 中文：只读 Actor 检查器：展示所选对象的类别、涂装与变换数据。
 import { Color } from "three";
 import type { ActorRecord, ItemCatalogEntry } from "../api/contracts";
 
@@ -38,6 +39,7 @@ function PaintRow({ actor, item }: { actor: ActorRecord; item: ItemCatalogEntry 
 }
 
 /** Read-only details for the actor selected in the rendered scene. */
+// 中文：渲染场景中当前选中 Actor 的只读详情。
 export function ActorInspector({ actor, item }: ActorInspectorProps) {
   if (!actor) return <div className="inspector-empty">未选择 Actor。</div>;
   return <section className="inspector-section">

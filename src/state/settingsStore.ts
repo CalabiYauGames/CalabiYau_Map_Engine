@@ -2,6 +2,8 @@ import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { isGpuPreference, type GpuPreference } from "../scene/gpuSupport";
 
+// 中文：查看器持久化设置仓库——相机、画质、渲染开关与自动保存。
+
 /**
  * Durable viewer preferences.
  *
@@ -10,6 +12,7 @@ import { isGpuPreference, type GpuPreference } from "../scene/gpuSupport";
  * changed through the settings page and applied to the scene controller as one
  * settings object.
  */
+// 中文：全部查看器设置字段，由设置页统一修改后整体下发给场景控制器。
 export interface ViewerSettings {
   /** Base keyboard travel speed in world units per second. The wheel overrides it live. */
   moveSpeed: number;
@@ -202,6 +205,7 @@ export interface ViewerSettings {
   autoSaveMinutes: number;
 }
 
+// 中文：全新安装时的默认设置。
 export const DEFAULT_SETTINGS: ViewerSettings = {
   moveSpeed: 28,
   boostMultiplier: 4,
@@ -230,6 +234,7 @@ export const DEFAULT_SETTINGS: ViewerSettings = {
 };
 
 /** Every numeric setting, derived so a new field cannot miss its bounds. */
+// 中文：所有数值型设置键，新增字段会自动纳入范围校验。
 export type NumericSettingKey = {
   [Key in keyof ViewerSettings]: ViewerSettings[Key] extends number ? Key : never;
 }[keyof ViewerSettings];
@@ -245,6 +250,7 @@ export type NumericSettingKey = {
  * setting is a range, and the two tables below are keyed so that neither can
  * miss a field.
  */
+// 中文：从固定备选值中取值（采样数、各向异性、自动保存间隔等）。
 export type ChoiceSettingKey = "bloomScale" | "antialiasing" | "anisotropy" | "shadowResolution" | "autoSaveMinutes";
 export type SliderSettingKey = Exclude<NumericSettingKey, ChoiceSettingKey>;
 
@@ -255,6 +261,7 @@ export interface SettingRange {
 }
 
 /** The slider bounds, which double as the guard on incoming values. */
+// 中文：滑杆边界，同时用作读入值的限幅依据。
 export const SETTING_RANGES: Record<SliderSettingKey, SettingRange> = {
   moveSpeed: { min: 0.5, max: 200, step: 0.5 },
   boostMultiplier: { min: 1, max: 12, step: 0.5 },
@@ -264,6 +271,7 @@ export const SETTING_RANGES: Record<SliderSettingKey, SettingRange> = {
 };
 
 /** What each choice setting is allowed to be; the quality lists run best first. */
+// 中文：每个枚举型设置的允许值；画质类列表按由高到低排列。
 export const SETTING_CHOICES: Record<ChoiceSettingKey, readonly number[]> = {
   bloomScale: [1, 0.5, 0.25],
   antialiasing: [8, 4, 2, 0],
@@ -320,6 +328,7 @@ function gpuPreference(value: unknown): GpuPreference {
  * blanks the viewport with no error. Range-checking once on the way in is
  * cheaper than defending every read site.
  */
+// 中文：把持久化或手改的值收敛为渲染器可接受的设置。
 export function sanitizeSettings(value: unknown): ViewerSettings {
   const raw = (typeof value === "object" && value !== null ? value : {}) as Partial<Record<keyof ViewerSettings, unknown>>;
   return {
@@ -367,6 +376,7 @@ export function sanitizeSettings(value: unknown): ViewerSettings {
  * purpose: what stands in for it here is a radiance probe rather than a trace,
  * so it reaches surfaces an SSR pass never would. See `screenSpaceReflections`.
  */
+// 中文：整体图像质量档位，对应游戏画质面板的预设。
 export type ImageQuality = "low" | "medium" | "high" | "ultra";
 
 export type QualityFields = Pick<
@@ -375,6 +385,7 @@ export type QualityFields = Pick<
   | "antialiasing" | "anisotropy" | "softParticles" | "pixelRatioCap"
 >;
 
+// 中文：四档画质预设，只覆盖查看器实际存在的画质字段。
 export const IMAGE_QUALITY_PRESETS: Record<ImageQuality, QualityFields> = {
   low: {
     shadowResolution: 0,
@@ -435,6 +446,7 @@ export const IMAGE_QUALITY_ORDER: ImageQuality[] = ["low", "medium", "high", "ul
  * kept as its own field would go on claiming 高 after any one row below it had
  * been moved.
  */
+// 中文：当前设置对应的画质档位；不匹配任何预设时返回 null（自定义）。
 export function imageQualityOf(settings: ViewerSettings): ImageQuality | null {
   return IMAGE_QUALITY_ORDER.find((tier) => {
     const preset = IMAGE_QUALITY_PRESETS[tier];
@@ -442,6 +454,7 @@ export function imageQualityOf(settings: ViewerSettings): ImageQuality | null {
   }) ?? null;
 }
 
+// 中文：判断当前设置是否仍为出厂默认值。
 export function settingsAreDefault(settings: ViewerSettings): boolean {
   const keys = Object.keys(DEFAULT_SETTINGS) as (keyof ViewerSettings)[];
   return keys.every((key) => settings[key] === DEFAULT_SETTINGS[key]);
@@ -453,6 +466,7 @@ interface SettingsState {
   reset(): void;
 }
 
+// 中文：查看器设置仓库；设置整体替换，保证场景只同步一次。
 export const useSettingsStore = create<SettingsState>()(
   persist(
     (set) => ({

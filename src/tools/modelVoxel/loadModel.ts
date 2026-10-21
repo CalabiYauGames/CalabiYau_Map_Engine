@@ -40,13 +40,17 @@ import type { Rgb } from "../imageMap/paintFormula";
 import type { ModelGeometry, SparseVoxels, SurfaceMaterial } from "./voxelize";
 import { MAX_GRID_VOXELS, type UpAxis } from "./planModel";
 
+// 中文：模型文件读取——把 glTF/OBJ/STL/FBX/PLY/`.vox` 解析为体素器可用的数组。
+
 /** What every loader here can read, as lower-case extensions. */
+// 中文：支持的模型格式扩展名。
 export const MODEL_EXTENSIONS = ["glb", "gltf", "obj", "stl", "fbx", "ply", "vox"] as const;
 
 /** A ZIP is a transport for a model and its sidecar buffers, materials and textures. */
 export const MODEL_ARCHIVE_EXTENSION = "zip";
 
 /** Files a supported model may reference and therefore need in one selection. */
+// 中文：模型及其附属文件（缓冲区、材质、贴图）的扩展名列表。
 export const MODEL_SIDECAR_EXTENSIONS = [
   "bin", "mtl", "png", "jpg", "jpeg", "webp", "bmp", "gif", "tif", "tiff", "tga",
 ] as const;
@@ -87,6 +91,7 @@ export const MAX_VOX_CHUNKS = 65_536;
 /** Textures are decoded once and sampled per voxel, so oversized ones only cost memory. */
 const MAX_TEXTURE_EDGE = 2048;
 
+// 中文：载入结果：三角形或稀疏体素、材质、尺寸与资源统计。
 export interface LoadedModel {
   name: string;
   /** Triangles in the file's own space, or null for a voxel model. */
@@ -346,6 +351,7 @@ function zip64Value(
 }
 
 /** Parse and bound the central directory before any output buffer is allocated. */
+// 中文：读取 ZIP 中央目录，校验并返回安全路径下的条目。
 export function inspectModelArchive(compressed: Uint8Array): ZipEntry[] {
   if (compressed.byteLength > MAX_ARCHIVE_COMPRESSED_BYTES) {
     throw new Error(`压缩包超过 ${(MAX_ARCHIVE_COMPRESSED_BYTES / 1_048_576).toLocaleString()} MB，已停止导入。`);
@@ -438,6 +444,7 @@ export function inspectModelArchive(compressed: Uint8Array): ZipEntry[] {
   return entries;
 }
 
+// 中文：解压 ZIP 条目并展开其中引用的模型与附属文件。
 async function unzipSource(source: ModelSource): Promise<ModelSource[]> {
   let files: Record<string, Uint8Array<ArrayBuffer>>;
   let entries: ZipEntry[];
@@ -517,6 +524,7 @@ async function expandSources(files: readonly File[]): Promise<ModelSource[]> {
   return expanded;
 }
 
+// 中文：模型加载期的资源解析器，负责资源路径查找与对象 URL 管理。
 class ModelResources {
   readonly used = new Set<string>();
   readonly missing = new Set<string>();
@@ -864,6 +872,7 @@ function voxFailure(detail: string): never {
  * parsed XYZI arrays is too late for a hostile file made from millions of tiny
  * chunks. This pass bounds both dimensions and validates offsets first.
  */
+// 中文：读取 MagicaVoxel 文件结构体，统计块数与体素总数。
 export function inspectVoxSource(buffer: ArrayBuffer): { chunks: number; sourceVoxels: number } {
   if (buffer.byteLength < 8) return voxFailure("文件头被截断。");
   const bytes = new Uint8Array(buffer);
@@ -928,6 +937,7 @@ export function boundedVoxSourceCount(byteLengths: readonly number[]): number {
   return total;
 }
 
+// 中文：将 XYZI 块展开为坐标与颜色数组。
 function readVoxChunks(chunks: VoxChunk[]): SparseVoxels {
   const usable = chunks.filter((chunk) => chunk?.data && chunk.size);
   if (usable.length === 0) throw new Error("这个 .vox 文件里没有体素数据。");
@@ -998,6 +1008,7 @@ function trackedLoadingManager(resources: ModelResources): { manager: LoadingMan
   };
 }
 
+// 中文：解析模型主文件（网格或 .vox），返回统一的载入结果。
 async function parseScene(
   extension: string,
   source: ModelSource,
@@ -1068,6 +1079,7 @@ async function parseScene(
  * "Unexpected token < in JSON" for a mislabelled file, which tells a user
  * nothing they can act on.
  */
+// 中文：载入一组用户选择的文件（可含 ZIP），选出主模型并解析。
 export async function loadModelFiles(files: readonly File[]): Promise<LoadedModel> {
   if (files.length === 0) throw new Error("没有选择模型文件。");
   const sources = await expandSources(files);
@@ -1145,6 +1157,7 @@ export async function loadModelFiles(files: readonly File[]): Promise<LoadedMode
 }
 
 /** Backward-compatible convenience for callers that truly have one file. */
+// 中文：载入单个模型文件的便捷入口。
 export async function loadModelFile(file: File): Promise<LoadedModel> {
   if (!isModelSourceFileName(file.name)) {
     const extension = extensionOf(file.name);

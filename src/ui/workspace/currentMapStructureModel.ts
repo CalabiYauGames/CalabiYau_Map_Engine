@@ -1,3 +1,4 @@
+// 中文：当前地图结构的节点模型：把工程快照扁平化为可分组、惰性展开的树。
 import {
   prefabTemplateObjects,
   type ActorRecord,

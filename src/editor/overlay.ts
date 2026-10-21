@@ -14,9 +14,11 @@
  * editor actor.
  */
 
+// 中文：把编辑后的 actor 编码成 UGCA/2 覆盖缓冲，复用渲染解码路径。
 import { UGCA_HEADER_SIZE, UGCA_RECORD_STRIDE, UGCA_COLOR_OFFSET, UGCA_FLAG_HAS_COLOR } from "../data/ActorRecordReader";
 import { scenePlacement, type EditorActor } from "./actors";
 
+// 中文：覆盖缓冲及其并行的编辑器 id / 参数表。
 export interface OverlayArtifact {
   buffer: ArrayBuffer;
   /** Editor ids, indexed by the record index the decoder reports. */
@@ -32,6 +34,7 @@ export interface OverlayArtifact {
   params: number[][];
 }
 
+// 中文：编码覆盖 actor；记录顺序即解码后的 id 索引。
 export function encodeOverlay(actors: readonly EditorActor[]): OverlayArtifact {
   const out = new ArrayBuffer(UGCA_HEADER_SIZE + actors.length * UGCA_RECORD_STRIDE);
   const view = new DataView(out);

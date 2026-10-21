@@ -1,3 +1,4 @@
+// 中文：工作区记住的相机视角（按文件键持久化，重命名/移动时同步改键）。
 import { isCameraPose, type CameraPose } from "../../scene/camera/frameBounds";
 import type { PathChange } from "../../fs/mapRoots";
 import { remapIdThrough } from "./treeSelection";
@@ -24,6 +25,7 @@ export const CAMERA_VIEW_MEMORY = 32;
 
 /** Remember one view, dropping the oldest once the record is full. */
 export function rememberCameraView(views: CameraViews, key: string, pose: CameraPose): CameraViews {
+  // 中文：只保留最近 32 条，超出后丢最旧的一条。
   const kept = Object.entries(views)
     .filter(([current]) => current !== key)
     .slice(-(CAMERA_VIEW_MEMORY - 1));

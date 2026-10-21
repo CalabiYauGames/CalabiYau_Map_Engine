@@ -1,3 +1,4 @@
+// 中文：加载 assets-v1.json，把烘焙的材质/网格描述整理成可渲染的表面参数。
 import { requestJson } from "./client";
 import { failureFrom, invalid, isAbort, loaded, REVALIDATE, versionMismatch, type ArtifactResult } from "./artifact";
 import type { AssetMap, MeshPlacement, PartAnimation, PartFlame, PartWater } from "./contracts";
@@ -5,17 +6,21 @@ import type { AssetMap, MeshPlacement, PartAnimation, PartFlame, PartWater } fro
 export const ASSET_MAP_URL = "/artifacts/assets-v1.json";
 
 /** The shared placeholder box, used for any item with no resolved geometry. */
+// 中文：无可用几何时统一使用的占位方块键。
 export const PLACEHOLDER_ASSET_KEY = "";
 
 /** How a part's own material wants the surface drawn. */
+// 中文：表面混合方式，决定渲染顺序与是否遮挡实体。
 export type SurfaceMode = "opaque" | "masked" | "translucent" | "additive";
 
 /** Modes the renderer must draw after, and without occluding, solid geometry. */
+// 中文：半透明与叠加模式需在实体之后绘制且不遮挡。
 export function isBlended(mode: SurfaceMode): boolean {
   return mode === "translucent" || mode === "additive";
 }
 
 /** One drawable piece of an item: its geometry, how it blends, what it samples. */
+// 中文：一个可绘制部件的几何、混合方式与采样贴图。
 export interface AssetPart {
   assetKey: string;
   /**
@@ -98,6 +103,7 @@ export interface AssetPart {
  * additive blend, the two-sided skirt -- is an ordinary surface and is already
  * carried by the fields above.
  */
+// 中文：危险体表面（M_UGC_Flame）的色带、渐变与流动参数。
 export interface SurfaceFlame {
   ramp: [number, number, number][];
   /** Scale then offset, applied to the mesh's own V. */
@@ -118,6 +124,7 @@ export interface SurfaceFlame {
  * there rather than moved because it is what makes the texture library bake it
  * and the batch bind it; the shader reads `water` and knows better.
  */
+// 中文：水面表面（M_UGC_Water）的颜色、焦散与平铺参数。
 export interface SurfaceWater {
   color: [number, number, number];
   wave: [number, number, number];
@@ -126,6 +133,7 @@ export interface SurfaceWater {
 }
 
 /** `PartAnimation` with its spin and velocity moved into the scene's axes. */
+// 中文：已转换到场景坐标系的粒子动画参数。
 export interface SurfaceAnimation {
   lifetime: number;
   /**
@@ -156,8 +164,10 @@ export interface SurfaceAnimation {
  * is the one in `tools/map_baker/coordinate_system.py`: X mirrors, and Y and Z
  * trade places.
  */
+// 中文：Unreal 厘米到场景米的比例。
 const CENTIMETRES_TO_SCENE = 0.01;
 
+// 中文：把 Unreal 速度向量转换到场景轴向并换算单位。
 function unrealVelocityToScene(velocity: readonly number[]): [number, number, number] {
   return [-velocity[0] * CENTIMETRES_TO_SCENE, velocity[2] * CENTIMETRES_TO_SCENE, -velocity[1] * CENTIMETRES_TO_SCENE];
 }
@@ -170,10 +180,12 @@ function unrealVelocityToScene(velocity: readonly number[]): [number, number, nu
  * clockwise in a right-handed one only if the sign is flipped back. Skipping
  * that leaves every spinning effect turning the wrong way.
  */
+// 中文：角速度是赝向量，镜像坐标时需额外取反。
 function unrealSpinToScene(spin: readonly number[]): [number, number, number] {
   return [spin[0], -spin[2], spin[1]];
 }
 
+// 中文：校验并转换粒子动画，寿命无效时视为静止。
 function animationOf(animation: PartAnimation | null | undefined): SurfaceAnimation | null {
   if (!animation || !(animation.lifetime > 0)) return null;
   const curve = <T,>(value: unknown): T[] => (Array.isArray(value) ? (value as T[]) : []);
@@ -190,6 +202,7 @@ function animationOf(animation: PartAnimation | null | undefined): SurfaceAnimat
 }
 
 
+// 中文：ItemID 到可绘制部件列表的查找表。
 export interface AssetLookup {
   /**
    * The parts to draw per ItemID.
@@ -210,6 +223,7 @@ export interface AssetLookup {
  * collapse. Anything unrecognised is drawn solid: a surface in the wrong place
  * is easier to see and to report than one that silently vanished.
  */
+// 中文：Unreal 混合模式到查看器可用模式的映射。
 const SURFACE_MODES: Record<string, SurfaceMode> = {
   BLEND_Opaque: "opaque",
   BLEND_Masked: "masked",
@@ -219,6 +233,7 @@ const SURFACE_MODES: Record<string, SurfaceMode> = {
 };
 
 /** Unreal's own default `OpacityMaskClipValue`, for an artifact that omits it. */
+// 中文：烘焙产物缺省时的遮罩裁剪阈值。
 const DEFAULT_ALPHA_TEST = 0.3333;
 
 const WHITE: [number, number, number] = [1, 1, 1];
@@ -245,6 +260,7 @@ const WHITE: [number, number, number] = [1, 1, 1];
  * colour towards grey, which costs exactly the hue that tells a red damage zone
  * from a blue checkpoint.
  */
+// 中文：压缩高于白色的 HDR 颜色，保留亮度次序同时避免过曝。
 export function compressHighlight(rgb: [number, number, number]): [number, number, number] {
   const peak = Math.max(rgb[0], rgb[1], rgb[2]);
   if (!(peak > 1)) return rgb;
@@ -265,9 +281,11 @@ export function compressHighlight(rgb: [number, number, number]): [number, numbe
  * into an opaque white ball twenty metres across. None of them is meant to hide
  * what it encloses, so the constant is capped rather than trusted.
  */
+// 中文：无贴图半透明表面的不透明度上限，避免透明标记变成实心块。
 const UNTEXTURED_BLEND_CEILING = 0.4;
 
 /** What `M_UGC_Water` tiles its caustics over when a part states nothing. */
+// 中文：水面材质未给出时的默认平铺米数。
 const DEFAULT_WATER_TILE = 4;
 
 /**
@@ -285,6 +303,7 @@ const DEFAULT_WATER_TILE = 4;
  * from across the map. What makes these different is that they are a closed
  * sphere drawn around their own actor, and this mesh is the map's only one.
  */
+// 中文：防御塔攻击范围球的网格名，按网格而非尺寸识别。
 const RANGE_SPHERE_MESH = "SM_Sphere_1M_60x32";
 /**
  * Full strength within the first distance, gone by the second -- in radii.
@@ -301,6 +320,7 @@ const RANGE_SPHERE_MESH = "SM_Sphere_1M_60x32";
  * the camera, because its far side is past the threshold before its near side
  * has reached it.
  */
+// 中文：范围球的淡出区间，以自身半径为界。
 const RANGE_FADE: [number, number] = [10, 28];
 /**
  * How solid one is allowed to be at its brightest.
@@ -309,9 +329,11 @@ const RANGE_FADE: [number, number] = [10, 28];
  * value: a readout should be legible through, and two of these overlap wherever
  * a builder puts two towers near each other.
  */
+// 中文：范围球最亮时允许的不透明度，保持通透可读。
 const RANGE_VOLUME_OPACITY = 0.22;
 
 /** Character meshes authored as flat team-colour silhouettes. */
+// 中文：以纯色剪影绘制的角色网格。
 const CHARACTER_SILHOUETTE_MESHES = new Set([
   "/Game/PaperMan/Effects/Meshes/MS_KokonaShiki_S206.MS_KokonaShiki_S206",
   "/Game/PaperMan/Effects/Meshes/SM_Kanami_WZ_001.SM_Kanami_WZ_001",
@@ -325,8 +347,10 @@ const CHARACTER_SILHOUETTE_MESHES = new Set([
  * exception on the stable item id rather than exempting that mesh everywhere it
  * might be reused by a genuinely physical prefab.
  */
+// 中文：仅含特效、不应作为可搭建表面的物品 ID。
 const NON_BLOCKING_PLACEMENT_ITEM_IDS = new Set([86]);
 
+// 中文：安全读取二元数值数组，非法时用默认值。
 function pair(value: unknown, fallback: [number, number]): [number, number] {
   return Array.isArray(value) && value.length >= 2 && value.slice(0, 2).every((part) => Number.isFinite(part))
     ? [Number(value[0]), Number(value[1])]
@@ -334,6 +358,7 @@ function pair(value: unknown, fallback: [number, number]): [number, number] {
 }
 
 /** One linear RGB triple, or null for anything that is not three numbers. */
+// 中文：安全读取三元数值数组，非法时返回 null。
 function triple(value: unknown): [number, number, number] | null {
   return Array.isArray(value) && value.length >= 3 && value.slice(0, 3).every((part) => Number.isFinite(part))
     ? [Number(value[0]), Number(value[1]), Number(value[2])]
@@ -350,6 +375,7 @@ function triple(value: unknown): [number, number, number] | null {
  * surface that is nearly all reflection and would erase the pane here. So a
  * lit part keeps white and lets the diffuse and the actor's paint speak.
  */
+// 中文：仅无光照材质应用染色，其他保持白色，由贴图与玩家颜色决定。
 function tintOf(part: MeshPlacement, unlit: boolean): [number, number, number] {
   const tint = part.tint;
   if (!unlit || !Array.isArray(tint) || tint.length < 3 || !tint.slice(0, 3).every((part) => Number.isFinite(part))) {
@@ -367,6 +393,7 @@ function tintOf(part: MeshPlacement, unlit: boolean): [number, number, number] {
  * through unvalidated beyond being finite, because `[0, 0]` is exactly what the
  * flat inner cube publishes and means "no falloff".
  */
+// 中文：校验并转换火焰（危险体）材质参数，色带不完整时置空。
 function flameOf(flame: PartFlame | null | undefined): SurfaceFlame | null {
   if (!flame) return null;
   const stops = (Array.isArray(flame.ramp) ? flame.ramp : []).map(triple);
@@ -392,6 +419,7 @@ function flameOf(flame: PartFlame | null | undefined): SurfaceFlame | null {
  * which is far closer than the alternative. A tiling of zero would collapse the
  * map to one texel, so it falls back to the master's own four metres.
  */
+// 中文：校验并转换水面材质参数，缺少颜色时视为普通表面。
 function waterOf(water: PartWater | null | undefined): SurfaceWater | null {
   const colour = triple(water?.color);
   if (!water || !colour) return null;
@@ -404,6 +432,7 @@ function waterOf(water: PartWater | null | undefined): SurfaceWater | null {
   };
 }
 
+// 中文：把一个烘焙网格放置条目转换成渲染用的表面部件。
 function surfaceOf(part: MeshPlacement, itemId: number): AssetPart {
   const mode = SURFACE_MODES[part.blendMode] ?? "opaque";
   const unlit = part.unlit === true;
@@ -468,6 +497,7 @@ function surfaceOf(part: MeshPlacement, itemId: number): AssetPart {
   };
 }
 
+// 中文：按 ItemID 汇总所有可绘制部件，忽略占位键。
 export function buildAssetLookup(map: AssetMap): AssetLookup {
   const partsByItemId = new Map<number, AssetPart[]>();
   for (const item of map.items) {
@@ -494,6 +524,7 @@ export function buildAssetLookup(map: AssetMap): AssetLookup {
  * supported: every item then falls back to the placeholder box. It must never
  * fail a scene load.
  */
+// 中文：加载资源映射；缺失时全部回退到占位方块，绝不阻断场景加载。
 export async function loadAssetMap(signal?: AbortSignal): Promise<ArtifactResult<AssetLookup>> {
   try {
     const map = await requestJson<AssetMap>(ASSET_MAP_URL, REVALIDATE, signal);

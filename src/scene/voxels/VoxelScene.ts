@@ -1,3 +1,4 @@
+// 中文：体素场景运行时：Worker 网格生成 → 上传 GPU 页的调度桥梁。
 import { Group, type Material, type Ray, type Scene } from "three";
 import type { MapGrid } from "../../data/mapGrid";
 import type { EditorActor } from "../../editor/actors";
@@ -29,6 +30,7 @@ export const DEFAULT_VOXEL_UPLOAD_BACKLOG_LIMIT = 16 * 1024 * 1024;
 const VOXEL_STALE_RECOVERY_RETRY_BASE_MS = 50;
 const VOXEL_STALE_RECOVERY_RETRY_MAX_MS = 1000;
 
+// 中文：体素场景选项：材质工厂、Worker 工厂与每帧预算。
 export interface VoxelSceneOptions {
   readonly session?: number;
   readonly materialFactory: (assetKey: string, materialKey: string) => Material;
@@ -43,6 +45,7 @@ function cancelled(error: unknown): boolean {
 }
 
 /** Runtime bridge from editable voxel cells to revision-gated Worker and GPU pages. */
+// 中文：连接可编辑体素单元与带版本门控的 Worker/GPU 页。
 export class VoxelScene {
   readonly world: VoxelChunkWorld;
   readonly group = new Group();
@@ -251,6 +254,7 @@ export class VoxelScene {
   }
 
   /** Replace model overrides and remesh only chunks whose final cells changed. */
+  // 中文：重建编辑覆盖数据，仅重网格化最终单元发生变化的块。
   resetEdits(overlayActors: readonly EditorActor[], hiddenSourceRecords: Iterable<number>): void {
     this.schedule(this.world.resetEdits(overlayActors, hiddenSourceRecords));
   }
@@ -261,6 +265,7 @@ export class VoxelScene {
   }
 
   /** Build a bounded number of snapshots and upload a bounded number of bytes. */
+  // 中文：每帧限制快照生成数与上传字节数，避免卡顿。
   flushFrame(): VoxelMeshFlushResult {
     this.startSnapshots(this.snapshotsPerFrame);
     const result = this.arena.flush();
@@ -269,6 +274,7 @@ export class VoxelScene {
     return result;
   }
 
+  // 中文：对体素占用网格做 DDA 射线步进。
   raycast(ray: Ray, maxDistance = Number.POSITIVE_INFINITY): GridRayHit | null {
     return raycastCellGrid(
       this.world.occupancy,

@@ -1,3 +1,5 @@
+// 中文：远处反射衰减——用环境探针代替屏幕空间反射时的距离补偿。
+
 /**
  * How far a reflection reaches.
  *
@@ -35,10 +37,12 @@
  * numbers can move without recompiling the map's eighty-odd materials.
  */
 
+// 中文：反射完整保留的近距阈值（场景米）与退化为纯光泽的远距阈值。
 /** Scene metres within which a surface reflects its surroundings in full. */
 const REFLECTION_NEAR = 6;
 /** Scene metres beyond which what is left is a plain sheen. */
 const REFLECTION_FAR = 26;
+// 中文：共享 uniform 单例，修改数值无需重编材质。
 export const reflectionRangeUniforms = {
   reflectionNear: { value: REFLECTION_NEAR },
   reflectionFar: { value: REFLECTION_FAR },
@@ -57,6 +61,7 @@ export const reflectionRangeUniforms = {
  * zero, so a surface keeps every bit of the light it had and loses only the
  * picture in it.
  */
+// 中文：开关反射；关闭时近远阈值归零，使表面只剩无图像的环境光照。
 export function setReflectionsEnabled(enabled: boolean): void {
   reflectionRangeUniforms.reflectionNear.value = enabled ? REFLECTION_NEAR : 0;
   reflectionRangeUniforms.reflectionFar.value = enabled ? REFLECTION_FAR : 0.0001;
@@ -87,6 +92,7 @@ const REFLECTION_UNIFORMS = /* glsl */ `
  * at `onBeforeCompile` without expanding anything -- see `expandChunk` for what
  * the other case costs.
  */
+// 中文：片元补丁锚点：在光照合成阶段替换，仅作用于 radiance 而非总镜面项。
 export const REFLECTION_ANCHOR = "#include <lights_fragment_maps>";
 
 const REFLECTION_FRAGMENT = /* glsl */ `
@@ -118,6 +124,7 @@ const REFLECTION_FRAGMENT = /* glsl */ `
  * `applySurfaceVaryings` first -- every lit surface here already does, for the
  * fog and the cascades.
  */
+// 中文：向材质注入反射距离衰减；依赖 vSurfaceDepth（需先应用表面 varying）。
 export function applyReflectionRange(shader: { fragmentShader: string }): void {
   shader.fragmentShader = shader.fragmentShader
     .replace("void main() {", REFLECTION_UNIFORMS + "\nvoid main() {")

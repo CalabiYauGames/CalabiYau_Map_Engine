@@ -1,3 +1,5 @@
+// 中文：探测浏览器是否使用硬件 GPU 渲染，并给出可读的诊断结论。
+
 /**
  * Whether this browser will draw with the GPU, and what to say when it will not.
  *
@@ -14,6 +16,7 @@
  * flag is not set but the adapter is plainly a software one.
  */
 
+// 中文：GPU 状态：硬加速 / 软件光栅器回退 / 无 WebGL2。
 export type GpuStatus =
   /** A real adapter is drawing. */
   | "hardware"
@@ -112,6 +115,7 @@ function releaseContext(gl: WebGL2RenderingContext): void {
  * library decides which cooked formats to decompress while the viewport is
  * still empty -- so they cannot borrow the renderer's own context.
  */
+// 中文：用一次性上下文执行能力检测，用完立即释放以免占用上下文名额。
 export function withProbeContext<T>(
   read: (gl: WebGL2RenderingContext) => T,
   fallback: T,
@@ -150,6 +154,7 @@ function classifyAdapter(adapter: string | null, caveat: boolean): GpuReport {
 }
 
 /** Inspect the context that is actually attached to a live renderer. */
+// 中文：根据真实渲染器上下文判断当前是否软件渲染。
 export function gpuReportFromContext(gl: WebGLRenderingContext | WebGL2RenderingContext): GpuReport {
   return classifyAdapter(readAdapter(gl), false);
 }
@@ -181,6 +186,7 @@ const cached = new Map<GpuPreference, GpuReport>();
  * policy is resolved when its context is created. Each policy is therefore
  * probed once and cached independently.
  */
+// 中文：每种 GPU 偏好只探测一次并缓存结果。
 export function gpuReport(powerPreference: GpuPreference = "high-performance"): GpuReport {
   const known = cached.get(powerPreference);
   if (known) return known;

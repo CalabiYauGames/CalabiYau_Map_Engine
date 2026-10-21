@@ -1,3 +1,4 @@
+// 中文：选中物件检查器：显示并编辑位置、旋转、缩放、涂装与连接关系。
 import { Axis3d, ClipboardCopy, Copy, Crosshair, FlipHorizontal2, FlipVertical2, Link2, Link2Off, RotateCcw, RotateCw, Trash2, X } from "lucide-react";
 import type { ItemCatalogEntry } from "../../api/contracts";
 import {
@@ -84,6 +85,7 @@ export function SelectionInspector(props: SelectionInspectorProps) {
   }
 
   const persistentTransforms = actors.map((actor) => transformForMode(actor.transform, props.transformModeFor(actor)));
+  // 中文：多选时只给批量操作，避免展示单个物件的数值误导用户。
   const canRotateYaw = transformCapabilities(persistentTransforms).rotateAxes[1];
   const cells = persistentTransforms.map(actorCell);
   const canFlip = ([0, 1, 2] as const).map((axis) =>

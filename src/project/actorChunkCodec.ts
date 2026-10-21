@@ -1,5 +1,7 @@
+// 中文：Actor 分块二进制编解码（V1 小端格式），含配额与结构校验。
 import type { ActorRecord, ActorTransformCapabilities } from "./model";
 
+// 中文：分块魔数，刻意与旧版 JSON 原型区分，避免误读。
 /** `CYACTR\0\n`: deliberately impossible to confuse with the former JSON prototype. */
 export const ACTOR_CHUNK_MAGIC = Uint8Array.of(0x43, 0x59, 0x41, 0x43, 0x54, 0x52, 0x00, 0x0a);
 export const ACTOR_CHUNK_BINARY_VERSION = 1 as const;
@@ -23,6 +25,7 @@ const CAPABILITIES_KNOWN = CAP_TRANSLATE | CAP_ROTATE_X | CAP_ROTATE_Y | CAP_ROT
 
 export type ActorChunkCodecErrorKind = "malformed" | "quota";
 
+// 中文：编解码错误，区分格式损坏（malformed）与超配额（quota）。
 export class ActorChunkCodecError extends Error {
   constructor(readonly kind: ActorChunkCodecErrorKind, message: string, options?: ErrorOptions) {
     super(message, options);
@@ -30,6 +33,7 @@ export class ActorChunkCodecError extends Error {
   }
 }
 
+// 中文：单块解码/编码的资源上限，全部必须为正的安全整数。
 export interface ActorChunkCodecLimits {
   readonly maxActors: number;
   readonly maxBytes: number;
@@ -350,6 +354,7 @@ function decodeActor(reader: Reader, index: number, limits: Required<ActorChunkC
   };
 }
 
+// 中文：输出确定性的小端 V1 Actor 分块字节。
 /** Encode a deterministic, little-endian V1 Actor chunk. */
 export function encodeActorChunk(
   chunkIndex: number,
@@ -373,6 +378,7 @@ export function encodeActorChunk(
   return writer.finish();
 }
 
+// 中文：只接受精确的 V1 二进制语法，旧 JSON 字节会被拒绝。
 /** Decode only the exact V1 binary grammar; legacy JSON bytes are intentionally not accepted. */
 export function decodeActorChunk(
   bytes: Uint8Array,

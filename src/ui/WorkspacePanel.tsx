@@ -1,3 +1,4 @@
+// 中文：工作区侧栏：已打开地图列表 + 本地文件树（新建/重命名/移动/删除）。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronDown,
@@ -385,6 +386,7 @@ export function WorkspacePanel(props: WorkspacePanelProps) {
       const browsable = sorted.filter((root) => root.available && root.directoryId);
       // A first-run workspace has nothing unfolded; open the default root so the
       // panel is useful before the user has expanded anything.
+      // 中文：首次使用时自动展开默认根目录，避免面板空着。
       if (expandedRef.current.length === 0 && browsable[0]) onToggleExpanded(rootPathKey(browsable[0]), true);
       const wanted = expandedRef.current.length === 0 ? browsable.slice(0, 1) : browsable.filter((root) => expandedRef.current.includes(rootPathKey(root)));
       await Promise.all(wanted.map((root) => loadDirectory(rootPathKey(root), root.directoryId as string)));
@@ -580,6 +582,7 @@ export function WorkspacePanel(props: WorkspacePanelProps) {
     // A plain click on a folder is also how it is unfolded; with a modifier it
     // is only a selection gesture, and folding rows away mid-range-select would
     // move everything the range was measured against.
+    // 中文：无修饰键点击文件夹会同时展开/折叠；带修饰键时只做选择。
     if (node.kind === "directory" && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
       toggleDirectory(pathKeyForEntryId(node.id), node.id);
     }
@@ -640,6 +643,7 @@ export function WorkspacePanel(props: WorkspacePanelProps) {
     // Every branch that acts stops the event: the editor's own Delete, copy and
     // paste live on `window`, and a file tree that also deletes blocks from the
     // open map would be a surprising place to press Delete.
+    // 中文：所有命令都阻止冒泡，避免触发编辑器全局的删除/复制快捷键。
     if (matches("tree-rename") && single && !single.isRoot) {
       event.preventDefault();
       event.stopPropagation();
@@ -811,6 +815,7 @@ export function WorkspacePanel(props: WorkspacePanelProps) {
 
   return <aside className="workspace-panel workspace-panel--maps" style={{ width: props.width }} ref={panelRef} aria-label="工作区">
     {fileAccessMode === "picker" ? <section className="workspace-section workspace-section--mobile-files">
+      {/* 中文：移动端无目录句柄，只提供系统文件选择器入口。 */}
       <h3>系统文件</h3>
       <div className="workspace-mobile-files">
         <FileInput size={24} aria-hidden="true" />

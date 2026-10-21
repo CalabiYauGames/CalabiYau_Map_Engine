@@ -1,3 +1,4 @@
+// 中文：加载 mesh-v1 烘焙的 glTF 几何库，并按 assetKey 建立索引。
 import { BufferAttribute, BufferGeometry, Mesh } from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { requestBuffer, requestJson } from "./client";
@@ -9,6 +10,7 @@ export const MESH_INDEX_URL = "/artifacts/mesh-v1/index.json";
 // `index.url` is relative to the artifact root, not to the index's own folder.
 const ARTIFACT_BASE = "/artifacts/";
 
+// 中文：assetKey 到几何体的查找表及全库三角形总数。
 export interface MeshLibrary {
   geometryByAssetKey: Map<string, BufferGeometry>;
   triangleCount: number;
@@ -26,6 +28,7 @@ export interface MeshLibrary {
  * costs it one texel of its own texture and leaves every other asset's
  * coordinates intact.
  */
+// 中文：补齐批渲染所需的属性：算法线与缺失的 UV。
 function conformAttributes(geometry: BufferGeometry): BufferGeometry {
   geometry.computeVertexNormals();
   if (!geometry.hasAttribute("uv")) {
@@ -41,6 +44,7 @@ function conformAttributes(geometry: BufferGeometry): BufferGeometry {
  * The library holds one named mesh per asset key, already in the scene's
  * coordinate system.
  */
+// 中文：下载并校验 glTF 载荷，解析后按 assetKey 提供几何。
 export async function loadMeshLibrary(signal?: AbortSignal): Promise<ArtifactResult<MeshLibrary>> {
   try {
     const index = await requestJson<MeshLibraryIndex>(MESH_INDEX_URL, REVALIDATE, signal);

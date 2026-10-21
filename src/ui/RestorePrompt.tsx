@@ -1,3 +1,4 @@
+// 中文：刷新后恢复地图/未保存项目的引导条，恢复需用户点击授权。
 import { FolderOpen, RotateCcw, X } from "lucide-react";
 
 interface RestorePromptProps {

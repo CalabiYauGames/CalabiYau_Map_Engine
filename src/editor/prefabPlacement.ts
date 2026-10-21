@@ -1,3 +1,4 @@
+// 中文：预制体放置的解析、边界/重叠校验、幽灵预览与提交计划。
 import {
   actorCell,
   actorLocation,
@@ -17,6 +18,7 @@ import {
   type ResolvedPrefabDefinition,
 } from "../project/model";
 
+// 中文：放置失败原因码。
 export type PrefabPlacementIssueCode =
   | "PREFAB_PLACEMENT_DEFINITION_NOT_FOUND"
   | "PREFAB_PLACEMENT_INVALID_TARGET"
@@ -25,17 +27,20 @@ export type PrefabPlacementIssueCode =
   | "PREFAB_PLACEMENT_OUT_OF_BOUNDS"
   | "PREFAB_PLACEMENT_OVERLAP";
 
+// 中文：一条放置诊断。
 export interface PrefabPlacementIssue {
   readonly code: PrefabPlacementIssueCode;
   readonly message: string;
   readonly details?: Readonly<Record<string, unknown>>;
 }
 
+// 中文：放置足迹的单元包围盒。
 export interface PrefabPlacementCellBounds {
   readonly min: Cell;
   readonly max: Cell;
 }
 
+// 中文：预制体放置请求。
 export interface PrefabPlacementRequest {
   readonly definitionId: string;
   readonly targetCell: Cell;
@@ -43,6 +48,7 @@ export interface PrefabPlacementRequest {
   readonly yawQuarterTurns?: number;
 }
 
+// 中文：可直接提交的放置计划。
 /**
  * Complete, side-effect-free candidate used by both the ghost and commit path.
  * Commit only when `valid`, passing `transform` unchanged to
@@ -69,6 +75,7 @@ export interface PrefabPlacementPlan {
 }
 
 /** Definition/yaw work shared by every hovered cell during one placement session. */
+// 中文：与悬停单元无关的预制体预处理结果。
 export interface PreparedPrefabPlacement {
   readonly projectRevision: number;
   readonly definitionId: string;
@@ -92,6 +99,7 @@ export interface PreparedPrefabPlacement {
   readonly blockers: readonly PrefabPlacementIssue[];
 }
 
+// 中文：预览诊断的细化选项。
 export interface PrefabPlacementPreviewOptions {
   /** Stop retaining exact footprint cells after this many; bounds remain exact. */
   readonly detailedCellLimit?: number;
@@ -100,6 +108,7 @@ export interface PrefabPlacementPreviewOptions {
 }
 
 /** Lightweight hover plan: render `ghostActors` once, then move it by `ghostTranslation`. */
+// 中文：幽灵预览计划。
 export interface PrefabPlacementPreviewPlan {
   readonly valid: boolean;
   readonly projectRevision: number;
@@ -218,6 +227,7 @@ function emptyPreparedPlacement(
 }
 
 /** Resolve the expensive Definition/yaw portion once when placement starts or rotates. */
+// 中文：解析定义、偏航与锚点，生成稳定预处理结果。
 export function preparePrefabPlacement(
   project: ProjectModel,
   request: Pick<PrefabPlacementRequest, "definitionId" | "yawQuarterTurns">,
@@ -409,6 +419,7 @@ function placementCells(
  * cloning its actors. The renderer can keep `ghostActors` built and apply only
  * `ghostTranslation` while the pointer crosses cells.
  */
+// 中文：在目标单元上检查越界与重叠并生成预览。
 export function planPreparedPrefabPlacement(
   project: ProjectModel,
   editor: EditorModel,
@@ -499,6 +510,7 @@ function materializedPreviewActors(plan: PrefabPlacementPreviewPlan): EditorActo
 }
 
 /** Complete placement plan for commit/tests; hover callers should prepare once and use the lightweight planner above. */
+// 中文：完整放置计划（预处理 + 校验）。
 export function planPrefabPlacement(
   project: ProjectModel,
   editor: EditorModel,

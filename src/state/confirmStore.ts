@@ -1,11 +1,14 @@
 import { create } from "zustand";
 
+// 中文：应用内确认对话框仓库，用 Promise 取代 window.confirm。
+
 /**
  * One question the app has to ask before doing something irreversible.
  *
  * `message` is the question; `details` is what it is about to happen to, one
  * line each, so a delete can name the files rather than counting them.
  */
+// 中文：一次不可逆操作前的确认请求，含标题、说明、详情行与危险标记。
 export interface ConfirmRequest {
   title: string;
   message: string;
@@ -18,6 +21,7 @@ export interface ConfirmRequest {
   danger?: boolean;
 }
 
+// 中文：确认状态：当前展示的问题与回答入口。
 interface ConfirmState {
   /** The question on screen, or null. */
   open: ConfirmRequest | null;
@@ -44,6 +48,7 @@ let pending: ((confirmed: boolean) => void) | null = null;
  * `beforeunload` is the one place still left to the browser: only its own
  * dialog can hold a page that is already leaving.
  */
+// 中文：确认状态仓库；新问题会顶掉旧问题，旧问题按“否”结算。
 export const useConfirmStore = create<ConfirmState>((set) => ({
   open: null,
   ask(request) {
@@ -65,6 +70,7 @@ export const useConfirmStore = create<ConfirmState>((set) => ({
 }));
 
 /** Ask outside React, which is where most of these calls come from. */
+// 中文：在 React 之外发起确认，供非组件流程调用。
 export function askConfirm(request: ConfirmRequest): Promise<boolean> {
   return useConfirmStore.getState().ask(request);
 }

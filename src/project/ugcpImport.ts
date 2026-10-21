@@ -1,3 +1,4 @@
+// 中文：UGCP 导入规划——包/血脉冲突裁决、ID 重映射与原子应用。
 import { decodeUgcp } from "./ugcpCodec";
 import {
   UgcpError,
@@ -182,6 +183,7 @@ function noChangePlan(state: UgcpImportState, status: "already-imported"): UgcpI
   return { baseRevision: state.revision, status, idRemap: Object.freeze({}) };
 }
 
+// 中文：无写入的导入计划：先完成全部拒绝性校验再分配 ID。
 /**
  * Resolve package, lineage, byte equality, and name conflicts without writing.
  * The allocator is deliberately called only after all rejecting checks pass.
@@ -268,6 +270,7 @@ export function planUgcpImport(
   };
 }
 
+// 中文：将一个已校验计划作为单次不可变状态变更提交。
 /** Apply one validated plan as a single immutable state transition. */
 export function applyUgcpImportPlan(state: UgcpImportState, plan: UgcpImportPlan): UgcpImportState {
   if (state.revision !== plan.baseRevision) {
@@ -296,6 +299,7 @@ export function applyUgcpImportPlan(state: UgcpImportState, plan: UgcpImportPlan
   return { revision: state.revision + 1, definitions, packages };
 }
 
+// 中文：解码、规划、重映射并原子应用，不修改入参状态。
 /** Validate, resolve, remap, and atomically apply without mutating input state. */
 export async function importUgcp(
   archive: Uint8Array,

@@ -1,3 +1,4 @@
+// 中文：视口底部的当前可用快捷键提示，触控模式改为手势提示。
 import { Hand, Keyboard } from "lucide-react";
 import type { ShortcutEntry } from "./shortcuts";
 import { shortcutLabel, useShortcutStore } from "../state/shortcutStore";

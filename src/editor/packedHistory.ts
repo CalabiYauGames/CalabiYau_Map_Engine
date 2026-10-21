@@ -1,3 +1,4 @@
+// 中文：按字节预算淘汰的撤销历史，命令以 TypedArray 紧凑打包。
 import {
   HORIZONTALLY_MIRRORABLE_SLOPE_ITEM_ID,
   type EditorActor,
@@ -10,6 +11,7 @@ export const HISTORY_TOTAL_BUDGET_BYTES = 64 * 1024 * 1024;
 export const HISTORY_COMMAND_BUDGET_BYTES = 32 * 1024 * 1024;
 export const HISTORY_ENTRY_LIMIT = 200;
 
+// 中文：历史记录的字节与条数限制。
 export interface HistoryLimits {
   totalBytes: number;
   commandBytes: number;
@@ -36,6 +38,7 @@ declare const HISTORY_STATE_TOKEN: unique symbol;
  * cross-model transaction can prove that its exact checkpoint is still
  * retained before moving either side of the transaction.
  */
+// 中文：不透明状态令牌，用于定位历史节点。
 export interface HistoryStateToken {
   readonly [HISTORY_STATE_TOKEN]: true;
 }
@@ -48,6 +51,7 @@ export type HistoryRecordResult = "recorded" | "oversized";
 
 export type HistoryDirection = "before" | "after";
 
+// 中文：时间线中的一条保留命令。
 /** One retained command in chronological order, without copying its payload. */
 export interface ByteBudgetTimelineEntry<T extends ByteSized> {
   /** The state immediately after this command is applied. */
@@ -56,6 +60,7 @@ export interface ByteBudgetTimelineEntry<T extends ByteSized> {
   readonly item: T;
 }
 
+// 中文：命令前后的状态令牌与执行情况。
 export interface ByteBudgetStateTransition<T extends ByteSized> {
   readonly item: T;
   readonly beforeStateToken: HistoryStateToken;
@@ -64,6 +69,7 @@ export interface ByteBudgetStateTransition<T extends ByteSized> {
 }
 
 /** Owns the undo/redo stacks and keeps their combined payload under budget. */
+// 中文：按总字节数淘汰的撤销/重做双栈。
 export class ByteBudgetHistory<T extends ByteSized> {
   private readonly undoItems: T[] = [];
   private readonly redoItems: T[] = [];
@@ -134,6 +140,7 @@ export class ByteBudgetHistory<T extends ByteSized> {
     });
   }
 
+  // 中文：记录一条命令；超出单条预算时清空历史并建立屏障。
   /**
    * Add a branch tip. An oversized edit is a history barrier: retaining older
    * commands would let undo cross an edit for which no inverse exists.
@@ -142,6 +149,7 @@ export class ByteBudgetHistory<T extends ByteSized> {
     return this.recordLazy(command.byteSize, () => command);
   }
 
+  // 中文：尺寸已超限时避免构造大体积载荷。
   /** Avoid constructing a large packed payload when its size already rejects it. */
   recordLazy(byteSize: number, create: () => T): HistoryRecordResult {
     this.clearRedo();
@@ -314,6 +322,7 @@ const REGION_VALUE_STRIDE = 8;
 const REGION_FACE_NULL = -1;
 
 /** Exact contribution of one before/after actor snapshot to the packed payload. */
+// 中文：单个 actor 快照的字节数预算。
 export function packedSnapshotByteSize(change: HistorySnapshotInput): number {
   return Int32Array.BYTES_PER_ELEMENT
     + 2 * Uint8Array.BYTES_PER_ELEMENT
@@ -323,6 +332,7 @@ export function packedSnapshotByteSize(change: HistorySnapshotInput): number {
 }
 
 /** Command bytes outside its actor snapshots, useful while a group is open. */
+// 中文：命令固定部分的字节数。
 export function packedCommandFixedByteSize(
   label: string,
   selectionBefore: readonly number[],
@@ -346,6 +356,7 @@ export function packedCommandFixedByteSize(
     + linksByteSize(linksAfter);
 }
 
+// 中文：完整命令的字节数预算。
 export function packedEditCommandByteSize(input: EditCommandInput): number {
   return packedCommandFixedByteSize(
     input.label,
@@ -366,6 +377,7 @@ function packedEntryByteSize(entry: HistoryEntry): number {
     + entry.params.length * Float64Array.BYTES_PER_ELEMENT;
 }
 
+// 中文：紧凑打包的编辑命令，字段按需解码。
 /**
  * Compact command payload used by EditorModel history.
  *

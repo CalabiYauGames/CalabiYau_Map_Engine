@@ -1,3 +1,4 @@
+// 中文：UGCP 预制件交换格式的公共导出入口（编解码、归档、导入与预览）。
 export {
   canonicalUgcpBytes,
   decodeUgcp,

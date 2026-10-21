@@ -1,3 +1,4 @@
+// 中文：预制件独立编辑顶栏：显示名称/脏状态，并提供应用/保存/取消。
 import { Check, Package, Save, X } from "lucide-react";
 
 export interface PrefabStageBarProps {

@@ -1,3 +1,4 @@
+// 中文：CUGC 容器读写——ZIP 清单校验、加密封装与载荷编解码。
 import { strFromU8, strToU8, unzipSync, zipSync, type Zippable } from "fflate";
 import { sha256Hex } from "../api/sha256";
 import {
@@ -44,6 +45,7 @@ export interface CugcCreatedBy {
   readonly commit: string;
 }
 
+// 中文：持久化 DTO，独立于 ProjectModel 实现，便于适配任意不可变快照。
 /**
  * Persistence DTO deliberately independent of ProjectModel implementation.
  * An adapter can compose this from any immutable project snapshot.
@@ -170,6 +172,7 @@ export type CugcErrorCode =
   | "CUGC_ACTOR_QUOTA_EXCEEDED"
   | "CUGC_NATIVE_BASE_INVALID";
 
+// 中文：所有容器级读取失败的统一错误类型，携带稳定错误码与条目路径。
 export class CugcFormatError extends Error {
   constructor(
     readonly code: CugcErrorCode,
@@ -617,6 +620,7 @@ function findEocd(view: DataView): number {
   return fail("CUGC_NOT_ZIP", "CUGC input has no valid ZIP end record.");
 }
 
+// 中文：在解压前扫描中央目录并施加条目数/大小/压缩比配额。
 /** Scan and quota-check the central directory before allocating expanded data. */
 export function inspectCugcArchive(
   input: Uint8Array,
@@ -919,6 +923,7 @@ function assertPayloadIdentity(payload: CugcProjectPayload): void {
   parseCreatedBy(payload.createdBy);
 }
 
+// 中文：确定性地生成 ZIP 条目并封入 .data 加密信封。
 /** Deterministically encode CUGC ZIP content, then seal it in a `.data` envelope. */
 export async function encodeCugc(
   payload: CugcProjectPayload,
@@ -1080,6 +1085,7 @@ export interface DecodedCugcProject {
   readonly payload: CugcProjectPayload;
 }
 
+// 中文：返回项目载荷前先完整校验声明的容器、清单与条目。
 /** Validate the entire declared container before returning any project payload. */
 export async function decodeCugc(
   input: Uint8Array,
@@ -1258,6 +1264,7 @@ export interface CugcCandidateIdentity {
 const verifiedCandidates = new Map<string, CugcCandidateIdentity>();
 const MAX_VERIFIED_CANDIDATES = 8;
 
+// 中文：供 SaveCoordinator 使用的候选校验器，带小容量结果缓存。
 /** Candidate-verifier adapter for SaveCoordinator. */
 export async function verifyCugcCandidate(
   bytes: Uint8Array,

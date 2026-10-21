@@ -1,7 +1,9 @@
 /** Static rows used by the push-tower mode's module settings panel. */
+// 中文：推塔模式模块面板使用的静态数据表——卡牌、角色与自定义属性。
 
 export type MosaCardRarity = "blue" | "purple" | "gold";
 
+// 中文：一张游戏卡牌的元数据：名称、描述模板、默认参数与价格。
 export interface MosaCardMetadata {
   cardId: number;
   name: string;
@@ -13,6 +15,7 @@ export interface MosaCardMetadata {
 }
 
 /** `GameplayCard_Mosa`, build 808103 (2026-09-16), in CardId order. */
+// 中文：卡牌静态表，按 CardId 升序排列。
 export const MOSA_CARDS = [
   { cardId: 900001, name: "轻微之速", description: "移速+{0}%", descriptionParams: [5], rarity: "blue", defaultPrice: 300 },
   { cardId: 900002, name: "飘飞之速", description: "飘飞移速+{0}%", descriptionParams: [5], rarity: "purple", defaultPrice: 500 },
@@ -62,6 +65,7 @@ export const MOSA_CARDS = [
 ] as const satisfies readonly MosaCardMetadata[];
 
 /** Mirror the game's level-one card preview, with at most one decimal place. */
+// 中文：把描述中的 {n} 占位符替换为一级参数值。
 export function formatMosaCardDescription(card: MosaCardMetadata): string {
   let nextImplicitIndex = 0;
   return card.description.replace(/\{\s*(\d*)\s*\}/g, (placeholder, explicitIndex: string) => {
@@ -72,12 +76,14 @@ export function formatMosaCardDescription(card: MosaCardMetadata): string {
   });
 }
 
+// 中文：MOSA 角色下拉列表使用的角色元数据。
 export interface MosaRoleMetadata {
   roleId: number;
   name: string;
 }
 
 /** `RoleProfile.NameCn` values used by the native MOSA role selector. */
+// 中文：原生 MOSA 角色选择器可选的角色列表。
 export const MOSA_ROLES = [
   { roleId: 101, name: "米雪儿·李" },
   { roleId: 105, name: "奥黛丽" },
@@ -115,6 +121,7 @@ export function formatMosaRoleLabel(roleId: number): string {
 
 export type MosaAttributeType = 2 | 4;
 
+// 中文：自定义属性的元数据：存储值 = 显示值 × conversionRate。
 export interface MosaAttributeMetadata {
   id: number;
   name: string;
@@ -132,6 +139,7 @@ export interface MosaAttributeMetadata {
 }
 
 /** `MosaCustomAttribute`, in attribute ID order. */
+// 中文：推塔模式可配置的属性表，按属性 ID 升序排列。
 export const MOSA_ATTRIBUTES = [
   { id: 1, name: "InitialGold", label: "初始经济", attrType: 2, conversionRate: 1, default: 500, min: 0, max: 10000, step: 50 },
   { id: 2, name: "PassiveIncomeGold", label: "每秒被动收入", attrType: 2, conversionRate: 1, default: 1, min: 0, max: 20, step: 1 },

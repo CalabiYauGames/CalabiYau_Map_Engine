@@ -28,8 +28,10 @@
  * tested directly, exactly as `PlaneDrag` is.
  */
 
+// 中文：变换手柄的射线数学——沿线、平面与绕圆三种拖拽原语。
 import { Plane, Ray, Vector3 } from "three";
 
+// 中文：正在拖拽的手柄类型。
 /** Which of the gizmo's parts is being held. */
 export type GizmoHandle =
   /** One arrow or one box: move or scale along a single axis. */
@@ -41,6 +43,7 @@ export type GizmoHandle =
   /** The centre: scale all three axes together. */
   | { kind: "uniform" };
 
+// 中文：整体 gizmo 的平移/旋转/缩放模式。
 /** What a drag of the whole gizmo does. */
 export type TransformMode = "translate" | "rotate" | "scale";
 
@@ -80,6 +83,7 @@ export function handlesEqual(a: GizmoHandle | null, b: GizmoHandle | null): bool
  */
 const PARALLEL_EPSILON = 1e-4;
 
+// 中文：射线与轴的最近点在轴上的参数，平行时返回 null。
 /** How far along `axis` from `origin` the ray comes closest. Null if parallel. */
 export function axisParameter(ray: Ray, origin: Vector3, axis: Vector3): number | null {
   const w0 = new Vector3().subVectors(ray.origin, origin);
@@ -92,12 +96,14 @@ export function axisParameter(ray: Ray, origin: Vector3, axis: Vector3): number 
 
 const scratchPlane = new Plane();
 
+// 中文：射线与平面的交点。
 /** Where the ray meets the plane through `origin` with this normal. */
 export function planePoint(ray: Ray, origin: Vector3, normal: Vector3, target: Vector3): Vector3 | null {
   scratchPlane.setFromNormalAndCoplanarPoint(normal, origin);
   return ray.intersectPlane(scratchPlane, target);
 }
 
+// 中文：平面交点相对参考方向的夹角。
 /**
  * The angle of the ray's plane hit about `origin`, measured from `reference`.
  *
@@ -112,12 +118,14 @@ export function ringAngle(ray: Ray, origin: Vector3, normal: Vector3, reference:
   return Math.atan2(offset.dot(cross), offset.dot(reference));
 }
 
+// 中文：把角度差折回 (-π, π]，避免跨半圈跳变。
 /** Fold an angle difference into (-pi, pi], so a ring can be crossed either way. */
 export function unwrapAngle(delta: number): number {
   const folded = ((delta + Math.PI) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI);
   return folded - Math.PI;
 }
 
+// 中文：按步长吸附，步长为 0 时不吸附。
 /** Round to the nearest multiple of `step`; a step of zero means no snapping. */
 export function snapTo(value: number, step: number): number {
   if (!Number.isFinite(step) || step <= 0) return value;
@@ -130,6 +138,7 @@ function perpendicular(axis: Vector3): Vector3 {
   return new Vector3().crossVectors(axis, other).normalize();
 }
 
+// 中文：各模式使用的吸附步长。
 /** The snapping a drag obeys, in the units each mode works in. */
 export interface GizmoSnap {
   /** Scene metres. */
@@ -154,6 +163,7 @@ export const DEFAULT_SNAP: GizmoSnap = { translate: 0.1, rotate: 15, scale: 0.25
  */
 const MIN_SCALE = 0;
 
+// 中文：一次手柄按下-拖动-释放的累积状态。
 /**
  * One press-drag-release on a handle.
  *
@@ -237,6 +247,7 @@ export class GizmoDrag {
     return this.offset.lengthSq() > 0;
   }
 
+  // 中文：把新的指针射线折入当前结果。
   /**
    * Fold a new pointer ray into the answer. Reports whether it changed.
    *
@@ -280,6 +291,7 @@ export class GizmoDrag {
     return true;
   }
 
+  // 中文：缩放取指针到枢轴的距离比，避免逐帧累加漂移。
   /**
    * Scale as the ratio of where the pointer is to where it pressed.
    *

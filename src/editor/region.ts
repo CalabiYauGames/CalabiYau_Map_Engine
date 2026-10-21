@@ -19,11 +19,13 @@
  * stroke's does: all it really needs is a `Ray`, and that is testable.
  */
 
+// 中文：区域盒子的面运算——选中、缩放、移动与面手柄拖动。
 import type { Ray } from "three";
 import type { MapGrid } from "../data/mapGrid";
 import { boxBounds, cellBox, type Cell, type CellBox, type Vec3Like } from "./cells";
 import { CELL_DIRECTION, SAMPLE_REACH } from "./drag";
 
+// 中文：盒子的一个面（轴 + 端）。
 /**
  * One of a box's six faces: an axis, and which end of it.
  *
@@ -36,6 +38,7 @@ export interface RegionFace {
   side: 0 | 1;
 }
 
+// 中文：区域可执行的四种操作。
 /**
  * What can be done to a box: the same four verbs the tools offer.
  *
@@ -45,6 +48,7 @@ export interface RegionFace {
  */
 export type RegionAction = "fill" | "erase" | "paint" | "select";
 
+// 中文：轴接近视线方向时不再可拖。
 /**
  * When an axis stops being draggable along itself.
  *
@@ -55,19 +59,23 @@ export type RegionAction = "fill" | "erase" | "paint" | "select";
  */
 export const AXIS_ON_SCREEN = 0.9;
 
+// 中文：取某轴的地图长度。
 export function gridExtent(grid: MapGrid, axis: 0 | 1 | 2): number {
   return axis === 0 ? grid.x : axis === 1 ? grid.y : grid.z;
 }
 
+// 中文：面所在的单元索引。
 /** Which cell index this face sits at. */
 export function faceValue(box: CellBox, face: RegionFace): number {
   return face.side === 0 ? box.min[face.axis] : box.max[face.axis];
 }
 
+// 中文：比较两个面是否相同。
 export function facesEqual(a: RegionFace | null, b: RegionFace | null): boolean {
   return a === b || (a !== null && b !== null && a.axis === b.axis && a.side === b.side);
 }
 
+// 中文：把面放到指定索引，并处理穿过后翻转的面。
 /**
  * Put one face at a given cell index, and say which face it then is.
  *
@@ -105,6 +113,7 @@ export function withFace(
   };
 }
 
+// 中文：按整格推拉一个面。
 /** Push a face by whole cells: the wheel, Page Up and Page Down, the panel's steps. */
 export function resizeFace(
   box: CellBox,
@@ -115,6 +124,7 @@ export function resizeFace(
   return withFace(box, face, faceValue(box, face) + delta, grid);
 }
 
+// 中文：整体平移盒子，保持尺寸。
 /**
  * Slide the whole box, keeping its size.
  *
@@ -137,6 +147,7 @@ export function moveBox(box: CellBox, delta: Cell, grid: MapGrid | null = null):
   return { min, max };
 }
 
+// 中文：盒子的场景中心（米）。
 /** The middle of a box, in the scene's own metres. */
 export function boxCentre(box: CellBox): [number, number, number] {
   const bounds = boxBounds(box);
@@ -147,6 +158,7 @@ export function boxCentre(box: CellBox): [number, number, number] {
   ];
 }
 
+// 中文：面手柄在场景中的位置。
 /**
  * Where a face's handle stands, in the scene.
  *
@@ -169,6 +181,7 @@ export function faceAnchor(box: CellBox, face: RegionFace): [number, number, num
   ];
 }
 
+// 中文：射线沿单元轴到面锚点的最近参数。
 /**
  * How far along a cell axis the pointer is, in cells.
  *
@@ -207,6 +220,7 @@ export function axisParameterOf(
   return parameter;
 }
 
+// 中文：优先选择朝向相机的面。
 /**
  * Which face a new box should offer first: the one facing the camera.
  *
@@ -225,6 +239,7 @@ export function defaultFace(box: CellBox, axis: 0 | 1 | 2, eye: Vec3Like): Regio
   return { axis, side: towards >= 0 ? 1 : 0 };
 }
 
+// 中文：一次面手柄拖动，保持按下时的盒子与面。
 /**
  * One face being dragged by its handle.
  *

@@ -1,3 +1,4 @@
+// 中文：整数范围输入：滑块用于连续调整，数字框用于精确输入（失焦提交）。
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 
 interface IntegerRangeInputProps {
@@ -35,6 +36,7 @@ export function IntegerRangeInput(props: IntegerRangeInputProps) {
 
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key === "Enter") event.currentTarget.blur();
+    // 中文：Escape 放弃草稿值并失焦，不会提交。
     if (event.key === "Escape") {
       setDraft(String(props.value));
       event.currentTarget.blur();

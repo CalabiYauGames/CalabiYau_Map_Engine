@@ -16,6 +16,7 @@
  * testing directly.
  */
 
+// 中文：可编辑地图模型——源数据加编辑覆盖层，以及事务、历史与渲染增量。
 import { readActorHeader, readActorRecord, UGCA_HEADER_SIZE, UGCA_RECORD_STRIDE } from "../data/ActorRecordReader";
 import type { ActorEditSpec, EditPlan, ItemParamTable, MapHeaderPatch } from "../data/compileInWorker";
 import type { ActorCustomParams, MapLinks } from "../api/contracts";
@@ -114,6 +115,7 @@ interface FreeCellBucket {
   readonly ids: Set<number>;
 }
 
+// 中文：历史时间线的一行。
 export interface EditorHistoryTimelineEntry {
   /** State cursor represented by this row; zero is the oldest retained state. */
   readonly cursor: number;
@@ -154,6 +156,7 @@ function referencedActorIds(links: MapLinks): Set<number> {
 }
 
 /** Lazily decoded view of the compiled scene's actors. */
+// 中文：编译源 actor 的只读缓存与索引。
 export class SourceActors {
   private readonly cache = new Map<number, EditorActor>();
   readonly count: number;
@@ -270,6 +273,7 @@ interface OpenGroup {
 }
 
 /** The handle a transaction body uses; every write through it is undoable. */
+// 中文：事务内可写的模型视图。
 export interface EditDraft {
   get(id: number): EditorActor | null;
   set(id: number, actor: EditorActor | null | undefined): void;
@@ -284,6 +288,7 @@ export interface EditDraft {
   select(ids: readonly number[]): void;
 }
 
+// 中文：新增/删除/修改/总数统计。
 export interface EditCounts {
   added: number;
   removed: number;
@@ -292,6 +297,7 @@ export interface EditCounts {
   total: number;
 }
 
+// 中文：可跨编辑器与项目历史的状态迁移。
 export interface EditorPersistentHistoryTransition {
   readonly label: string;
   readonly beforeStateToken: HistoryStateToken;
@@ -301,6 +307,7 @@ export interface EditorPersistentHistoryTransition {
   readonly applied: boolean;
 }
 
+// 中文：一次放置请求。
 export interface PlacementRequest {
   cell: Cell;
   itemId: number;
@@ -355,8 +362,10 @@ export type { NewActor };
  * `shell` is what makes a room out of one drag; `gaps` is what makes filling
  * safe over something already built, since it never replaces what it finds.
  */
+// 中文：填充模式：实心、壳层、仅空隙。
 export type FillMode = "solid" | "shell" | "gaps";
 
+// 中文：区域 actor 的分批游标。
 export interface RegionActorCursor {
   readonly strategy: "cells" | "actors";
   /** Fixed work denominator used by EditJobRunner. */
@@ -423,6 +432,7 @@ function editorLinksEqual(a: readonly EditorLink[], b: readonly EditorLink[]): b
   });
 }
 
+// 中文：编辑器核心模型：覆盖层、选区、链接、事务与打包历史。
 export class EditorModel {
   readonly source: SourceActors;
   /** Distinguishes deltas from models that both happen to start at revision 0. */
@@ -1329,6 +1339,7 @@ export class EditorModel {
    * occupied cell with the same block already in it should not consume an undo
    * step, and neither should a drag that ends where it started.
    */
+  // 中文：在一个事务中执行修改，并生成渲染增量与撤销记录。
   transaction(label: string, body: (draft: EditDraft) => void): boolean {
     const actorContentBefore = this.currentActorContentRevision;
     const selectionRevisionBefore = this.revisionState.selection;
@@ -1502,6 +1513,7 @@ export class EditorModel {
     this.historyVersion += 1;
   }
 
+  // 中文：把后续修改归入同一个撤销条目。
   /**
    * Collect everything until `endGroup` into one entry in the undo stack.
    *
@@ -1525,6 +1537,7 @@ export class EditorModel {
     this.historyVersion += 1;
   }
 
+  // 中文：结束撤销组；无实际变化时不记录。
   endGroup(): void {
     const group = this.group;
     this.group = null;
@@ -1601,6 +1614,7 @@ export class EditorModel {
     });
   }
 
+  // 中文：撤销最近一条历史命令。
   undo(): boolean {
     // A gesture still in progress is closed rather than ignored: it has already
     // changed the map, so it is the first thing an undo should take back.
@@ -1612,6 +1626,7 @@ export class EditorModel {
     return true;
   }
 
+  // 中文：重做最近被撤销的命令。
   redo(): boolean {
     this.endGroup();
     const command = this.history.takeRedo();
@@ -1929,6 +1944,7 @@ export class EditorModel {
     return placed;
   }
 
+  // 中文：按笔刷放置，处理覆盖、空隙策略与配对移除。
   /**
    * Put one item into every cell covered by a placement brush.
    *
@@ -1992,6 +2008,7 @@ export class EditorModel {
     return placed;
   }
 
+  // 中文：用同一物品填充盒子，调用方需先裁剪到地图内。
   /** Fill a box with one item. The caller has already clipped it to the map. */
   fill(box: CellBox, request: Omit<PlacementRequest, "cell">, mode: FillMode = "solid"): number[] {
     const actors: NewActor[] = [];
@@ -2356,6 +2373,7 @@ export class EditorModel {
     return actors;
   }
 
+  // 中文：按网格步长移动选区，处理紧凑记录与边界限制。
   /**
    * Shift by a grid-cell delta, including hundredth-cell transformer steps.
    * Compact records require an already-quantised integer delta; all-free
@@ -2810,6 +2828,7 @@ export class EditorModel {
    * projected actors twice. The IDs are editor IDs (source indices or negative
    * IDs returned by placement), not the positive `Ord` values stored in links.
    */
+  // 中文：生成写盘计划，区分删除、新增与编辑。
   plan(itemParams?: ItemParamTable, excludedActorIds?: ReadonlySet<number>): EditPlan {
     const deleted: number[] = [];
     const edited: ActorEditSpec[] = [];

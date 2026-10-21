@@ -1,3 +1,4 @@
+// 中文：放置工具的物件选择器，复用共享列表并过滤不可单独放置的项。
 import { useMemo } from "react";
 import type { ItemCatalogEntry } from "../../api/contracts";
 import type { AssetLookup } from "../../api/loadAssetMap";
@@ -24,6 +25,7 @@ interface ItemPaletteProps {
  */
 export function ItemPalette(props: ItemPaletteProps) {
   const placeable = useMemo(
+    // 中文：剔除推塔设置项（Item 999）与无显示名的套件配件。
     () => props.items?.filter((item) => (
       item.id !== MOSA_SETTINGS_ITEM_ID && item.name.trim().length > 0
     )) ?? null,

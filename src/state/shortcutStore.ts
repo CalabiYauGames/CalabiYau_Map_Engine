@@ -1,6 +1,9 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 
+// 中文：快捷键仓库——命令到按键绑定的映射、冲突校验与标签生成。
+
+// 中文：单个按键绑定，使用 KeyboardEvent.code 以便跨键盘布局生效。
 export interface ShortcutBinding {
   /** `KeyboardEvent.code`, so a binding follows the physical key across layouts. */
   code: string;
@@ -18,6 +21,7 @@ const bind = (code: string, options: Partial<Omit<ShortcutBinding, "code">> = {}
 });
 
 /** Commands backed by keyboard handlers. Pointer gestures remain reference-only. */
+// 中文：所有可绑定命令的默认按键；同一命令可有多个绑定。
 export const DEFAULT_SHORTCUT_BINDINGS = {
   help: [bind("F1")],
   "edit-mode": [bind("KeyE", { primary: true })],
@@ -70,6 +74,7 @@ export const DEFAULT_SHORTCUT_BINDINGS = {
   "tree-all": [bind("KeyA", { primary: true })],
 } as const satisfies Record<string, readonly ShortcutBinding[]>;
 
+// 中文：命令 ID 联合类型与完整绑定表类型。
 export type ShortcutCommandId = keyof typeof DEFAULT_SHORTCUT_BINDINGS;
 export type ShortcutBindings = Record<ShortcutCommandId, readonly ShortcutBinding[]>;
 
@@ -99,6 +104,7 @@ function validBinding(value: unknown): value is ShortcutBinding {
     && typeof binding.primary === "boolean" && typeof binding.alt === "boolean" && typeof binding.shift === "boolean";
 }
 
+// 中文：清理持久化绑定：补上新命令默认值并修正冲突。
 export function sanitizeShortcutBindings(value: unknown): ShortcutBindings {
   const result = cloneDefaults();
   if (!value || typeof value !== "object") return result;
@@ -138,6 +144,7 @@ function effectiveModifiers(event: ShortcutKeystroke, code: string): Pick<Shortc
   };
 }
 
+// 中文：事件归一化为 code，并计算不考虑修饰键自身的有效修饰符。
 export function shortcutMatches(
   event: ShortcutKeystroke,
   command: ShortcutCommandId,
@@ -170,6 +177,7 @@ function sameBinding(left: ShortcutBinding, right: ShortcutBinding): boolean {
  * example editor and file-tree clipboard commands). Keep those established
  * pairs valid, while rejecting new overlaps introduced by editing.
  */
+// 中文：检查某绑定是否与其它命令冲突，默认成对重叠予以保留。
 export function shortcutBindingConflicts(
   command: ShortcutCommandId,
   binding: ShortcutBinding,
@@ -187,6 +195,7 @@ export function shortcutBindingConflicts(
   });
 }
 
+// 中文：迭代修复绑定表：冲突时重置非默认一侧为默认值。
 function repairShortcutBindingConflicts(bindings: ShortcutBindings): ShortcutBindings {
   const repaired = Object.fromEntries(COMMAND_IDS.map((command) => [
     command,
@@ -216,6 +225,7 @@ function repairShortcutBindingConflicts(bindings: ShortcutBindings): ShortcutBin
 }
 
 /** Capture one replacement chord. Movement commands intentionally stay single physical keys. */
+// 中文：从键盘事件捕获一个绑定；移动类命令只接受单个物理键。
 export function shortcutBindingFromEvent(event: ShortcutKeystroke, command: ShortcutCommandId): ShortcutBinding | null {
   const code = eventCode(event);
   if (!code || BROWSER_RESERVED_CODES.has(code)) return null;
@@ -240,6 +250,7 @@ function codeLabel(code: string): string {
   return code;
 }
 
+// 中文：将绑定格式化为界面展示文本，如「Ctrl+Shift+Z」。
 export function shortcutBindingLabel(binding: ShortcutBinding): string {
   const parts: string[] = [];
   if (binding.primary) parts.push("Ctrl");
@@ -274,6 +285,7 @@ function isOldHelpDefault(value: unknown): boolean {
 }
 
 /** Add newer defaults without rewriting user-chosen bindings. */
+// 中文：按版本迁移旧绑定，补入新命令而不覆盖用户自定值。
 export function migrateShortcutState(persistedState: unknown, version: number): unknown {
   if (version >= 3 || !persistedState || typeof persistedState !== "object") return persistedState;
   const state = persistedState as { bindings?: unknown };
@@ -318,6 +330,7 @@ export function migrateShortcutState(persistedState: unknown, version: number): 
   };
 }
 
+// 中文：快捷键仓库；写入前阻止新冲突，持久化后整体清理。
 export const useShortcutStore = create<ShortcutState>()(
   persist(
     (set) => ({

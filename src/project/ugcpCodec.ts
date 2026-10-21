@@ -1,3 +1,4 @@
+// 中文：UGCP 规范化编解码：JSON 预算、清单/MANIFEST 校验与确定性打包。
 import { strToU8, unzipSync, zipSync } from "fflate";
 import { sha256Hex } from "../api/sha256";
 import {
@@ -660,6 +661,7 @@ function normalizeExportSource(source: UgcpExportSource): {
   };
 }
 
+// 中文：生成确定性 ZIP 并封装进 .data 信封。
 /** Create a deterministic ZIP and seal it in the native `.data` envelope. */
 export async function encodeUgcp(source: UgcpExportSource): Promise<Uint8Array> {
   const normalized = normalizeExportSource(source);
@@ -782,6 +784,7 @@ async function decodeUgcpPackage(archive: Uint8Array): Promise<DecodedUgcpPackag
   };
 }
 
+// 中文：单独解码用的入口，不向已打开工程确认依赖。
 /**
  * Decode a package for an isolated viewer/editor.
  *
@@ -793,6 +796,7 @@ export async function decodeUgcpStandalone(archive: Uint8Array): Promise<Decoded
   return decodeUgcpPackage(archive);
 }
 
+// 中文：返回可导入数据前先完整校验字节与依赖声明。
 /** Fully validate every byte and dependency before returning importable data. */
 export async function decodeUgcp(
   archive: Uint8Array,

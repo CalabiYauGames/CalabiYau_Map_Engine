@@ -1,3 +1,4 @@
+// 中文：输入词汇（桌面/触控）判定与订阅：按设备能力而非屏幕宽度，并跟踪最近一次输入。
 import { useSyncExternalStore } from "react";
 
 /** The input vocabulary the interface should describe, not a device brand. */
@@ -94,6 +95,7 @@ function installBrowserListeners(): () => void {
     if (event.pointerType === "mouse") {
       // Touch compatibility mouse events can immediately follow pointerdown.
       // They must not flip the vocabulary back before the resulting tap lands.
+      // 中文：触屏后紧跟的兼容鼠标事件在 900ms 内忽略，避免提示闪回桌面模式。
       if (event.timeStamp - lastTouchPointerAt <= COMPATIBILITY_MOUSE_WINDOW_MS) return;
       observe("desktop");
     }

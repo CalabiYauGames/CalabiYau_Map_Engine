@@ -1,3 +1,4 @@
+// 中文：首次保存前生成新项目的空白 NativeBaseline（不直接写文件系统）。
 import { buildMapFromActors, type BuiltMap } from "../../data/compileInWorker";
 import { PAYLOAD_MAP_NAME, type MapSettings } from "../../tools/mapSettings";
 
@@ -15,6 +16,7 @@ import { PAYLOAD_MAP_NAME, type MapSettings } from "../../tools/mapSettings";
  * and only then publish the draft ProjectModel. Save later writes `.cugc`;
  * `.data` remains an explicit export artifact.
  */
+// 中文：这里不写盘，由调用方回读校验后才发布草稿模型。
 export async function buildBlankNativeBaseline(settings: MapSettings): Promise<BuiltMap> {
   return buildMapFromActors([], {
     gameMode: settings.gameMode,

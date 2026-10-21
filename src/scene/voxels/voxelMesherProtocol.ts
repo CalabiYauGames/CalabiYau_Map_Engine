@@ -1,3 +1,4 @@
+// 中文：体素网格化 Worker 的请求/响应协议与版本关联校验。
 import {
   emitGreedyGeometry,
   greedyMesh,
@@ -9,6 +10,7 @@ import {
 export type HaloRevisionVector = readonly [number, number, number, number, number, number];
 
 /** Fields that make a mesh result valid for one exact chunk boundary state. */
+// 中文：请求与结果共有的关联字段（会话、块 key、块与 halo 版本）。
 export interface VoxelMeshCorrelation {
   readonly session: number;
   readonly requestId: number;
@@ -23,6 +25,7 @@ export interface VoxelMeshRequest extends VoxelMeshCorrelation {
 }
 
 /** Compact, transferable snapshot. Descriptor ids in `halo` are local to this job. */
+// 中文：可转移的快照；halo 中的描述子 id 为作业内局部值。
 export interface VoxelMeshSnapshot {
   readonly size: readonly [number, number, number];
   readonly halo: Uint16Array;
@@ -76,6 +79,7 @@ export function sameVoxelMeshCorrelation(
 }
 
 /** Pure result gate used before a worker reply may mutate scene state. */
+// 中文：纯函数门控：Worker 回复必须与最新请求完全匹配才允许入场景。
 export function isCurrentVoxelMeshResponse(
   response: VoxelMeshResponse,
   currentSession: number,
@@ -142,6 +146,7 @@ function unpackVoxelMeshSnapshot(snapshot: VoxelMeshSnapshot): VoxelChunkSnapsho
 }
 
 /** Buffers are job-owned and may be detached immediately after postMessage. */
+// 中文：收集快照中可转移的 ArrayBuffer，以便零拷贝 postMessage。
 export function voxelMeshRequestTransferList(
   request: Pick<VoxelMeshRequest, "snapshot">,
 ): ArrayBuffer[] {
@@ -166,6 +171,7 @@ export function voxelMeshRequestTransferList(
 }
 
 /** CPU-only request implementation, kept separate from the Worker global for tests. */
+// 中文：同步执行一次网格化（Worker 与测试共用）。
 export function runVoxelMeshRequest(request: VoxelMeshRequest): VoxelMeshSuccess {
   if (request?.type !== "mesh" || !hasVoxelMeshCorrelation(request)) {
     throw new TypeError("Invalid voxel mesh request metadata");

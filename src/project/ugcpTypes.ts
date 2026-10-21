@@ -1,3 +1,4 @@
+// 中文：UGCP 数据契约与错误类型；仅是传输 DTO，不是工程实体。
 import { UGCP_SCHEMA_VERSION } from "./versionRegistry";
 
 export { UGCP_SCHEMA_VERSION };
@@ -32,6 +33,7 @@ export type UgcpErrorCode =
   | "INVALID_REMAP"
   | "STALE_IMPORT_PLAN";
 
+// 中文：稳定可机读的失败类型；摘要失败只描述损坏，不表示鉴权。
 /**
  * A stable machine-readable failure. Digest failures deliberately describe
  * corruption or entry mismatch, never authorship or authorization. The outer
@@ -92,6 +94,7 @@ export interface UgcpTemplateMember {
   readonly links: readonly UgcpApprovedLink[];
 }
 
+// 中文：可移植传输 DTO，不对应工程实体、实例或原生记录索引。
 /**
  * Portable transport DTO. It is not a project entity, prefab instance, live
  * link, native record index, or editable NativeBaseline.

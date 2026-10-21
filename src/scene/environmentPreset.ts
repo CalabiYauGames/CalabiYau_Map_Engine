@@ -1,3 +1,5 @@
+// 中文：天空/地面预设到场景坐标的换算（太阳方向、贴图重复次数）。
+
 /**
  * What a sky or ground preset means in the viewport's own coordinates.
  *
@@ -23,6 +25,7 @@ const DEG2RAD = Math.PI / 180;
  * The result points the way the light travels, so a directional light is placed
  * at its negation: three shines from `position` towards the origin.
  */
+// 中文：由 Unreal 旋转器求太阳行进方向（场景轴系），与 actors 变换共用同一基变换。
 export function sunDirection(rotation: readonly [number, number, number]): [number, number, number] {
   const [pitch, yaw] = rotation;
   const cp = Math.cos(pitch * DEG2RAD);
@@ -51,6 +54,7 @@ export type { Footprint } from "../data/mapGrid";
  * `tileMetres` and the value is **4**, the same number `DiffusUV` carries. Two
  * layers of the same ground, authored by the same hand, at the same scale.
  */
+// 中文：由地面尺寸与“每重复米数”求出 UV 重复次数。
 export function surfaceRepeats(footprint: Footprint, tile: readonly [number, number] | number[]): [number, number] {
   const metresX = tile[0] > 0 ? tile[0] : 1;
   const metresY = tile[1] > 0 ? tile[1] : 1;
@@ -58,6 +62,7 @@ export function surfaceRepeats(footprint: Footprint, tile: readonly [number, num
 }
 
 /** The same, for the water sheet, whose tiling is one number rather than two. */
+// 中文：水面的重复次数（单值平铺）。
 export function waterRepeats(footprint: Footprint, tileMetres: number): [number, number] {
   return surfaceRepeats(footprint, [tileMetres, tileMetres]);
 }

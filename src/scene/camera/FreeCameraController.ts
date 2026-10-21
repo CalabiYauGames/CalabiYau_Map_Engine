@@ -1,3 +1,4 @@
+// 中文：自由飞行相机控制——键盘移动、右键环视、滚轮调速与双指手势。
 import { Euler, MathUtils, PerspectiveCamera, Vector3 } from "three";
 import { shortcutMatches, useShortcutStore, type ShortcutCommandId } from "../../state/shortcutStore";
 import { viewportKeyboardBlocked } from "../../ui/keyboardGuards";
@@ -28,6 +29,7 @@ interface TouchGestureFrame {
   angle: number;
 }
 
+// 中文：触摸手势回调：返回 false 表示首次接触已锁定为场景拖拽。
 export interface FreeCameraControllerCallbacks {
   /** Return false once the first contact has become a committed scene drag. */
   onTouchGestureStart?(): boolean | void;
@@ -54,6 +56,7 @@ function angleDelta(from: number, to: number): number {
   return delta;
 }
 
+// 中文：Y 轴优先欧拉角相机控制，支持键盘/鼠标/触摸输入。
 export class FreeCameraController {
   private readonly motions = new Set<CameraMotion>();
   private readonly motionByCode = new Map<string, CameraMotion>();
@@ -137,7 +140,7 @@ export class FreeCameraController {
       if (this.touchSequenceActive || this.touchSequenceBlocked) event.stopImmediatePropagation();
       return;
     }
-    if (event.button !== 2 || this.pointerId !== null) return;
+    if (event.button !== 1 || this.pointerId !== null) return;
     event.preventDefault();
     this.pointerId = event.pointerId;
     this.lastX = event.clientX;
@@ -174,7 +177,6 @@ export class FreeCameraController {
     this.euler.x -= (this.invertY ? -deltaY : deltaY) * step;
     this.euler.x = MathUtils.clamp(this.euler.x, Math.PI / 2 - MAX_POLAR_ANGLE, Math.PI / 2 - MIN_POLAR_ANGLE);
     this.camera.quaternion.setFromEuler(this.euler);
-  };
   private readonly onPointerUp = (event: PointerEvent) => {
     if (event.pointerType === "touch") {
       const sceneOwned = this.touchSequenceBlocked && event.pointerId === this.touchPrimaryId;
@@ -239,6 +241,7 @@ export class FreeCameraController {
   setSensitivity(value: number): void { this.sensitivity = Math.max(0.01, value); }
   setInvertY(value: boolean): void { this.invertY = value; }
 
+  // 中文：保持当前朝向，后退到足以容纳指定半径的距离。
   focus(point: Vector3, radius: number): void {
     const direction = this.camera.getWorldDirection(this.forward);
     if (!Number.isFinite(direction.lengthSq()) || direction.lengthSq() < Number.EPSILON) direction.set(0, 0, -1);
@@ -259,12 +262,14 @@ export class FreeCameraController {
    * radius; this one is the direct form, for reproducing a view whose position
    * is already known.
    */
+  // 中文：将相机直接放到指定位置并看向目标点。
   placeAt(position: Vector3, target: Vector3): void {
     this.camera.position.copy(position);
     this.camera.lookAt(target);
     this.camera.updateProjectionMatrix();
   }
 
+  // 中文：每帧根据按键状态沿水平前方/右方/垂直方向平移。
   update(deltaSeconds: number, enabled = true): void {
     if (!enabled || viewportKeyboardBlocked(null)) {
       this.motions.clear();
@@ -330,6 +335,7 @@ export class FreeCameraController {
   }
 
   /** Map the two-contact affine gesture onto this free camera's own semantics. */
+  // 中文：双指手势映射为平移、推拉与扭转（围绕垂直轴旋转）。
   private applyTouchGesture(previous: TouchGestureFrame, next: TouchGestureFrame): void {
     const forward = this.camera.getWorldDirection(this.forward);
     if (!Number.isFinite(forward.lengthSq()) || forward.lengthSq() < Number.EPSILON) forward.set(0, 0, -1);

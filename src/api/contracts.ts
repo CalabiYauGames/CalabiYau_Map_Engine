@@ -1,3 +1,4 @@
+// 中文：接口与烘焙产物共用的类型契约；修改索引结构时需同步 schemaVersion。
 export type ViewerPhase =
   | "booting-api"
   | "loading-config"
@@ -14,10 +15,12 @@ export type ViewerPhase =
   | "export-ready"
   | "error";
 
+// 中文：后端错误响应体的固定结构。
 export interface ApiErrorPayload {
   error: { code: string; message: string; requestId?: string };
 }
 
+// 中文：携带 HTTP 状态码、业务 code 与请求 ID 的错误类型。
 export class ApiError extends Error {
   readonly code: string;
   readonly requestId?: string;
@@ -32,6 +35,7 @@ export class ApiError extends Error {
   }
 }
 
+// 中文：前端启动时读取的静态配置。
 export interface ServerConfig {
   apiVersion: number;
   defaultMapDirectory: string;
@@ -42,6 +46,7 @@ export interface ServerConfig {
   acceptedExtensions: string[];
 }
 
+// 中文：一个可供导入的地图源文件。
 export interface MapSource {
   sourceId: string;
   name: string;
@@ -53,6 +58,7 @@ export interface MapSource {
   modifiedAt: string;
 }
 
+// 中文：地图源目录树中的一个目录节点。
 export interface SourceDirectory {
   directoryId: string;
   rootId: string;
@@ -62,6 +68,7 @@ export interface SourceDirectory {
   isRoot: boolean;
 }
 
+// 中文：一个已挂载的地图根目录。
 export interface SourceRoot {
   rootId: string;
   directoryId: string | null;
@@ -71,11 +78,13 @@ export interface SourceRoot {
   isDefault: boolean;
 }
 
+// 中文：目录列表的统计摘要。
 export interface SourceDirectorySummary {
   directoryCount: number;
   sourceCount: number;
 }
 
+// 中文：一个目录下的地图源与子目录列表。
 export interface SourceListing {
   directory: string;
   truncated: boolean;
@@ -85,17 +94,21 @@ export interface SourceListing {
   summary: SourceDirectorySummary;
 }
 
+// 中文：带当前目录信息的子目录列表。
 export interface SourceDirectoryListing extends SourceListing {
   currentDirectory: SourceDirectory;
 }
 
+// 中文：根目录级的地图源列表响应。
 export interface SourceListResponse extends SourceListing {
   available: boolean;
   roots: SourceRoot[];
 }
 
+// 中文：根目录或子目录列举结果的联合类型。
 export type SourceBrowserListing = SourceListResponse | SourceDirectoryListing;
 
+// 中文：一次导入完成后的地图元信息。
 export interface ImportedMap {
   id: string;
   name: string;
@@ -106,12 +119,14 @@ export interface ImportedMap {
   dataExportSupported: boolean;
 }
 
+// 中文：导入接口的响应，包含是否命中缓存。
 export interface ImportResponse {
   cached: boolean;
   catalogUrl: string;
   map: ImportedMap;
 }
 
+// 中文：数据导出的结果与校验信息。
 export interface DataExportResponse {
   exportId: string;
   fileName: string;
@@ -122,12 +137,14 @@ export interface DataExportResponse {
   expiresAt: string;
 }
 
+// 中文：轴对齐包围盒，单位与坐标系与场景一致。
 export interface Bounds {
   min: [number, number, number];
   max: [number, number, number];
 }
 
 /** One main actor and the actors attached to it; the child order is meaningful. */
+// 中文：一个主体及其附带子物体，子项顺序有意义。
 export interface ActorGroup {
   main: number;
   children: number[];
@@ -140,6 +157,7 @@ export interface ActorGroup {
  * singleton settings actors whose first fields are not dye contain the full
  * parameter array as uint32 float words instead.
  */
+// 中文：按记录下标保存的 actor 自定义参数。
 export interface ActorCustomParams {
   index: number;
   values: number[];
@@ -148,11 +166,13 @@ export interface ActorCustomParams {
 }
 
 /** The two relationship maps a `.data` file carries, by actor ID. */
+// 中文：`.data` 文件中的两类关系映射（成对连接与主从分组）。
 export interface MapLinks {
   pairs: [number, number][];
   groups: ActorGroup[];
 }
 
+// 中文：地图清单，描述场景数据、坐标系统与各类产物地址。
 export interface SceneManifest {
   schemaVersion: 1;
   sceneKey: string;
@@ -201,6 +221,7 @@ export interface SceneManifest {
   navmesh: NavmeshArtifact | null;
 }
 
+// 中文：固定步长的二进制 actor 记录文件描述。
 export interface BinaryArtifact {
   url: string;
   format: "UGCA/2";
@@ -210,6 +231,7 @@ export interface BinaryArtifact {
   sha256: string;
 }
 
+// 中文：导航网格二进制产物描述。
 export interface NavmeshArtifact {
   url: string;
   format: "UGCN/1";
@@ -220,6 +242,7 @@ export interface NavmeshArtifact {
   sha256: string;
 }
 
+// 中文：解码后的一条 actor 记录。
 export interface ActorRecord {
   recordIndex: number;
   actorId: number;
@@ -242,6 +265,7 @@ export interface ActorRecord {
  * The two are not comparable, which is exactly the trap this table exists to
  * keep out of the UI: 防御塔's 攻击范围 runs 1..6 and stores 1000..6000.
  */
+// 中文：一行自定义属性（玩家可修改的游戏数值）。
 export interface ItemAttribute {
   id: number;
   /** The row's own name; the prefix the option labels are keyed by. */
@@ -260,6 +284,7 @@ export interface ItemAttribute {
 }
 
 /** One row of the cooked UGCItem table, published as `items-v1.json`. */
+// 中文：烘焙物品表中的一行。
 export interface ItemCatalogEntry {
   id: number;
   name: string;
@@ -318,6 +343,7 @@ export interface ItemCatalogEntry {
 }
 
 /** See `ItemCatalogEntry.paramScale`. */
+// 中文：随物品参数缩放的组件配置。
 export interface ItemParamScale {
   attribute: string;
   /** Its `UGCCustomAttribute` row ID, to find the slot in `customProperty`. */
@@ -328,6 +354,7 @@ export interface ItemParamScale {
   components: string[];
 }
 
+// 中文：完整的物品表，附带所有属性定义。
 export interface ItemCatalog {
   schemaVersion: 6;
   sourceSha256: string;
@@ -338,6 +365,7 @@ export interface ItemCatalog {
 }
 
 /** One item or MOSA card icon, decoded and re-encoded under `icon-v1/`. */
+// 中文：一个已重新编码的物品或 MOSA 卡牌图标。
 export interface IconLibraryEntry {
   /** The ItemID or CardId the icon belongs to; the file is named after it. */
   id: number;
@@ -348,6 +376,7 @@ export interface IconLibraryEntry {
   byteLength: number;
 }
 
+// 中文：图标库索引，按 ID 指向各个图标文件。
 export interface IconLibraryIndex {
   schemaVersion: 1;
   /** The longest side any published icon was shrunk to fit within. */
@@ -366,6 +395,7 @@ export interface IconLibraryIndex {
  * transform in this artifact; `loadAssetMap` is where they cross into the
  * scene's.
  */
+// 中文：一个发射器在粒子存活期内对粒子的作用，使用 Unreal 轴向。
 export interface PartAnimation {
   /** Seconds a particle lives, which is the period of the loop. */
   lifetime: number;
@@ -382,6 +412,7 @@ export interface PartAnimation {
 }
 
 /** One component template an item's Blueprint places, mesh or mesh particle. */
+// 中文：蓝图中放置的一个组件模板，可能是网格或网格粒子。
 export interface MeshPlacement {
   /** Geometry key; the baked library holds one mesh per distinct key. */
   assetKey: string;
@@ -477,6 +508,7 @@ export interface MeshPlacement {
  * Read from the instance's parameters by `tools/ugc_asset_map.read_flame_volume`,
  * which is also where the terms it deliberately leaves behind are listed.
  */
+// 中文：M_UGC_Flame 除普通表面参数外需要的烘焙字段。
 export interface PartFlame {
   /**
    * The three stops of the colour ramp: `Color`, `ColorB`, `ColorC`, dim to
@@ -517,6 +549,7 @@ export interface PartFlame {
  * `T_Water_Caustics_03_C`, bright ripples on black, and drawing it as a colour
  * map turns 禁弦块 into an opaque box veined with dark red.
  */
+// 中文：M_UGC_Water 除普通表面参数外需要的烘焙字段。
 export interface PartWater {
   /** `WaterBaseColor`, linear RGB; its alpha is the part's `opacity`. */
   color: [number, number, number];
@@ -526,6 +559,7 @@ export interface PartWater {
   tileMetres: number;
 }
 
+// 中文：物品到其可绘制组件的映射条目。
 export interface AssetMapEntry {
   id: number;
   name: string;
@@ -538,6 +572,7 @@ export interface AssetMapEntry {
 }
 
 /** The ItemID to asset map published as `assets-v1.json`. */
+// 中文：ItemID 到资源描述的烘焙映射表。
 export interface AssetMap {
   schemaVersion: 9;
   itemCount: number;
@@ -549,6 +584,7 @@ export interface AssetMap {
   items: AssetMapEntry[];
 }
 
+// 中文：视口性能与相机状态指标。
 export interface ViewerMetrics {
   fps: number;
   drawCalls: number;
@@ -559,6 +595,7 @@ export interface ViewerMetrics {
 }
 
 /** One entry of the baked glTF asset library, published as `mesh-v1/index.json`. */
+// 中文：几何库中的一个 asset 条目。
 export interface MeshLibraryAsset {
   assetKey: string;
   mesh: string;
@@ -566,6 +603,7 @@ export interface MeshLibraryAsset {
   triangleCount: number;
 }
 
+// 中文：几何库的索引，指向一个 glb 载荷。
 export interface MeshLibraryIndex {
   schemaVersion: 1;
   url: string;
@@ -578,6 +616,7 @@ export interface MeshLibraryIndex {
 }
 
 /** One entry of the baked diffuse library, published as `texture-v1/index.json`. */
+// 中文：贴图库索引中的一个 mip 分级范围。
 export interface TextureLibraryMip {
   width: number;
   height: number;
@@ -585,6 +624,7 @@ export interface TextureLibraryMip {
   byteLength: number;
 }
 
+// 中文：一张烘焙贴图在载荷中的位置与元数据。
 export interface TextureLibraryEntry {
   /** What the map is for: "diffuse" is colour, the rest are shading data. */
   role: string;
@@ -615,6 +655,7 @@ export interface TextureLibraryEntry {
   mips: TextureLibraryMip[];
 }
 
+// 中文：贴图库索引，指向一个共享的二进制载荷。
 export interface TextureLibraryIndex {
   schemaVersion: 4;
   url: string;
@@ -632,6 +673,7 @@ export interface TextureLibraryIndex {
  * Rates are per thousand world units and heights and distances are
  * centimetres; `scene/heightFog.ts` is the one place that converts them.
  */
+// 中文：一个关卡的指数高度雾参数，使用 Unreal 单位。
 export interface EnvironmentFog {
   /** Linear RGB the fog adds. */
   inscattering: [number, number, number];
@@ -652,6 +694,7 @@ export interface EnvironmentFog {
  * `index` is the `skyLevelNameIndex` a map file stores, which is the N in the
  * `UGCMap_SkyRender_N` level this was read from.
  */
+// 中文：一个天空预设（天空球、光照、雾与后处理）。
 export interface EnvironmentSkyPreset {
   index: number;
   level: string;
@@ -726,6 +769,7 @@ export interface EnvironmentSkyPreset {
 }
 
 /** How far and how finely the sun's cascaded shadows reach. */
+// 中文：太阳级联阴影的覆盖范围与分布。
 export interface EnvironmentSunShadow {
   /** Centimetres of view distance the cascades cover; zero casts nothing. */
   distance: number;
@@ -747,6 +791,7 @@ export interface EnvironmentSunShadow {
  * `xyz` is per channel and `w` multiplies all three, exactly as Unreal's
  * colour wheels present them.
  */
+// 中文：一个影调区间的调色参数。
 export interface EnvironmentGradingTerms {
   saturation: [number, number, number, number];
   contrast: [number, number, number, number];
@@ -762,6 +807,7 @@ export interface EnvironmentGradingTerms {
  * defaults, so nothing here is an override to be interpreted: an absent
  * setting is not possible and a present one is what the game draws with.
  */
+// 中文：已解析完成的整条后处理链。
 export interface EnvironmentPostProcess {
   /** The filmic curve's five parameters; the game reshapes three of them. */
   film: {
@@ -822,6 +868,7 @@ export interface EnvironmentPostProcess {
 }
 
 /** The maps one ground preset's plane wears. */
+// 中文：一个地面预设所用平面采样的贴图表。
 export interface EnvironmentGroundSurface {
   material: string;
   diffuse: string;
@@ -834,6 +881,7 @@ export interface EnvironmentGroundSurface {
 }
 
 /** The translucent sheet 水面 lays over its ground. */
+// 中文：地面预设上方叠加的半透明水面。
 export interface EnvironmentWaterSurface {
   material: string;
   /** Linear RGB, and the alpha the sheet is drawn at. */
@@ -855,6 +903,7 @@ export interface EnvironmentWaterSurface {
 }
 
 /** One ground preset; `index` is the `groundNameIndex` a map file stores. */
+// 中文：一个地面预设及其可选水面。
 export interface EnvironmentGroundPreset {
   index: number;
   blueprint: string;
@@ -862,6 +911,7 @@ export interface EnvironmentGroundPreset {
   water: EnvironmentWaterSurface | null;
 }
 
+// 中文：环境库索引，同时包含天空/地面预设与共享贴图列表。
 export interface EnvironmentLibraryIndex {
   schemaVersion: 3;
   url: string;

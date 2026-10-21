@@ -1,3 +1,4 @@
+// 中文：加载 texture-v1 烘焙漫反射贴图库，并核对索引与载荷。
 import { type Texture } from "three";
 import { requestBuffer, requestJson } from "./client";
 import type { GpuPreference } from "../scene/gpuSupport";
@@ -9,6 +10,7 @@ import { sha256Hex } from "./sha256";
 export const TEXTURE_INDEX_URL = "/artifacts/texture-v1/index.json";
 const ARTIFACT_BASE = "/artifacts/";
 
+// 中文：路径到纹理及平均色的集合，并记录当前设备不支持的格式。
 export interface TextureLibrary {
   /** Diffuse object path to its ready-to-bind texture. */
   byPath: Map<string, Texture>;
@@ -32,6 +34,7 @@ export interface TextureLibrary {
  * surface keeps its paint colour on white, which is what the viewer showed
  * before textures existed.
  */
+// 中文：加载纹理库；缺失时表面保持白底加玩家颜色。
 export async function loadTextureLibrary(
   signal?: AbortSignal,
   gpuPreference: GpuPreference = "high-performance",

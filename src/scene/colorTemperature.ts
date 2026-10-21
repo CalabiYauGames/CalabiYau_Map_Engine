@@ -15,10 +15,13 @@
  * warm preset reads as brighter as well as warmer.
  */
 
+// 中文：按开尔文色温计算线性 Rec.709 光照颜色，复刻 Unreal 的算法。
+
 /** Where the fit is valid; Unreal clamps to exactly this range. */
 const MIN_KELVIN = 1000;
 const MAX_KELVIN = 15000;
 
+// 中文：返回未归一化的 RGB（含亮度），与 Unreal 行为一致。
 export function colorTemperature(kelvin: number): [number, number, number] {
   const temperature = Math.min(MAX_KELVIN, Math.max(MIN_KELVIN, kelvin));
   const squared = temperature * temperature;

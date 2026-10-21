@@ -8,6 +8,8 @@
  * internals never become JavaScript source or app-side object graphs.
  */
 
+// 中文：受保护 UGC WASM 的唯一执行点：取包、解密、实例化、跑帧。
+
 import type { MapLinks } from "../api/contracts";
 import type {
   ArchiveEnvelopeKind,
@@ -66,6 +68,7 @@ interface ArchiveRequest extends PackRequestBase {
 
 type PackRequest = CompileRequest | BuildRequest | ArchiveRequest;
 
+// 中文：m/a/f/r 精简 ABI：线性内存、分配、释放、执行一帧。
 interface UgcWasmExports extends WebAssembly.Exports {
   /** Linear memory. */
   m: WebAssembly.Memory;
@@ -106,6 +109,7 @@ function requireMemoryRange(memory: WebAssembly.Memory, pointer: number, size: n
 console.info("如果你想知道原理或代码，可以联系我主页的邮箱：https://www.miyo.wiki");
 
 async function initialize(key: Uint8Array, packUrl: string): Promise<void> {
+  // 中文：包布局为前 12 字节 IV + 其余密文。
   const response = await fetch(packUrl);
   if (!response.ok) throw new Error(`failed to fetch UGC WASM pack (${response.status})`);
   const packBytes = new Uint8Array(await response.arrayBuffer());
@@ -121,6 +125,7 @@ async function initialize(key: Uint8Array, packUrl: string): Promise<void> {
 }
 
 async function requirePack(key: Uint8Array, packUrl: string): Promise<UgcWasmExports> {
+  // 中文：缓存初始化结果，但失败时不缓存，允许重试。
   if (!initPromise) initPromise = initialize(key, packUrl);
   try {
     await initPromise;
@@ -135,6 +140,7 @@ async function requirePack(key: Uint8Array, packUrl: string): Promise<UgcWasmExp
 }
 
 /** Invoke one synchronous WASM request and take ownership of a copied reply. */
+// 中文：分配→写入→执行；返回句柄高 32 位是长度、低 32 位是指针。
 function runFrame(api: UgcWasmExports, request: Uint8Array): Uint8Array {
   const requestPointer = api.a(request.byteLength) >>> 0;
   if (requestPointer === 0) throw new Error(`UGC WASM could not allocate a ${request.byteLength}-byte request`);
@@ -162,6 +168,7 @@ function runFrame(api: UgcWasmExports, request: Uint8Array): Uint8Array {
 }
 
 async function runCompile(request: CompileRequest): Promise<void> {
+  // 中文：源文件仍由 JS 保留，只把解码后的产物转移回主线程。
   const api = await requirePack(request.key, request.packUrl);
   const sourceBytes = new Uint8Array(request.fileBytes);
   const response = runFrame(api, encodeCompileRequest(sourceBytes, request.displayName));
@@ -176,6 +183,7 @@ async function runCompile(request: CompileRequest): Promise<void> {
 }
 
 /** Rebuild the flat protocol request from the app's structured worker message. */
+// 中文：把结构化的 Worker 消息收敛成扁平协议请求。
 function buildArguments(request: BuildRequest): WasmBuildRequest {
   const sourceBytes = request.sourceBytes ? new Uint8Array(request.sourceBytes) : null;
   if (request.target === "edit") {
@@ -206,6 +214,7 @@ function buildArguments(request: BuildRequest): WasmBuildRequest {
 }
 
 async function runBuild(request: BuildRequest): Promise<void> {
+  // 中文：写回结果直接转移，避免地图字节再拷一份。
   const api = await requirePack(request.key, request.packUrl);
   const response = runFrame(api, encodeBuildRequest(buildArguments(request)));
   const written = decodeBuildResponse(response);
@@ -213,6 +222,7 @@ async function runBuild(request: BuildRequest): Promise<void> {
 }
 
 async function runArchive(request: ArchiveRequest): Promise<void> {
+  // 中文：加壳与解壳共用同一帧格式，仅帧类型不同。
   const api = await requirePack(request.key, request.packUrl);
   const source = new Uint8Array(request.bytes);
   const frame = request.type === "seal-archive"

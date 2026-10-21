@@ -1,3 +1,4 @@
+// 中文：全局指针守卫：抑制视图上的原生右键菜单/文本选择，并清除按钮焦点。
 /**
  * What pointer presses are allowed to do to the page itself.
  *
@@ -79,6 +80,7 @@ export function installPointerGuards(): () => void {
     // shortcut for the stale control, and the live region/face/move preview
     // never sees the key. A press on the scene canvas explicitly hands the
     // keyboard route back to the viewport before any gesture claims the event.
+    // 中文：按下场景画布时主动 blur 残留控件，把键盘焦点交还给视口。
     if (!(event.target instanceof HTMLCanvasElement) || !event.target.classList.contains("scene-canvas")) return;
     const active = document.activeElement;
     if (active instanceof HTMLElement && active !== document.body) active.blur();
@@ -88,6 +90,7 @@ export function installPointerGuards(): () => void {
   };
   const onClick = (event: MouseEvent) => {
     if (event.detail <= 0 || !(event.target instanceof Element)) return;
+    // 中文：鼠标点击后释放按钮焦点，避免后续空格键重复触发点击。
     const button = event.target.closest("button");
     if (button instanceof HTMLButtonElement) button.blur();
   };

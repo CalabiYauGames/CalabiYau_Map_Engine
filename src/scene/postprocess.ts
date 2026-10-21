@@ -6,6 +6,8 @@ import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPa
 import type { EnvironmentPostProcess } from "../api/contracts";
 import { UnrealGlowPass, UnrealOutputPass } from "./unrealBloom";
 
+// 中文：后处理链——编辑器柔光 Bloom 或游戏 Unreal glow + 调色输出。
+
 /**
  * Only what is brighter than white blooms, and only a little.
  *
@@ -40,6 +42,7 @@ const BLOOM_RADIUS = 0.3;
 const DEFAULT_SAMPLES = 4;
 
 /** What the scene pass alone drew, before the post chain adds its own quads. */
+// 中文：场景 pass 实际绘制量（后处理 quad 不计入）。
 export interface SceneDrawStats {
   calls: number;
   triangles: number;
@@ -53,6 +56,7 @@ export interface SceneDrawStats {
  * the scene target, and the scale sizes the five mips the bloom is blurred
  * across.
  */
+// 中文：后处理的开销参数：MSAA 采样数与 bloom 链分辨率比例。
 export interface PostQuality {
   /** Samples the scene target is multisampled at; zero for none. */
   samples: number;
@@ -70,6 +74,7 @@ export interface PostQuality {
  * is drawn and before any post pass runs, is the only point where it means what
  * the status bar claims.
  */
+// 中文：在场景绘制后立即快照 renderer.info，避开后续全屏 pass 的污染。
 class ProbedRenderPass extends RenderPass {
   readonly stats: SceneDrawStats = { calls: 0, triangles: 0 };
 
@@ -107,6 +112,7 @@ class ProbedRenderPass extends RenderPass {
  * per-frame cost. Turning it off in the game chain still leaves the vignette
  * and the curve, since neither is optional in the game either.
  */
+// 中文：画面输出阶段：直接上屏或经 EffectComposer 链。
 export class ScenePost {
   private composer: EffectComposer | null = null;
   private scenePass: ProbedRenderPass | null = null;
@@ -245,6 +251,7 @@ export class ScenePost {
     this.applyBloomSize();
   }
 
+  // 中文：按当前设置重建整个后处理链。
   private build(): void {
     if (!this.wanted) return;
     this.measure();
@@ -310,6 +317,7 @@ export class ScenePost {
     this.applyBloomSize();
   }
 
+  // 中文：绘制一帧（后处理关闭时直接渲染场景）。
   render(): void {
     if (this.composer && this.enabled) this.composer.render();
     else this.renderer.render(this.scene, this.camera);

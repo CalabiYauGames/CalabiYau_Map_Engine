@@ -1,3 +1,4 @@
+// 中文：设置弹窗：相机、显示、画质、编辑、文件目录与关于六个分页。
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import {
   FolderPlus,
@@ -722,6 +723,8 @@ export function SettingsDialog(props: SettingsDialogProps) {
   useEffect(() => {
     if (fileAccessMode === "picker" && section === "roots") setSection("editing");
   }, [fileAccessMode, section]);
+
+  // 中文：移动端无目录句柄，文件目录分页会隐藏并自动切走。
 
   if (!open) return null;
 

@@ -19,9 +19,12 @@
  *   into `EPMGameModeType`.
  */
 
+// 中文：地图设置字段与游戏自带枚举表——尺寸、模式、地面与天空。
+
 import { MAP_SIZE_CELLS, mapSizeLabel } from "./imageMap/paintBlocks";
 import type { MapHeaderPatch } from "../data/compileInWorker";
 
+// 中文：一份地图设置：名称、尺寸索引、游戏模式与地面/天空索引。
 export interface MapSettings {
   /** Player-visible name; carried by the file name, not by the payload. */
   mapName: string;
@@ -46,6 +49,7 @@ export interface MapSettingChoice {
  * number -- 无限团竞 is play mode 1 but game mode 13, and 13 is what the sample
  * map's header and file name both carry.
  */
+// 中文：游戏模式选项，值为写入文件的 EPMGameModeType 字节。
 export const GAME_MODE_OPTIONS: MapSettingChoice[] = [
   { value: 2, label: "爆破入侵" },
   { value: 13, label: "无限团竞" },
@@ -58,6 +62,7 @@ export const GAME_MODE_OPTIONS: MapSettingChoice[] = [
 ];
 
 /** `Switch_FloorType`, index = `groundNameIndex`. */
+// 中文：地面类型选项，索引对应 Switch_FloorType。
 export const GROUND_OPTIONS: MapSettingChoice[] = [
   { value: 0, label: "草地" },
   { value: 1, label: "水面" },
@@ -66,12 +71,14 @@ export const GROUND_OPTIONS: MapSettingChoice[] = [
 ];
 
 /** `Switch_SkyBoxType`, index = `skyLevelNameIndex`; one `UGCMap_SkyRender_N` each. */
+// 中文：天空盒选项，索引对应 Switch_SkyBoxType。
 export const SKY_OPTIONS: MapSettingChoice[] = [
   { value: 0, label: "晴天" },
   { value: 1, label: "黄昏" },
   { value: 2, label: "乌云" },
 ];
 
+// 中文：地图尺寸选项，来自 MAP_SIZE_CELLS 并按键值排序。
 export const MAP_SIZE_OPTIONS: MapSettingChoice[] = Object.keys(MAP_SIZE_CELLS)
   .map(Number)
   .sort((a, b) => a - b)
@@ -113,12 +120,14 @@ export const DEFAULT_MAP_SETTINGS: MapSettings = {
  * post-process drive the whole frame, half a world is not a view of anything
  * the game shows.
  */
+// 中文：环境预览开关：是否在视口中绘制天空与地面。
 export interface EnvironmentPreview {
   world: boolean;
 }
 
 export const DEFAULT_ENVIRONMENT_PREVIEW: EnvironmentPreview = { world: true };
 
+// 中文：兼容旧版 sky/ground 两个开关，统一迁移为 world。
 export function sanitizeEnvironmentPreview(value: unknown): EnvironmentPreview {
   const raw = (typeof value === "object" && value !== null ? value : {}) as Record<string, unknown>;
   if (typeof raw.world === "boolean") return { world: raw.world };
@@ -160,6 +169,7 @@ export function skyLabel(value: number): string {
  * Length is counted the way `UKismetStringLibrary.Len` counts it, in UTF-16
  * units, so an astral character costs two.
  */
+// 中文：按游戏规则校验地图名；返回错误文案，合法时返回 null。
 export function mapNameError(name: string): string | null {
   if (name.length < MAP_NAME_MIN_LENGTH || name.length > MAP_NAME_MAX_LENGTH) {
     return `地图名需要 ${MAP_NAME_MIN_LENGTH} - ${MAP_NAME_MAX_LENGTH} 个字符`;
@@ -173,6 +183,7 @@ export function mapNameError(name: string): string | null {
 }
 
 /** `2026.08.07-21.10.47`, local time, as the game stamps its saves. */
+// 中文：按游戏的保存命名习惯格式化时间戳。
 export function fileTimestamp(at: Date): string {
   const pad = (value: number): string => String(value).padStart(2, "0");
   const date = [at.getFullYear(), pad(at.getMonth() + 1), pad(at.getDate())].join(".");
@@ -198,6 +209,7 @@ export function fileTimestamp(at: Date): string {
  * the game mode (`FileListItem:UpdateInfoByName`, which is where the `?EditMode=`
  * it launches the editor with comes from).
  */
+// 中文：按「模式_时间戳_名称.data」规则生成存档文件名。
 export function mapFileName(settings: MapSettings, at: Date): string {
   return `${settings.gameMode}_${fileTimestamp(at)}_${settings.mapName}.data`;
 }
@@ -208,6 +220,7 @@ export function mapFileName(settings: MapSettings, at: Date): string {
  * A port of `UGCFileProxy:GetShowNameByName`: three or more underscore-separated
  * fields means the third one is the name, and anything else is shown whole.
  */
+// 中文：从文件名反解玩家可见的地图名（第三段）。
 export function showNameOf(fileName: string): string {
   const stem = fileName.replace(/\.data$/i, "");
   const fields = stem.split("_");
@@ -244,6 +257,7 @@ function trailingGroup(name: string): { at: number; value: number | null } | nul
  * name -- 草稿箱 splits on underscores and shows field three -- so the slip is
  * invisible from the outside, and this returns `my map (3)`.
  */
+// 中文：复制地图时生成「名字(N+1)」，N 取本地所有地图的最大编号。
 export function copyMapName(originalName: string, localNames: Iterable<string>): string {
   const own = trailingGroup(originalName);
   const base = own ? originalName.slice(0, own.at) : originalName;
@@ -256,6 +270,7 @@ export function copyMapName(originalName: string, localNames: Iterable<string>):
 }
 
 /** One line of the settings, for a panel that has no room for five. */
+// 中文：设置摘要单行文本，供空间受限的面板展示。
 export function settingsSummary(settings: MapSettings): string {
   return [gameModeLabel(settings.gameMode), mapSizeLabel(settings.mapSize), groundLabel(settings.groundNameIndex), skyLabel(settings.skyLevelNameIndex)].join(" · ");
 }
@@ -281,6 +296,7 @@ export function mapSettingsEqual(a: MapSettings, b: MapSettings): boolean {
  * so renaming an existing map is a thing you do to a file, not an edit that can
  * be written into one.
  */
+// 中文：计算已打开地图头字段需要的最小改动（不含名称）。
 export function headerPatchFor(next: MapSettings, original: MapSettings): MapHeaderPatch {
   const patch: MapHeaderPatch = {};
   if (next.mapSize !== original.mapSize) patch.mapSize = next.mapSize;
@@ -302,6 +318,7 @@ function integerOr(value: unknown, fallback: number, min: number, max: number): 
  * grown a map size the dumped enum never named once already, and a stored 4
  * should survive this app not knowing what to call it.
  */
+// 中文：读取持久化设置：越界值回退默认，未知但可存的索引保留。
 export function sanitizeMapSettings(value: unknown): MapSettings {
   const raw = (typeof value === "object" && value !== null ? value : {}) as Partial<Record<keyof MapSettings, unknown>>;
   const mapName = typeof raw.mapName === "string" && raw.mapName.length ? raw.mapName.slice(0, MAP_NAME_MAX_LENGTH) : DEFAULT_MAP_SETTINGS.mapName;

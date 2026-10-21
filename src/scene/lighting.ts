@@ -4,6 +4,8 @@ import { colorTemperature } from "./colorTemperature";
 import { sunDirection } from "./environmentPreset";
 import type { ProbeRadiance } from "./environment";
 
+// 中文：光照装配——游戏预设（关卡太阳/天光）与编辑器三灯两套形态。
+
 /**
  * The lighting rig, in the two shapes this viewer has.
  *
@@ -169,6 +171,7 @@ function luminance(color: Color): number {
  * rather than here -- a reflection and the light it agrees with cannot be
  * allowed to disagree about whether the world has a colour cast.
  */
+// 中文：按 Rec.709 亮度把颜色去色但保留亮度。
 export function whitened(color: Color): Color {
   const level = luminance(color);
   return level > 0 ? new Color(level, level, level) : new Color(0, 0, 0);
@@ -185,6 +188,7 @@ function displayColor(channels: readonly [number, number, number]): Color {
  * the frame is worth shadowing, and because the sky preview's own dome is lit
  * by it.
  */
+// 中文：某预设太阳的实际颜色（含色温增益）。
 export function sunColor(sky: EnvironmentSkyPreset | null): Color {
   const sun = sky?.sun;
   if (!sun) return new Color(KEY_COLOR);
@@ -203,6 +207,7 @@ export function sunColor(sky: EnvironmentSkyPreset | null): Color {
  * reflection and a diffuse response disagreeing about what is overhead is the
  * one thing the environment scene exists to prevent.
  */
+// 中文：天光（环境）颜色及用于重建环境房间的亮度比例。
 export function skyAmbientColor(sky: EnvironmentSkyPreset | null): Color {
   if (!sky?.skyLight) return new Color(SKY_COLOR);
   const color = displayColor(sky.skyLight.color);
@@ -233,6 +238,7 @@ export function skyAmbientTint(sky: EnvironmentSkyPreset | null): Color {
   return new Color(level, level, level);
 }
 
+// 中文：场景三灯控制器：天光半球光 + 主光 + 补光。
 export class SceneLighting {
   private readonly hemisphere = new HemisphereLight(SKY_COLOR, GROUND_BOUNCE_COLOR, AMBIENT_INTENSITY);
   private readonly key = new DirectionalLight(KEY_COLOR, KEY_INTENSITY);
@@ -256,6 +262,7 @@ export class SceneLighting {
   }
 
   /** Put the editor's own three-light rig back. */
+  // 中文：恢复编辑器默认三灯配置。
   applyEditorRig(): void {
     this.hemisphere.color.setHex(SKY_COLOR);
     this.hemisphere.groundColor.setHex(GROUND_BOUNCE_COLOR);
@@ -296,6 +303,7 @@ export class SceneLighting {
    * and every term in that is either the level's or something read off the
    * cube -- there is no longer a number in this file set by eye.
    */
+  // 中文：按关卡数据设置太阳与天光，关闭补光以避免多余阴影。
   applyGameRig(sky: EnvironmentSkyPreset, probeRadiance: ProbeRadiance | null = null): void {
     this.fill.intensity = 0;
     // The ambient, from the level's own sky light rather than from the probe;

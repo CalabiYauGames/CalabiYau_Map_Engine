@@ -1,3 +1,4 @@
+// 中文：体素网格化 Worker 客户端/池：请求版本关联与背压控制。
 import {
   hasVoxelMeshCorrelation,
   isCurrentVoxelMeshResponse,
@@ -14,6 +15,7 @@ export type VoxelMeshJob = Omit<VoxelMeshRequest, "type" | "session" | "requestI
 export const MAX_VOXEL_MESH_IN_FLIGHT = 4;
 
 /** Minimal surface used by the browser Worker and lifecycle-test doubles. */
+// 中文：Worker 最小接口，便于测试替身的接入。
 export interface VoxelMesherWorkerEndpoint {
   addEventListener(type: string, listener: EventListenerOrEventListenerObject): void;
   removeEventListener(type: string, listener: EventListenerOrEventListenerObject): void;
@@ -68,6 +70,7 @@ function hasSuccessPayload(response: VoxelMeshResponse): response is VoxelMeshSu
  * Owns one lazy Worker and accepts a result only while it is still the newest
  * request for the exact chunk and six-face halo revision tuple.
  */
+// 中文：单 Worker 客户端：只接受最新请求（同块同 halo 版本）的回复。
 export class VoxelMesherWorkerClient {
   private worker: VoxelMesherWorkerEndpoint | null = null;
   private sequence = 0;
@@ -191,6 +194,7 @@ export class VoxelMesherWorkerClient {
     }
   }
 
+  // 中文：将任务快照转移（零拷贝）给 Worker 并返回结果 Promise。
   /** Transfer a job-owned compact snapshot to the Worker. */
   mesh(job: VoxelMeshJob, signal?: AbortSignal): Promise<VoxelMeshSuccess> {
     if (signal?.aborted) return Promise.reject(abortError());
@@ -270,6 +274,7 @@ export class VoxelMesherWorkerClient {
  * than one core. `VoxelMesherWorkerClient` remains the correlation/lifecycle
  * boundary for each endpoint; this class only assigns independent chunks.
  */
+// 中文：多 Worker 池：按空闲容量分配块，并行生成网格。
 export class VoxelMesherWorkerPool {
   private readonly clients: VoxelMesherWorkerClient[] = [];
   private currentSession: number;

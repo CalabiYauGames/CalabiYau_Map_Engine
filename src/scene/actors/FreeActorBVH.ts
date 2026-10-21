@@ -1,13 +1,16 @@
+// 中文：自由摆放 actor 的动态 BVH——支持增量插入/删除与最近射线求交。
 import type { Box3, Ray } from "three";
 
 const DEFAULT_FAT_MARGIN = 0.25;
 const ACCEPT_ALL = (): boolean => true;
 
+// 中文：BVH 的叶子条目：actor id + 世界包围盒。
 export interface FreeActorBounds {
   id: number;
   bounds: Box3;
 }
 
+// 中文：射线命中结果：id、距离（米）与命中面法线。
 export interface FreeActorRayHit {
   id: number;
   /** Distance from the ray origin in scene metres. */
@@ -240,6 +243,7 @@ function surfaceDistance(
  * is normally O(log n + k), where k is the number of overlapping candidates,
  * with the unavoidable O(n) worst case when every AABB overlaps the ray.
  */
+// 中文：自由 actor 的动态最近邻查询加速结构（Morton 排序建树 + 平衡更新）。
 export class FreeActorBVH {
   private readonly fatMargin: number;
   private readonly leaves = new Map<number, TreeNode>();
@@ -268,6 +272,7 @@ export class FreeActorBVH {
   }
 
   /** Replace the complete index with one spatially ordered, balanced tree. */
+  // 中文：O(n log n) 重建整棵树（Morton 排序后递归二分）。
   build(entries: Iterable<FreeActorBounds>): void {
     const pending: Array<{ id: number; bounds: BoundsValues }> = [];
     const ids = new Set<number>();
@@ -321,6 +326,7 @@ export class FreeActorBVH {
   }
 
   /** Insert a new leaf or incrementally refit the existing one. */
+  // 中文：新增叶子或就地更新；小移动仅需 refit。
   upsert(id: number, bounds: Box3): void {
     const values = readBounds(id, bounds);
     const existing = this.leaves.get(id);
@@ -373,6 +379,7 @@ export class FreeActorBVH {
    * matching Three's `Ray.intersectBox` semantics. Equal-distance hits resolve
    * to the smaller actor ID, independent of tree shape.
    */
+  // 中文：返回最近的 AABB 表面命中；按距离裁剪并按 id 定序。
   raycastNearest(
     ray: Ray,
     maxDistance = Number.POSITIVE_INFINITY,

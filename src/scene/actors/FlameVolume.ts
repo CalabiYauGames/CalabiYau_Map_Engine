@@ -1,3 +1,4 @@
+// 中文：危险区域/火焰块的裙边着色器：噪波推移色带 + 向上淡出。
 import { Color, Vector2 } from "three";
 import type { SurfaceFlame } from "../../api/loadAssetMap";
 import { applyActorUv } from "../surfaceCommon";
@@ -28,6 +29,7 @@ import { applyActorUv } from "../surfaceCommon";
  */
 
 /** Whether this surface is the skirt, which is the half that needs a shader. */
+// 中文：判断是否为火焰裙边网格（而非封闭立方体）。
 export function isFlameShell(flame: SurfaceFlame | null): boolean {
   return flame !== null && flame.ramp.length === 3;
 }
@@ -148,6 +150,7 @@ const FLAME_FRAGMENT = /* glsl */ `
 export const FLAME_FRAGMENT_ANCHOR = "#include <alphamap_fragment>";
 
 /** Rewrite one material's stages to draw the skirt of a hazard volume. */
+// 中文：为材质注入火焰裙边着色，tileByInstanceScale 时噪波随实例拉伸。
 export function applyFlameShell(
   shader: { vertexShader: string; fragmentShader: string },
   tileByInstanceScale = true,
@@ -176,6 +179,7 @@ export function applyFlameShell(
  * the shared clock every scrolling surface runs on and is passed in rather than
  * imported, so that this module owns no state.
  */
+// 中文：生成火焰色带与推移参数 uniform。
 export function flameUniforms(flame: SurfaceFlame, uvTime: { value: number }): Record<string, { value: unknown }> {
   const [a, b, c] = flame.ramp;
   return {

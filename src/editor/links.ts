@@ -22,10 +22,13 @@
  * It is visual repair state only and is never written into the native maps.
  */
 
+// 中文：actor 之间的配对/编组关系，以及编辑器 id 与文件 actorId 的转换。
 import type { MapLinks } from "../api/contracts";
 
+// 中文：链接种类：配对或编组。
 export type LinkKind = "pair" | "group";
 
+// 中文：成对放置的两个 actor。
 export interface EditorPairLink {
   kind: "pair";
   /** Editor id of the actor the player placed. */
@@ -34,6 +37,7 @@ export interface EditorPairLink {
   children: number[];
 }
 
+// 中文：按顺序排列的编组路径。
 export interface EditorGroupLink {
   kind: "group";
   /** Root of the ordered path. */
@@ -42,6 +46,7 @@ export interface EditorGroupLink {
   children: number[];
 }
 
+// 中文：上游缺失后保留的编辑器专用孤立路径。
 /**
  * A surviving run after its upstream path was broken.
  *
@@ -57,6 +62,7 @@ export interface EditorOrphanLink {
 export type RootedEditorLink = EditorPairLink | EditorGroupLink;
 export type EditorLink = RootedEditorLink | EditorOrphanLink;
 
+// 中文：物品可关联的配对/子项 id。
 /** What an item may be attached to, as `items-v1.json` publishes it. */
 export interface ItemRelations {
   /** ItemID of the partner placed alongside this item, or 0. */
@@ -74,16 +80,19 @@ export function relationsFrom(
   };
 }
 
+// 中文：链接涉及的全部 id。
 /** Every id a link mentions. */
 export function linkMembers(link: EditorLink): number[] {
   return link.kind === "orphan" ? [...link.nodes] : [link.main, ...link.children];
 }
 
+// 中文：查找 id 所属链接。
 /** The link an id takes part in, or null. An id is in at most one. */
 export function linkOf(links: readonly EditorLink[], id: number): EditorLink | null {
   return links.find((link) => linkMembers(link).includes(id)) ?? null;
 }
 
+// 中文：删除/复制时必须一并带上的配对伙伴。
 /**
  * The ids that have to go along with `ids` when they are deleted or copied.
  *
@@ -139,6 +148,7 @@ function pathWithout(link: EditorPathLink, removed: ReadonlySet<number>): Editor
   return result;
 }
 
+// 中文：删除 actor 后保留的链接；未变化时返回原数组。
 /**
  * The links that survive `removed` disappearing.
  *
@@ -166,6 +176,7 @@ export function withoutActors(links: readonly EditorLink[], removed: ReadonlySet
   return changed ? kept : links;
 }
 
+// 中文：断开指定编组节点而不移动 actor。
 /**
  * Break the path before each named group node, leaving every actor in place.
  * Clicking an existing orphan removes that diagnostic path altogether.
@@ -205,6 +216,7 @@ export function unlinked(links: readonly EditorLink[], ids: ReadonlySet<number>)
   return changed ? kept : links;
 }
 
+// 中文：用给定主节点与子节点重建编组。
 /**
  * Attach `children` to `main`, replacing whatever either was part of.
  *
@@ -237,6 +249,7 @@ export function withGroup(links: readonly EditorLink[], main: number, children: 
  * Crossing between editor ids and the file's actor IDs.
  * -------------------------------------------------------------------------- */
 
+// 中文：把文件链接读入编辑器 id，跳过悬空引用。
 /**
  * Read the file's maps into editor ids without joining across unresolved ids.
  *
@@ -306,6 +319,7 @@ export function fromMapLinks(
   return { links: editor, dropped };
 }
 
+// 中文：把编辑器链接写回文件的两张映射表。
 /**
  * Write editor links back as the file's two maps.
  *

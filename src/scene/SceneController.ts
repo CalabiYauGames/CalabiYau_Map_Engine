@@ -1,3 +1,4 @@
+// 中文：Three.js 场景控制器——渲染、拾取与编辑覆盖层。
 import {
   BoxGeometry,
   Clock,
@@ -434,6 +435,7 @@ function configuredRenderer(request: RendererRequest): ConfiguredRenderer {
   return { renderer, accelerated, report };
 }
 
+// 中文：视口主控制器：持有渲染器/相机/各图层，并编排每帧命令。
 export class SceneController {
   private renderer: WebGLRenderer;
   private readonly scene = new Scene();
@@ -1193,6 +1195,7 @@ export class SceneController {
     this.invalidation.invalidateGeometry();
   }
 
+  // 中文：加载地图与资源，构建各图层并重置相机/选择状态。
   load(
     loaded: LoadedScene,
     decoded: DecodeResult,
@@ -2246,6 +2249,7 @@ export class SceneController {
   }
 
   /** Apply one contiguous model patch without rebuilding unrelated instances. */
+  // 中文：应用一次连续的模型差分，不重建无关实例。
   applyEditDelta(delta: RenderDelta | null): boolean {
     const overlay = this.overlay;
     if (
@@ -2542,6 +2546,7 @@ export class SceneController {
    * handle is not a cell, and while the pointer is on one the tools have
    * nothing to say.
    */
+  // 中文：将屏幕坐标转为 NDC，用射线解算到单元/表面的悬停命中。
   private resolveHover(ignoreHandles = false): EditHit | null {
     if (!this.pendingPointer) return null;
     const rect = this.renderer.domElement.getBoundingClientRect();
@@ -2625,6 +2630,7 @@ export class SceneController {
    * look at it is the ordinary way to use the editor rather than a corner of
    * it, so this is worth the two comparisons.
    */
+  // 中文：按需重算悬停命中；在绘制前调用，使轮廓与指针同帧。
   private updateHover(): void {
     if (!this.editing) return;
     if (this.controls.isDragging) return;
@@ -3154,6 +3160,7 @@ export class SceneController {
    * hardware adapter behind the browser the flag is honoured as "off", and
    * everything it gates goes with it, the quality settings below included.
    */
+  // 中文：应用查看器设置；需重建渲染器时先销毁旧实例。
   applySettings(settings: ViewerSettings): void {
     const request = rendererRequest(settings);
     const rebuilt = !sameRendererRequest(request, this.rendererRequest);
@@ -3258,6 +3265,7 @@ export class SceneController {
     dataset.voxelSettled = String(voxels?.settled ?? true);
   }
 
+  // 中文：回到默认/预制体舞台视角。
   home(): void {
     if (this.prefabStageActive) {
       const bounds = this.overlay?.worldBounds(this.scratchBox) ?? null;
@@ -3317,6 +3325,7 @@ export class SceneController {
     if (bounds) fitClipPlanes(this.camera, bounds);
   }
 
+  // 中文：把相机聚焦到当前选中的 actor。
   focusSelection(): void {
     if (this.selectedIndex === null || this.selectionBounds.isEmpty()) return;
     this.selectionBounds.getCenter(this.scratchCenter);
@@ -3340,6 +3349,7 @@ export class SceneController {
     this.controls.placeAt(new Vector3(...position), new Vector3(...target));
   }
 
+  // 中文：射线拾取 actor：体素与自由 actor 取更近者并高亮选中框。
   private pick(event: Pick<PrimaryPointerInput, "clientX" | "clientY">): void {
     if (!this.actorBuffer || this.controls.isDragging) return;
     const rect = this.renderer.domElement.getBoundingClientRect();
@@ -3385,6 +3395,7 @@ export class SceneController {
   }
 
   /** Advance the camera revision only when a pass-visible matrix really moved. */
+  // 中文：仅在相机矩阵真变化时递增相机版本号。
   private trackCameraChanges(): void {
     const unchanged = this.cameraSnapshotReady
       && this.cachedViewMatrix.equals(this.camera.matrixWorldInverse)
@@ -3443,6 +3454,7 @@ export class SceneController {
    * before paint, so rendering right here lands correct pixels in the very
    * frame that changed the layout.
    */
+  // 中文：同步绘制缓冲到容器尺寸，并立即重绘以避免闪烁。
   private resize(): void {
     const width = Math.max(1, this.container.clientWidth);
     const height = Math.max(1, this.container.clientHeight);
@@ -3467,6 +3479,7 @@ export class SceneController {
     }
   }
 
+  // 中文：每帧主循环：相机、剔除、体素上传、悬停、阴影与后处理。
   private animate = (): void => {
     if (this.disposed) return;
     this.animationFrame = requestAnimationFrame(this.animate);
@@ -3590,6 +3603,7 @@ export class SceneController {
     };
   }
 
+  // 中文：释放渲染器、Worker、图层与监听器。
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;

@@ -1,3 +1,4 @@
+// 中文：UGCP 草稿预览与回写——包内局部 ID 与模板 Actor ID 的映射。
 import {
   prefabTemplateObjects,
   randomUuid,
@@ -63,6 +64,7 @@ function previewProjectId(
   return `ugcp-preview:${kind}:${ordinal}`;
 }
 
+// 中文：解码并完整重映射为一次性预览模板；未提供策略时按独立包处理。
 /**
  * Decode and fully remap one package into a disposable Prefab template.
  *
@@ -140,6 +142,7 @@ function draftDependencies(
   });
 }
 
+// 中文：先完整编码草稿，再交给调用方执行文件写入。
 /** Encode one draft completely before a caller attempts any file write. */
 export async function prepareUgcpPrefabDraftWrite(
   draft: PrefabEditorDraft,

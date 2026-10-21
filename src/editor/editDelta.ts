@@ -5,8 +5,10 @@ import {
   transformsEqual,
   type EditorActor,
 } from "./actors";
+// 中文：模型到渲染器的增量补丁——按 actor 合并、裁剪并标记重置。
 import type { EditorLink } from "./links";
 
+// 中文：actor、选区、链接、头部的独立单调版本号。
 /** Independent monotonic clocks for the mutable parts of an edit session. */
 export interface RevisionVector {
   actors: number;
@@ -15,6 +17,7 @@ export interface RevisionVector {
   header: number;
 }
 
+// 中文：单个 id 的渲染来源状态。
 /** What the renderer needs to do for one editor id. */
 export type ActorRenderState =
   | { kind: "source" }
@@ -23,6 +26,7 @@ export type ActorRenderState =
 
 export type ActorFieldMask = number;
 
+// 中文：可影响渲染的 actor 字段位掩码。
 /** Fields that can make an actor's rendered representation differ. */
 export const ActorFieldMask = {
   State: 1 << 0,
@@ -34,6 +38,7 @@ export const ActorFieldMask = {
   All: (1 << 6) - 1,
 } as const;
 
+// 中文：一个 actor 的前后渲染状态变化。
 export interface ActorRenderChange {
   id: number;
   before: ActorRenderState;
@@ -42,11 +47,13 @@ export interface ActorRenderChange {
   fieldMask: ActorFieldMask;
 }
 
+// 中文：通用的前后值变化。
 export interface ValueChange<T> {
   before: T;
   after: T;
 }
 
+// 中文：一次编辑会话的连续补丁。
 /**
  * A contiguous edit-session patch.
  *
@@ -65,6 +72,7 @@ export interface RenderDelta {
   requiresReset: boolean;
 }
 
+// 中文：模型与渲染器共用的补丁类型。
 /** The model uses the same patch before the Store hands it to the renderer. */
 export type EditDelta = RenderDelta;
 
@@ -75,6 +83,7 @@ export interface RenderDeltaChanges {
   headerChanged?: boolean;
 }
 
+// 中文：比较两个修订向量是否一致。
 export function revisionVectorsEqual(a: RevisionVector, b: RevisionVector): boolean {
   return a.actors === b.actors
     && a.selection === b.selection
@@ -82,6 +91,7 @@ export function revisionVectorsEqual(a: RevisionVector, b: RevisionVector): bool
     && a.header === b.header;
 }
 
+// 中文：把模型的稀疏记录转换成渲染操作。
 /** Convert the model's sparse entry representation into a render operation. */
 export function actorRenderState(
   id: number,
@@ -98,6 +108,7 @@ export function actorRenderStatesEqual(a: ActorRenderState, b: ActorRenderState)
   return actorsEqual(a.actor, b.actor);
 }
 
+// 中文：求两个渲染状态间实际变化的字段。
 /** Fields changed between two semantic states. A state transition needs all data. */
 export function actorFieldMask(before: ActorRenderState, after: ActorRenderState): ActorFieldMask {
   if (actorRenderStatesEqual(before, after)) return 0;
@@ -123,6 +134,7 @@ export function actorRenderChange(
   return { id, before: beforeState, after: afterState, fieldMask: actorFieldMask(beforeState, afterState) };
 }
 
+// 中文：构造一个不含重置的补丁。
 export function makeRenderDelta(
   session: number,
   from: RevisionVector,
@@ -183,6 +195,7 @@ function normalizeDelta(delta: RenderDelta): RenderDelta {
   return { ...delta, actors, selection, links };
 }
 
+// 中文：合并相邻补丁；版本断裂时退化为全量重置。
 /**
  * Merge adjacent patches while retaining the earliest before and latest after.
  * A session switch or revision gap degrades to an explicit full-reset request.
@@ -269,6 +282,7 @@ export function mergeRenderDeltas(current: RenderDelta | null, next: RenderDelta
 
 export const mergeEditDeltas = mergeRenderDeltas;
 
+// 中文：判断补丁是否需要唤醒增量渲染。
 /** Whether publishing this delta should wake the incremental renderer. */
 export function hasRenderChanges(delta: RenderDelta | null): boolean {
   return delta !== null && (

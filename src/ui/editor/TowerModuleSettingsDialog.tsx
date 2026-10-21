@@ -1,3 +1,4 @@
+// 中文：推塔模块设置弹窗：卡牌商店、经济、经验与通用属性四个分页。
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   ChartNoAxesCombined,
@@ -511,6 +512,7 @@ export function TowerModuleSettingsDialog(props: TowerModuleSettingsDialogProps)
     };
     // Opening starts a session. Later parent renders must not replace its staged values.
     // eslint-disable-next-line react-hooks/exhaustive-deps
+    // 中文：打开时重建草稿；之后父组件重渲染不会覆盖正在编辑的值。
   }, [props.open]);
 
   useEffect(() => {
@@ -520,6 +522,7 @@ export function TowerModuleSettingsDialog(props: TowerModuleSettingsDialogProps)
       if (event.isComposing || event.keyCode === 229) return;
       if (event.key === "Escape") {
         const target = event.target;
+        // 中文：输入法组合或组合框展开时，Escape 交给控件自己处理。
         if (target instanceof HTMLElement && target.dataset.mosaRoleComposing === "true") return;
         if (target instanceof HTMLElement
           && target.getAttribute("role") === "combobox"
@@ -543,6 +546,7 @@ export function TowerModuleSettingsDialog(props: TowerModuleSettingsDialogProps)
   if (!props.open) return null;
 
   const activateAdjacentTab = (event: React.KeyboardEvent, index: number): void => {
+    // 中文：分页支持左右方向键、Home 与 End 切换。
     let target = index;
     if (event.key === "ArrowRight") target = (index + 1) % TABS.length;
     else if (event.key === "ArrowLeft") target = (index - 1 + TABS.length) % TABS.length;

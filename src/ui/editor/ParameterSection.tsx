@@ -15,6 +15,7 @@
  * pair, switching on the same column.
  */
 
+// 中文：物件玩法参数面板：按属性表显示范围/步长，并处理显示值与存储值换算。
 import { Minus, Plus } from "lucide-react";
 import type { ItemAttribute } from "../../api/contracts";
 import { CommittedNumberInput } from "./CommittedNumberInput";
@@ -52,6 +53,7 @@ function hasRelaxedMinionRange(itemId: number | undefined, attribute: ItemAttrib
  * The real hard bound is the finite float32 range after applying ConversionRate.
  */
 export function parameterBounds(attribute: ItemAttribute, itemId?: number): ParameterBounds {
+  // 中文：刷兵物件的上下限仅为推荐值，真正硬上限是 float32 可表示范围。
   if (!hasRelaxedMinionRange(itemId, attribute)) {
     return { min: attribute.min, max: attribute.max, recommended: false };
   }
@@ -84,6 +86,7 @@ export function snapShown(attribute: ItemAttribute, shown: number, itemId?: numb
 }
 
 /** Stored is shown times the rate, which is what the game writes back. */
+// 中文：存储值 = 显示值 × ConversionRate，写回文件时用这个值。
 export function storedOf(attribute: ItemAttribute, shown: number, itemId?: number): number {
   const stored = snapShown(attribute, shown, itemId) * attribute.conversionRate;
   const concise = Number(stored.toPrecision(12));

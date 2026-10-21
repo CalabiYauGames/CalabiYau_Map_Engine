@@ -1,3 +1,4 @@
+// 中文：标准 Base64 字母表与线性时间的填充格式校验。
 export const BASE64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 function isAlphabetCode(code: number): boolean {
@@ -8,6 +9,7 @@ function isAlphabetCode(code: number): boolean {
     || code === 0x2f;
 }
 
+// 中文：校验标准带填充的 Base64，禁用正则以避免回溯开销。
 /** Validate standard padded base64 in linear time and constant stack space. */
 export function isBase64Bytes(value: string): boolean {
   if (value.length % 4 !== 0) return false;

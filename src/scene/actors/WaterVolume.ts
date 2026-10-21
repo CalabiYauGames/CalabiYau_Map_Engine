@@ -1,3 +1,4 @@
+// 中文：禁弦块水面：在世界水平面投影焦散贴图并叠加波纹光。
 import { Color } from "three";
 import type { SurfaceWater } from "../../api/loadAssetMap";
 
@@ -64,11 +65,13 @@ const WATER_FRAGMENT = /* glsl */ `
 export const WATER_FRAGMENT_ANCHOR = "#include <alphamap_fragment>";
 
 /** Whether this surface is one of `M_UGC_Water`'s. */
+// 中文：是否为水面材质。
 export function isWaterVolume(water: SurfaceWater | null): boolean {
   return water !== null;
 }
 
 /** Rewrite one material's fragment stage to draw water rather than caustics. */
+// 中文：注入水面着色：焦散作为叠加光而非漫反射贴图。
 export function applyWaterVolume(shader: { fragmentShader: string }): void {
   shader.fragmentShader = shader.fragmentShader
     .replace("void main() {", WATER_UNIFORMS)
@@ -82,6 +85,7 @@ export function applyWaterVolume(shader: { fragmentShader: string }): void {
  * number for both axes; inventing a second would be a parameter the game does
  * not have.
  */
+// 中文：生成水色、波纹色与世界平铺尺寸 uniform。
 export function waterUniforms(water: SurfaceWater): Record<string, { value: unknown }> {
   return {
     waterColor: { value: new Color().setRGB(water.color[0], water.color[1], water.color[2]) },

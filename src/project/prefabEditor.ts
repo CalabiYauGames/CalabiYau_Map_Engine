@@ -1,3 +1,4 @@
+// 中文：预制件独立编辑器草稿：布局、结构视图与模板回写。
 import { gridForMapSize, type MapGrid } from "../data/mapGrid";
 import {
   actorCell,
@@ -74,6 +75,7 @@ function shiftedTransform(
   return offset.every((axis) => axis === 0) ? clone : translateTransform(clone, offset);
 }
 
+// 中文：围绕内容计算独立预制件舞台的尺寸与临时偏移。
 /**
  * Size and position an isolated Prefab stage around its contents.
  *
@@ -131,6 +133,7 @@ function editorLinkOf(
   return { kind: link.kind, main, children: children as number[] };
 }
 
+// 中文：在零记录 UGCA 源上建立可编辑草稿模型。
 /** Build a standalone mutable editor over a zero-record UGCA source. */
 export function createPrefabEditorDraft(
   template: PrefabObjectTemplate,
@@ -172,6 +175,7 @@ export function createPrefabEditorDraft(
   };
 }
 
+// 中文：将草稿投影为对象/游离 Actor 结构，新放置项使用会话内临时 ID。
 /**
  * Project one live standalone draft into the Object/loose-Actor structure UI.
  *
@@ -250,6 +254,7 @@ function allocateActorId(used: Set<string>, idFactory: IdFactory): string {
   return id;
 }
 
+// 中文：快照草稿并保留新结构体已分配的模板 ID。
 /** Snapshot the live draft and retain the IDs assigned to newly-created actors. */
 export function prefabEditorSnapshot(
   draft: PrefabEditorDraft,
@@ -339,6 +344,7 @@ export function prefabEditorSnapshot(
   };
 }
 
+// 中文：把实时草稿回转为一个不可变模板。
 /** Convert the live draft back to one immutable Prefab template. */
 export function prefabTemplateFromEditorDraft(
   draft: PrefabEditorDraft,

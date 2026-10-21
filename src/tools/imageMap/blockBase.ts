@@ -25,6 +25,8 @@
 import type { AssetLookup, AssetPart } from "../../api/loadAssetMap";
 import { clampByte, type Rgb } from "./paintFormula";
 
+// 中文：从烘焙贴图推导每个方块自身的基色，供涂装求解使用。
+
 /** Solid first, then cut-out, then see-through: how much a part *is* the block. */
 const MODE_RANK: Record<AssetPart["mode"], number> = {
   opaque: 0,
@@ -43,6 +45,7 @@ const MODE_RANK: Record<AssetPart["mode"], number> = {
  * before its decorations. A part whose texture ships no average is skipped
  * rather than defaulted: no answer is better than the wrong one here.
  */
+// 中文：从部件的多个零件中挑出代表方块本体颜色的那一个。
 export function representativePart(
   parts: readonly AssetPart[],
   averageByPath: ReadonlyMap<string, Rgb>,
@@ -63,6 +66,7 @@ export function representativePart(
  * colour -- so this only ever does anything for the unlit parts, where the
  * parameter is the output and the diffuse is what it scales.
  */
+// 中文：单部件基色 = 贴图均色 × 自身色调。
 export function partBaseColor(part: AssetPart, average: Rgb): Rgb {
   return [
     clampByte(average[0] * part.tint[0]),
@@ -77,6 +81,7 @@ export function partBaseColor(part: AssetPart, average: Rgb): Rgb {
  * Empty when either is missing, which is the same state the app has always
  * supported: the paint model then falls back to its shipped table, and says so.
  */
+// 中文：汇总所有已知 ItemID 的基色；缺少烘焙资源时返回空表。
 export function blockBaseColors(
   assets: AssetLookup | null,
   averageByPath: ReadonlyMap<string, Rgb> | null,

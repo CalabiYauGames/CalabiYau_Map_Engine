@@ -1,3 +1,4 @@
+// 中文：体素资格判定：只有标准单位立方体与普通不透明材质可入体素页。
 import type { BufferGeometry } from "three";
 import type { AssetLookup, AssetPart } from "../../api/loadAssetMap";
 import type { ItemLookup } from "../../api/loadItemCatalog";
@@ -32,6 +33,7 @@ function boundSide(value: number, axis: number, tolerance: number): 0 | 1 | null
  * Prove that a geometry is the complete bottom-pivot unit cube used by mode 1.
  * Bounds alone are insufficient: a slope can share all six extrema.
  */
+// 中文：从几何上证明其为轴对齐的完整单位立方体（底面枢轴）。
 export function isAxisAlignedUnitVoxelGeometry(
   geometry: BufferGeometry,
   tolerance = UNIT_VOXEL_GEOMETRY_TOLERANCE,
@@ -146,6 +148,7 @@ function canonicalUv(face: VoxelFace, position: readonly [number, number, number
  * Shape proof is separate so callers cannot mistake valid bounds for a valid
  * textured voxel surface.
  */
+// 中文：验证 UV 与法线符合标准体素表面朝向。
 export function hasCanonicalVoxelSurfaceMapping(
   geometry: BufferGeometry,
   geometryTolerance = UNIT_VOXEL_GEOMETRY_TOLERANCE,
@@ -200,6 +203,7 @@ export function hasCanonicalVoxelSurfaceMapping(
 }
 
 /** Only ordinary, single-pass opaque cube materials can share voxel pages. */
+// 中文：只有单面、不透明、无动画的普通立方体材质可用体素化。
 export function isVoxelEligiblePart(part: AssetPart): boolean {
   return part.blocksPlacement !== false
     && part.mode === "opaque"
@@ -222,6 +226,7 @@ export function isVoxelEligiblePart(part: AssetPart): boolean {
  * Build the conservative ItemID whitelist from all three loaded libraries.
  * Missing libraries mean no diversion; placeholder geometry is never inferred.
  */
+// 中文：综合三个资源库生成保守的物品白名单。
 export function buildVoxelEligibleItemIds(
   assets: AssetLookup | null,
   meshes: MeshLibrary | null,

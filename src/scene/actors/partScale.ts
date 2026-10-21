@@ -1,3 +1,5 @@
+// 中文：按部件缩放因子解析（如防御塔攻击范围圈的参数控制）。
+
 /**
  * How big a part of a prefab is, when the actor's own parameters decide.
  *
@@ -17,6 +19,7 @@
 import type { ItemCatalogEntry, ItemParamScale } from "../../api/contracts";
 
 /** One item's rule, reduced to what the render loop has to ask. */
+// 中文：单个物品的缩放规则：参数槽位、倍率与适用组件。
 export interface PartScaleRule {
   /** Index into the actor's parameter tail, i.e. into `customProperty`. */
   slot: number;
@@ -25,6 +28,7 @@ export interface PartScaleRule {
   components: readonly string[];
 }
 
+// 中文：从物品目录条目提取缩放规则，无规则时返回 null。
 export function partScaleRuleOf(item: ItemCatalogEntry | undefined): PartScaleRule | null {
   const scale: ItemParamScale | null | undefined = item?.paramScale;
   if (!item || !scale || !Number.isFinite(scale.ratio) || scale.ratio <= 0) return null;
@@ -42,6 +46,7 @@ export function partScaleRuleOf(item: ItemCatalogEntry | undefined): PartScaleRu
  * template itself or anything below it -- not a prefix test, which would also
  * catch a second component whose name merely starts the same way.
  */
+// 中文：判断某部件是否位于缩放组件之下（含子级）。
 export function partScales(rule: PartScaleRule, component: string | undefined): boolean {
   if (!component) return false;
   return rule.components.some((name) => component === name || component.startsWith(`${name}/`));
@@ -55,6 +60,7 @@ export function partScales(rule: PartScaleRule, component: string | undefined): 
  * game gives an unconfigured one, since the default stored value times the
  * ratio is 1.
  */
+// 中文：读取参数值并乘以倍率得到缩放系数；参数缺失时回退为 1。
 export function partScaleOf(rule: PartScaleRule, params: readonly number[] | undefined): number {
   const stored = params?.[rule.slot];
   if (!Number.isFinite(stored)) return 1;
@@ -71,6 +77,7 @@ export function partScaleOf(rule: PartScaleRule, params: readonly number[] | und
  */
 export type PartScaleResolver = (itemId: number, recordIndex: number, component: string | undefined) => number;
 
+// 中文：构建全局缩放解析器；无任何缩放物品时返回 null 以省去热路径开销。
 export function partScaleResolver(
   itemById: ReadonlyMap<number, ItemCatalogEntry> | null,
   paramsOf: (recordIndex: number) => readonly number[] | undefined,

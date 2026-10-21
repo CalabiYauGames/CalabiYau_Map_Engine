@@ -22,13 +22,17 @@ import type {
  * without changing its code-unit representation.
  */
 
+// 中文：帧编解码、批次序列化与响应解析的唯一实现。
+
 const FRAME_MAGIC = Uint8Array.of(0x55, 0x47, 0x43, 0x57); // "UGCW"
+// 中文：头部固定 12 字节：魔数 + 版本 + 帧类型 + flags + 负载长度。
 const FRAME_HEADER_SIZE = 12;
 const FRAME_VERSION = 3;
 const WRITER_PAGE_SIZE = 64 * 1024;
 
 export const WASM_PROTOCOL_VERSION = FRAME_VERSION;
 
+// 中文：请求帧 0x0x，响应帧 0x8x，错误帧 0xff。
 export const enum WasmFrameKind {
   CompileRequest = 0x01,
   BlankBatchRequest = 0x02,
@@ -62,6 +66,7 @@ const DEFAULT_BLANK_OPTIONS: Readonly<BlankMapOptions> = {
 const HOST_LITTLE_ENDIAN = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
 
 /** A paged writer avoids repeatedly reallocating a multi-megabyte batch. */
+// 中文：按 64 KB 分页写入，避免大负载反复扩容。
 export class BinaryWriter {
   private readonly chunks: Uint8Array[] = [];
   private readonly firstPage: Uint8Array;
@@ -148,6 +153,7 @@ export class BinaryWriter {
   }
 
   /** Patch a field in the fixed header, which always lives on the first page. */
+  // 中文：用于回填头部里的负载长度，头部总在第一页。
   patchU32(offset: number, value: number): void {
     requireCount(value, "patched uint32");
     if (offset < 0 || offset + 4 > FRAME_HEADER_SIZE) throw new RangeError(`invalid header patch offset ${offset}`);
@@ -199,6 +205,7 @@ export class BinaryWriter {
   }
 }
 
+// 中文：带边界检查的顺序读取器，越界或截断直接抛错。
 export class BinaryReader {
   private readonly bytes: Uint8Array;
   private readonly view: DataView;
@@ -279,6 +286,7 @@ export class BinaryReader {
   }
 }
 
+// 中文：协议错误，保留错误码与两个 64 位细节值。
 export class WasmProtocolError extends Error {
   readonly code?: number;
   readonly detailA?: bigint;
@@ -296,6 +304,7 @@ export class WasmProtocolError extends Error {
 type ActorBatches = ActorBatch | readonly ActorBatch[];
 type ProtocolBlankOptions = Partial<BlankMapOptions> & { itemParams?: ItemParamTable };
 
+// 中文：写入请求的四种目标形态：空白批次/空白演员/追加/编辑。
 export type WasmBuildRequest =
   | {
       target: "blank";
@@ -348,6 +357,7 @@ function sourceView(source: Uint8Array | ArrayBuffer): Uint8Array {
 }
 
 // 如果你想知道原理或代码可以联系我主页的邮箱：[https://www.miyo.wiki](https://www.miyo.wiki)
+// 中文：编译请求 = 显示名 + 源文件字节。
 export function encodeCompileRequest(sourceBytes: Uint8Array | ArrayBuffer, displayName: string): Uint8Array {
   return writeFrame(WasmFrameKind.CompileRequest, (writer) => {
     writer.writeStringUtf16(displayName);
@@ -370,6 +380,7 @@ function encodeArchiveRequest(
   });
 }
 
+// 中文：归档加壳请求，类型码 1=cugc，2=ugcp。
 export function encodeSealArchiveRequest(
   kind: ArchiveEnvelopeKind,
   zip: Uint8Array | ArrayBuffer,
@@ -377,6 +388,7 @@ export function encodeSealArchiveRequest(
   return encodeArchiveRequest(WasmFrameKind.SealArchiveRequest, kind, zip);
 }
 
+// 中文：归档解壳请求，格式与加壳对称。
 export function encodeOpenArchiveRequest(
   kind: ArchiveEnvelopeKind,
   envelope: Uint8Array | ArrayBuffer,
@@ -384,6 +396,7 @@ export function encodeOpenArchiveRequest(
   return encodeArchiveRequest(WasmFrameKind.OpenArchiveRequest, kind, envelope);
 }
 
+// 中文：按 target 选择帧类型，再将对应负载顺序写出。
 export function encodeBuildRequest(request: WasmBuildRequest): Uint8Array {
   if (request.target === "edit") {
     return writeFrame(WasmFrameKind.EditRequest, (writer) => {
@@ -438,6 +451,7 @@ function asBatchList(batches: ActorBatches): readonly ActorBatch[] {
 }
 
 function writeBatches(writer: BinaryWriter, batches: ActorBatches): void {
+  // 中文：批次以 kind 单字节开头，后面是长度前缀的并行数组。
   const list = asBatchList(batches);
   writer.writeU32(list.length);
   for (const batch of list) {
@@ -631,6 +645,7 @@ interface ReadFrame {
 }
 
 function readFrame(frame: Uint8Array | ArrayBuffer): ReadFrame {
+  // 中文：校验魔数、版本、flags 与负载长度，全部匹配才继续解析。
   const bytes = sourceView(frame);
   if (bytes.length < FRAME_HEADER_SIZE) throw new WasmProtocolError(`WASM frame is only ${bytes.length} bytes`);
   for (let index = 0; index < FRAME_MAGIC.length; index += 1) {
@@ -728,6 +743,7 @@ function readCustomParams(reader: BinaryReader): SceneManifest["customParams"] {
   });
 }
 
+// 中文：解析清单、演员/导航网格产物、哈希与包围盒。
 export function decodeCompileResponse(
   frame: Uint8Array | ArrayBuffer,
   context: CompileResponseContext,
@@ -839,6 +855,7 @@ function optionalCount(value: number, label: string): number | undefined {
 }
 
 export function decodeBuildResponse(frame: Uint8Array | ArrayBuffer): BuiltMap {
+  // 中文：计数字段用 -1 表示该项不适用。
   const reader = requireResponse(frame, WasmFrameKind.BuildResponse);
   const actorCount = reader.readU32("actor count");
   const mapSize = reader.readI32("map size");
@@ -869,6 +886,7 @@ export function decodeBuildResponse(frame: Uint8Array | ArrayBuffer): BuiltMap {
   };
 }
 
+// 中文：解析加壳/解壳后返回的字节块。
 export function decodeBlobResponse(frame: Uint8Array | ArrayBuffer): Uint8Array<ArrayBuffer> {
   const reader = requireResponse(frame, WasmFrameKind.BlobResponse);
   const bytes = reader.readBytes("archive envelope result").slice();

@@ -1,11 +1,15 @@
 import { MOSA_ATTRIBUTES, MOSA_CARDS } from "./mosaMetadata";
 
+// 中文：MOSA 参数编解码——按游戏原生容器顺序互转 float32 字与数值。
+
+// 中文：一张卡牌的等级配置：所需经验与生命/攻击加成。
 export interface MosaLevelConfig {
   expRequired: number;
   bonusMaxHealth: number;
   bonusAttack: number;
 }
 
+// 中文：角色系数：按角色 ID 区分生命与攻击倍率。
 export interface MosaRoleMultiplier {
   roleId: number;
   health: number;
@@ -23,6 +27,7 @@ export interface MosaCardPrice {
 }
 
 /** The four native setting containers, followed by any newer unknown slots. */
+// 中文：四段原生设置（等级/角色/属性/价格）及尾部未知槽位。
 export interface MosaSettings {
   levels: MosaLevelConfig[];
   roleMultipliers: MosaRoleMultiplier[];
@@ -32,6 +37,7 @@ export interface MosaSettings {
   trailing: number[];
 }
 
+// 中文：参数不合法时抛出的错误类型。
 export class MosaSettingsError extends Error {
   constructor(message: string) {
     super(`Invalid MOSA settings: ${message}`);
@@ -47,6 +53,7 @@ export const MOSA_FLOAT32_MAX = 3.4028234663852886e38;
 const UINT32_MAX = 0xffff_ffff;
 
 /** Reinterpret an int32 as the uint32 word occupying the same four bytes. */
+// 中文：int32 与 uint32 位模式互转，保留完全相同的四个字节。
 export function int32ToWord(value: number): number {
   assertInt32(value, "integer bit value");
   BIT_VIEW.setInt32(0, value, true);
@@ -61,6 +68,7 @@ export function wordToInt32(value: number): number {
 }
 
 /** Encode one finite number as its exact float32 uint32 word. */
+// 中文：把有限数值编码为精确的 float32 位字（uint32）。
 export function float32ToWord(value: number): number {
   BIT_VIEW.setFloat32(0, asFloat32(value, "float value"), true);
   return BIT_VIEW.getUint32(0, true);
@@ -140,6 +148,7 @@ class ParamReader {
 }
 
 /** Decode the parameter array stored by `BP_MosaSettingActor`. */
+// 中文：逐段读取参数数组，校验长度与类型后组装为设置对象。
 export function decodeMosaSettings(params: ArrayLike<number>): MosaSettings {
   if (params == null || !Number.isSafeInteger(params.length) || params.length < 0) {
     throw new MosaSettingsError("parameter input is not array-like");
@@ -172,6 +181,7 @@ export function decodeMosaSettings(params: ArrayLike<number>): MosaSettings {
 }
 
 /** Encode settings in the native container order without sorting their entries. */
+// 中文：按原生容器顺序写回参数数组，不重排或排序条目。
 export function encodeMosaSettings(settings: Readonly<MosaSettings>): number[] {
   const output: number[] = [];
   const writeCount = (value: number, label: string): void => {
@@ -221,6 +231,7 @@ export function encodeMosaSettings(settings: Readonly<MosaSettings>): number[] {
   return output;
 }
 
+// 中文：生成一套默认设置：属性与卡牌价格取自静态表。
 export function createDefaultMosaSettings(): MosaSettings {
   return {
     levels: [],
@@ -234,6 +245,7 @@ export function createDefaultMosaSettings(): MosaSettings {
   };
 }
 
+// 中文：深拷见设置，避免界面编辑时改动原对象。
 export function cloneMosaSettings(settings: Readonly<MosaSettings>): MosaSettings {
   return {
     levels: settings.levels.map((level) => ({ ...level })),
@@ -245,6 +257,7 @@ export function cloneMosaSettings(settings: Readonly<MosaSettings>): MosaSetting
 }
 
 /** Replace an existing attribute in place, or append an unknown/new one. */
+// 中文：修改属性值；未知属性则追加到表尾。
 export function updateMosaAttribute(
   settings: Readonly<MosaSettings>,
   attributeId: number,
@@ -261,6 +274,7 @@ export function updateMosaAttribute(
 }
 
 /** Replace an existing card price in place, or append an unknown/new one. */
+// 中文：修改卡牌价格；未知卡牌则追加到表尾。
 export function updateMosaCardPrice(
   settings: Readonly<MosaSettings>,
   cardId: number,

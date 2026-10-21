@@ -1,3 +1,4 @@
+// 中文：数字输入框：输入时保留原文，失焦或回车才校验并提交。
 import { useEffect, useState } from "react";
 
 interface CommittedNumberInputProps {
@@ -41,6 +42,7 @@ export function CommittedNumberInput(props: CommittedNumberInputProps) {
     onBlur={commit}
     onKeyDown={(event) => {
       if (event.key !== "Enter") return;
+      // 中文：回车只做失焦，提交统一走 onBlur，避免重复提交。
       event.preventDefault();
       event.currentTarget.blur();
     }}

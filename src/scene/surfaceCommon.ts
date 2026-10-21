@@ -1,3 +1,5 @@
+// 中文：表面 varying（世界坐标/视深）与着色器 chunk 补丁的共用工具。
+
 /**
  * The two things every screen-space and world-space effect on a surface needs,
  * published once so that four patches do not each compute their own, and the
@@ -47,6 +49,7 @@ const SURFACE_VERTEX = /* glsl */ `
  * already, so a material that fogs *and* shadows *and* occludes still ends up
  * with one varying and one assignment.
  */
+// 中文：注入 vSurfaceWorld / vSurfaceDepth，并兼容 BatchedMesh/InstancedMesh 变换。
 export function applySurfaceVaryings(shader: { vertexShader: string; fragmentShader: string }): void {
   if (shader.vertexShader.includes("vSurfaceWorld;\nvarying float vSurfaceDepth;")) return;
   shader.vertexShader = shader.vertexShader
@@ -78,6 +81,7 @@ const ACTOR_UV_VERTEX = /* glsl */ `
 	vActorUv = uv;
 `;
 
+// 中文：原样传递网格 UV（不受平铺/滚动影响），供遮罩等使用。
 export function applyActorUv(shader: { vertexShader: string; fragmentShader: string }): void {
   if (shader.vertexShader.includes(ACTOR_UV_VARYING)) return;
   shader.vertexShader = shader.vertexShader
@@ -105,6 +109,7 @@ export function applyActorUv(shader: { vertexShader: string; fragmentShader: str
  * over the result, so a chunk that itself includes others is unaffected, and
  * this is idempotent: an include already expanded is left exactly as it is.
  */
+// 中文：把内置 chunk 展开成源码，以便在 chunk 内部的代码行上打补丁。
 export function expandChunk(source: string, name: keyof typeof ShaderChunk): string {
   const include = `#include <${String(name)}>`;
   return source.includes(include) ? source.replace(include, ShaderChunk[name]) : source;

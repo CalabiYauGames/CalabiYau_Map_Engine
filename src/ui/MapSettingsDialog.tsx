@@ -1,3 +1,4 @@
+// 中文：地图设置弹窗：编辑尺寸、玩法、地板/天空预设，并联动视口预览。
 import { useEffect, useId } from "react";
 import { Loader2, RotateCcw, TriangleAlert, X } from "lucide-react";
 import type { ImportedMap } from "../api/contracts";
@@ -52,6 +53,7 @@ interface MapSettingsDialogProps {
  * is exactly the kind of quiet rewrite a settings panel must not do.
  */
 function optionsFor(options: MapSettingChoice[], value: number, label: (value: number) => string): MapSettingChoice[] {
+  // 中文：未知取值也补进列表，防止下拉框默默显示成第一项。
   return options.some((option) => option.value === value) ? options : [...options, { value, label: label(value) }];
 }
 

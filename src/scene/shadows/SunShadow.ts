@@ -1,3 +1,5 @@
+// 中文：太阳级联阴影：单张图集内四块瓦片，自定义补丁注入光照阶段。
+
 /**
  * The sun's cascaded shadows, as the level's own directional light asks for
  * them.
@@ -91,6 +93,7 @@ const SLOPE_BIAS = 0.0035;
  */
 const PENUMBRA_TEXELS = 1.5;
 
+// 中文：阴影 uniform 集合：图集、各级矩阵/分割距离/模糊半径。
 export interface ShadowUniforms {
   sunShadowMap: { value: DepthTexture | null };
   sunShadowMatrices: { value: Matrix4[] };
@@ -132,6 +135,7 @@ export function createShadowUniforms(): ShadowUniforms {
  * objects, which is what keeps a ninety-thousand-instance map to one assignment
  * rather than one per batch.
  */
+// 中文：全局共享阴影 uniform（单太阳）。
 export const sunShadowUniforms = createShadowUniforms();
 
 /**
@@ -253,6 +257,7 @@ export const SHADOW_LIGHT_FRAGMENT = /* glsl */ `
 	#endif
 `;
 
+// 中文：向材质注入级联阴影采样；sunShadowStrength 为 0 时退化为无阴影。
 export function applySunShadow(shader: { fragmentShader: string }): void {
   shader.fragmentShader = shader.fragmentShader
     .replace("void main() {", SHADOW_UNIFORMS + "\nvoid main() {")
@@ -267,6 +272,7 @@ interface Cascade {
   far: number;
 }
 
+// 中文：级联阴影控制器：分配图集、拟合各级并通过 uniform 发布。
 export class SunShadow {
   private target: WebGLRenderTarget | null = null;
   private cascades: Cascade[] = [];
@@ -296,6 +302,7 @@ export class SunShadow {
    * with a 50-metre distance, and a level that stated none at all would be
    * asking for no dynamic shadow whatsoever.
    */
+  // 中文：读取关卡阴影参数（距离、层级数、过渡/淡出）与图集分辨率。
   configure(settings: EnvironmentSunShadow | null, resolution: number): void {
     const wanted = settings && settings.casts && settings.distance > 0 ? settings : null;
     const size = wanted && resolution > 0 ? resolution : 0;
@@ -362,6 +369,7 @@ export class SunShadow {
    * sun the light's near plane has to reach for a caster standing above the
    * cascade to be in it.
    */
+  // 中文：按当前相机对每级做包围球拟合，并发布分割距离与模糊半径。
   update(camera: PerspectiveCamera, travel: Vector3, bounds: Box3 | null): void {
     if (!this.active || !this.settings) return;
     const distance = Math.min(this.settings.distance / CENTIMETRES_PER_METRE, camera.far);
@@ -478,6 +486,7 @@ export class SunShadow {
    * what lets nine taps in the shader address any cascade without a branch on
    * which texture to sample.
    */
+  // 中文：将四块级联分别绘制到图集瓦片。
   render(renderer: WebGLRenderer, scene: Scene, layer: number): void {
     if (!this.active || !this.target) return;
     const previousTarget = renderer.getRenderTarget();

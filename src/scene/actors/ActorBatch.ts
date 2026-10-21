@@ -1,3 +1,4 @@
+// 中文：场景 actor 批处理——按表面归并 BatchedMesh，含分块剔除与按记录显隐。
 import { BatchedMesh, Box3, BoxGeometry, BufferGeometry, Color, Frustum, Matrix4, Scene, Vector3, type Texture } from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { PLACEHOLDER_ASSET_KEY, type AssetPart } from "../../api/loadAssetMap";
@@ -38,6 +39,7 @@ const MAX_PACKED_LAYERS = 0x100;
  * Preserve the column's direction and translation, changing only an exactly
  * degenerate axis into a sub-pixel thickness.
  */
+// 中文：修正退化矩阵（零缩放），避免法线矩阵出现 NaN 污染后处理。
 export function stabilizeActorMatrix(source: Matrix4, target: Matrix4 = source): Matrix4 {
   if (target !== source) target.copy(source);
   const elements = target.elements;
@@ -72,6 +74,7 @@ export const MARKER_CAGE_ASSET_KEY = "marker-cage";
  * `visible` keeps the two passes independent of each other and of the toolbar,
  * which is the other thing that writes visibility.
  */
+// 中文：深度预通道专用渲染层，只含实心几何体。
 export const DEPTH_PREPASS_LAYER = 1;
 
 /**
@@ -83,6 +86,7 @@ export const DEPTH_PREPASS_LAYER = 1;
  * whole map at a fixed height casts nothing on anything and self-shadows at
  * every grazing angle. Translucent volumes are out of both.
  */
+// 中文：太阳阴影投射层（不含地面平面与半透明体）。
 export const SHADOW_CASTER_LAYER = 2;
 
 /**
@@ -321,6 +325,7 @@ export function tilesByInstanceScale(
  * to collapse them again is a shader change that should follow a measurement,
  * not precede it.
  */
+// 中文：将解码后的 actor 按表面类型合并成若干 BatchedMesh。
 export class ActorBatch {
   private readonly builtins = new Map<string, BufferGeometry>([
     [PLACEHOLDER_ASSET_KEY, createPlaceholderGeometry()],
@@ -362,6 +367,7 @@ export class ActorBatch {
 
   constructor(private readonly scene: Scene) {}
 
+  // 中文：构建批次：按表面 key 分组、分配顶点/索引预算，并生成分块。
   build(
     decoded: DecodedChunk[],
     partsByItemId: Map<number, AssetPart[]> | null,
@@ -695,6 +701,7 @@ export class ActorBatch {
    * shader and a clip, which is the cheap half of the machine and the half that
    * currently has nothing to do.
    */
+  // 中文：逐分块做视锥剔除；仅在相机变化时重新测试。
   updateCulling(camera: { projectionMatrix: Matrix4; matrixWorldInverse: Matrix4 }): void {
     if (this.chunks.length === 0) return;
     this.viewProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
@@ -836,6 +843,7 @@ export class ActorBatch {
    * copy behind. Only the difference is applied, so dragging a selection costs
    * a handful of `setVisibleAt` calls rather than a walk over the whole map.
    */
+  // 中文：隐藏指定记录集合（编辑删除后的可见性差分）。
   setHiddenRecords(records: Iterable<number>): void {
     const next = new Set(records);
     const show: number[] = [];

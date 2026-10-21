@@ -19,6 +19,7 @@ import {
  * are soft gradients, which is the one place that error cannot show. A quarter
  * of the fragments is what makes an extra pass over the map affordable at all.
  */
+// 中文：深度预通道的分辨率倍率（每轴 0.5），用精度换一次满屏绘制的开销。
 const DEPTH_SCALE = 0.5;
 
 /**
@@ -39,6 +40,7 @@ const DEPTH_SCALE = 0.5;
  * smaller, has no samples, and has to run before the scene pass rather than
  * after it.
  */
+// 中文：把不透明场景的深度画进可采样纹理，供半透明表面做软过渡/遮挡。
 export class SceneDepth {
   private target: WebGLRenderTarget | null = null;
   private enabled = false;
@@ -93,6 +95,7 @@ export class SceneDepth {
    * way, and taking it from the buffer being drawn keeps the scale factor above
    * out of the shader entirely.
    */
+  // 中文：按绘制缓冲尺寸设置目标；实际深度纹理按 DEPTH_SCALE 缩小。
   setSize(width: number, height: number): void {
     this.pixels.set(Math.max(1, Math.round(width)), Math.max(1, Math.round(height)));
     if (!this.enabled) return;
@@ -118,6 +121,7 @@ export class SceneDepth {
    * The override material is set here rather than by the caller so that it is
    * always unset again, including when the draw throws.
    */
+  // 中文：用覆盖材质只写深度地重绘场景；调用方已隐藏的图层仍不参与。
   render(renderer: WebGLRenderer, scene: Scene, camera: PerspectiveCamera): void {
     if (!this.enabled || !this.target) return;
     const previousTarget = renderer.getRenderTarget();
