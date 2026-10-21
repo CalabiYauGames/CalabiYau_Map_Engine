@@ -4,10 +4,15 @@ import { WORKSPACE_MAX_WIDTH, WORKSPACE_MIN_WIDTH } from "../state/workspaceStor
 import { isPrimaryButton } from "./pointerGuards";
 
 interface PanelResizerProps {
-  /** The panel being sized; its left edge is the origin of the drag. */
+  /** The panel being sized; its leading edge is the origin of the drag. */
   panelRef: React.RefObject<HTMLElement>;
   width: number;
   onWidthChange(width: number): void;
+  /**
+   * Which edge of the panel carries the handle. A panel that ends the row is
+   * dragged by its left edge, so its width is measured from the right instead.
+   */
+  edge?: "end" | "start";
 }
 
 /**
@@ -18,16 +23,17 @@ interface PanelResizerProps {
  * -- or one that starts after the panel has been re-laid-out -- lands where the
  * cursor is instead of drifting.
  */
-export function PanelResizer({ panelRef, width, onWidthChange }: PanelResizerProps) {
+export function PanelResizer({ panelRef, width, onWidthChange, edge = "end" }: PanelResizerProps) {
   const [dragging, setDragging] = useState(false);
 
   const resizeTo = useCallback((clientX: number) => {
     const bounds = panelRef.current?.getBoundingClientRect();
-    if (bounds) onWidthChange(clientX - bounds.left);
-  }, [onWidthChange, panelRef]);
+    if (!bounds) return;
+    onWidthChange(edge === "start" ? bounds.right - clientX : clientX - bounds.left);
+  }, [edge, onWidthChange, panelRef]);
 
   return <div
-    className={`workspace-resizer${dragging ? " is-dragging" : ""}`}
+    className={`workspace-resizer${edge === "start" ? " workspace-resizer--start" : ""}${dragging ? " is-dragging" : ""}`}
     role="separator"
     aria-orientation="vertical"
     aria-label="调整侧边栏宽度"

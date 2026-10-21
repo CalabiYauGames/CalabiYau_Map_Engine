@@ -421,3 +421,18 @@ describe("mode-specific context controls", () => {
     expect(holder.textContent).not.toContain("写入");
   });
 });
+
+describe("docked panel", () => {
+  it("belongs to the editor column instead of the window", () => {
+    const holder = mountEditMenu("erase", { docked: true });
+    const menu = holder.querySelector<HTMLElement>(".edit-menu");
+
+    // The surrounding layout owns the frame, so the element takes no position
+    // of its own and is not announced as a modal dialog.
+    expect(menu?.classList.contains("edit-menu--docked")).toBe(true);
+    expect(menu?.getAttribute("role")).toBe("region");
+    expect(menu?.style.left).toBe("");
+    expect(menu?.style.top).toBe("");
+    expect(menu?.textContent).toContain("笔刷");
+  });
+});

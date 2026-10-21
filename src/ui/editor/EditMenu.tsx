@@ -19,9 +19,18 @@ import { RegionSection } from "./RegionSection";
 import { useInputInterfaceMode } from "../inputInterface";
 
 interface MenuBaseProps {
-  /** Viewport coordinates of the click that opened it. */
-  x: number;
-  y: number;
+  /** Viewport coordinates of the click that opened it. Unused when docked. */
+  x?: number;
+  y?: number;
+  /**
+   * Render inside the editor column instead of floating over the viewport.
+   *
+   * A docked panel belongs to the layout around it: it takes no focus, is not
+   * clamped to the window, and an outside click does not put it away. Escape
+   * still closes it, because that same press clears the selection which put it
+   * there in the first place.
+   */
+  docked?: boolean;
   /** Details for the actor or editor selection under the pointer. */
   details?: React.ReactNode;
   onClose(): void;
@@ -81,8 +90,9 @@ type EditMenuProps = ViewerMenuProps | EditorMenuProps;
  * What a builder is doing lives in the viewport, and the questions that come up
  * mid-build -- what colour, which way round, what to do with this box, what is
  * on the clipboard -- used to be answered in a column on the far side of the
- * window. Asked where the hand already is, they cost nothing to reach and take
- * no room at all when nobody is asking.
+ * window. They now live in a column of their own on the editor's right: a
+ * finished box or a selection fills it with editable values, without covering
+ * the map or disturbing the workspace sidebar.
  *
  * A panel rather than a list of verbs, because half of what it carries is not a
  * verb: a colour picker, four quarter turns and a layer slider are settings,
@@ -91,66 +101,78 @@ type EditMenuProps = ViewerMenuProps | EditorMenuProps;
  * that could move the map out from under it -- and only 粘贴 closes it, since
  * that hands the pointer a stamp to drop.
  *
- * Outside edit mode it is only the selected actor's read-only details. While
+ * Outside edit mode it is the selected actor's read-only details. While
  * editing, selection details sit above the original region, clipboard and
- * placement controls. A right click over empty ground can therefore still
- * open the editor controls without pretending that an actor was selected.
+ * placement controls. A finished box therefore fills the column with the
+ * editor controls even before anything in it was selected. Floating is kept as
+ * the fallback when the panel is mounted without a home of its own.
  */
 export function EditMenu(props: EditMenuProps) {
   const menuRef = useRef<HTMLDivElement>(null);
-  const [placement, setPlacement] = useState<{ left: number; top: number }>({ left: props.x, top: props.y });
+  const docked = props.docked === true;
+  const [placement, setPlacement] = useState<{ left: number; top: number }>({
+    left: props.x ?? 0,
+    top: props.y ?? 0,
+  });
   const { onClose } = props;
   const inputMode = useInputInterfaceMode();
 
   // Measured rather than guessed: the panel is as tall as the groups the state
   // allows, so a fixed offset would hang off the bottom for some clicks and not
-  // for others. Same trick as the map tree's menu.
-  // 中文：按实际尺寸夹取位置，避免面板超出窗口边缘。
+  // for others. Same trick as the map tree's menu. A docked panel is placed by
+  // the editor column and needs none of this.
+  // 中文：浮动面板按实际尺寸夹取位置；停靠模式由侧栏布局定位。
   useLayoutEffect(() => {
+    if (docked) return;
     const menu = menuRef.current;
     if (!menu) return;
     const { width, height } = menu.getBoundingClientRect();
     setPlacement({
-      left: Math.max(4, Math.min(props.x, window.innerWidth - width - 4)),
-      top: Math.max(4, Math.min(props.y, window.innerHeight - height - 4)),
+      left: Math.max(4, Math.min(props.x ?? 0, window.innerWidth - width - 4)),
+      top: Math.max(4, Math.min(props.y ?? 0, window.innerHeight - height - 4)),
     });
     menu.focus({ preventScroll: true });
-  }, [props.x, props.y]);
+  }, [docked, props.x, props.y]);
 
   useEffect(() => {
+    if (docked) return;
     const onPointerDown = (event: PointerEvent): void => {
       if (!menuRef.current?.contains(event.target as Node)) onClose();
     };
+    window.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("resize", onClose);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("resize", onClose);
+    };
+  }, [docked, onClose]);
+
+  useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.key !== "Escape") return;
       if (document.querySelector('[data-shortcut-help="true"]')) return;
-      // Stopped here so the editor's own Escape -- clear the box, drop the
-      // selection -- does not also fire on the press that only meant "put this
-      // panel away".
-      // 中文：Escape 只关闭面板，阻止编辑器同时清空选框/选择。
-      event.stopPropagation();
+      // The editor's own Escape -- clear the box, drop the selection -- must
+      // still reach it when the panel is docked; otherwise it would go on
+      // describing a selection that is already gone. A floating panel stops
+      // the press instead, because there the press only meant "put this away".
+      // 中文：停靠时 Escape 同时交给编辑器取消选择；浮动时只关闭面板。
+      if (!docked) event.stopPropagation();
       onClose();
     };
     // Deliberately not `blur`, which the map tree's menu does close on: the
     // colour picker and the fill dropdown are the browser's own windows, and
     // they take the page's focus with them while they are up.
-    window.addEventListener("pointerdown", onPointerDown, true);
     window.addEventListener("keydown", onKeyDown, true);
-    window.addEventListener("resize", onClose);
-    return () => {
-      window.removeEventListener("pointerdown", onPointerDown, true);
-      window.removeEventListener("keydown", onKeyDown, true);
-      window.removeEventListener("resize", onClose);
-    };
-  }, [onClose]);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [docked, onClose]);
 
   return <div
-    className="edit-menu"
-    role="dialog"
+    className={docked ? "edit-menu edit-menu--docked" : "edit-menu"}
+    role={docked ? "region" : "dialog"}
     aria-label={props.editing ? "选中内容与编辑操作" : "Actor 检查详情"}
     ref={menuRef}
-    tabIndex={-1}
-    style={{ left: placement.left, top: placement.top }}
+    tabIndex={docked ? undefined : -1}
+    style={docked ? undefined : { left: placement.left, top: placement.top }}
   >
     {props.details ?? (!props.editing ? <div className="inspector-empty">未选择 Actor。</div> : null)}
     {!props.editing ? null : <>

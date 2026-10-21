@@ -77,7 +77,7 @@ input, textarea, .mono, .inspector-section dd, .settings-facts dd { user-select:
 .tool-button.is-active { border-color: #3c837e; background: #1d3939; color: #a7ece2; }
 .tool-button:disabled { cursor: not-allowed; opacity: 0.38; }
 .icon-button:disabled { cursor: not-allowed; opacity: 0.38; }
-.workspace { position: relative; display: grid; grid-template-columns: 42px auto minmax(0, 1fr); min-height: 0; }
+.workspace { position: relative; display: grid; grid-template-columns: 42px auto minmax(0, 1fr) auto; min-height: 0; }
 .workspace-drawer-scrim { display: none; }
 .activity-bar { display: flex; grid-column: 1; flex-direction: column; align-items: center; padding: 5px 0; border-right: 1px solid #303941; background: #13191d; }
 .activity-button { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 42px; height: 40px; padding-right: 2px; border: 0; border-left: 2px solid transparent; background: transparent; color: #7f9094; cursor: pointer; }
@@ -87,6 +87,13 @@ input, textarea, .mono, .inspector-section dd, .settings-facts dd { user-select:
 .activity-badge { position: absolute; right: 5px; bottom: 5px; min-width: 14px; padding: 0 3px; border-radius: 7px; background: #2f6f68; color: #eafffb; font-size: 9px; line-height: 13px; text-align: center; }
 .activity-spacer { flex: 1; min-height: 8px; }
 .workspace-panel { position: relative; display: flex; grid-column: 2; flex-direction: column; min-width: 0; min-height: 0; border-right: 1px solid #303941; background: #171d22; }
+/* The selection editor's own column, at the viewport's right edge. It is not the
+   workspace sidebar: it exists while something is selected (or the viewport
+   asked for it) and answers to the editor, not to the file browser. */
+.selection-sidebar { position: relative; display: flex; grid-column: 4; flex-direction: column; min-width: 0; min-height: 0; border-left: 1px solid #303941; background: #171d22; }
+.selection-sidebar-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 40px; padding: 0 6px 0 14px; border-bottom: 1px solid #303941; }
+.selection-sidebar-head h2 { margin: 0; color: #87cfc5; font-size: 11px; font-weight: 700; text-transform: uppercase; }
+.selection-sidebar-body { flex: 1 1 auto; min-height: 0; overflow: auto; }
 .workspace-panel > header { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 47px; padding: 0 8px 0 14px; border-bottom: 1px solid #303941; }
 .workspace-panel h2, .workspace-section h3 { margin: 0; color: #87cfc5; font-size: 11px; font-weight: 700; text-transform: uppercase; }
 .current-map-heading { display: grid; min-width: 0; gap: 1px; }
@@ -240,13 +247,18 @@ button.map-structure-row:hover .map-structure-detail,
 .tree-menu-item.is-danger .tree-menu-icon { color: inherit; }
 .tree-menu-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tree-menu-shortcut { flex: 0 0 auto; color: #74868c; font-size: 10.5px; }
-/* The editor's right-click panel. Same footing as the tree's menu -- fixed,
-   above everything, clamped into the window by the component -- but it holds
-   controls rather than verbs, so it borrows the side panel's own groups
+/* The selection editor's panel. Floating is only for the read-only viewer,
+   where it has no column to dock into: same footing as the tree's menu --
+   fixed, above everything, clamped into the window by the component -- but it
+   holds controls rather than verbs, so it borrows the side panel's own groups
    (`workspace-section`, `editor-fields`, `editor-actions`) instead of a row
    style of its own. Capped and scrolling: a box, a full clipboard and the
    parameters together are taller than a short window. */
 .edit-menu { position: fixed; z-index: 60; width: min(360px, calc(100vw - 8px)); max-height: calc(100dvh - 8px); overflow: auto; border: 1px solid #37444b; border-radius: 6px; background: #1c242a; box-shadow: 0 12px 28px rgb(0 0 0 / .45); }
+/* The same panel docked in the editor's right-hand column: the column owns the
+   frame, the scrollbar and the placement, so only the groups and their spacing
+   remain. */
+.edit-menu--docked { position: static; width: auto; max-height: none; overflow: visible; border: 0; border-radius: 0; background: transparent; box-shadow: none; }
 .edit-menu .workspace-section:last-child { border-bottom: 0; }
 .edit-menu .workspace-section h3 { display: flex; align-items: baseline; gap: 6px; }
 .edit-menu > .inspector-section:last-child { border-bottom: 0; }
@@ -332,6 +344,9 @@ button.map-structure-row:hover .map-structure-detail,
 .primary-command.is-danger { border-color: #a15a54; background: #7c3a35; color: #ffe4df; }
 .primary-command.is-danger:hover:not(:disabled) { background: #8f453f; }
 .workspace-resizer { position: absolute; z-index: 5; top: 0; right: -3px; bottom: 0; width: 6px; padding: 0; border: 0; background: transparent; cursor: col-resize; }
+/* The same handle on a panel that ends the row instead of starting it: the
+   right-hand selection column is dragged by its leading edge. */
+.workspace-resizer--start { right: auto; left: -3px; }
 .workspace-resizer:hover, .workspace-resizer.is-dragging { background: #3c837e; }
 .workspace-resizer:focus-visible { outline: 2px solid #6fcfc2; outline-offset: -1px; }
 /* Flex rather than a two-row grid: the tab strip draws nothing at all when no
@@ -1146,6 +1161,7 @@ kbd { display: inline-block; min-width: 18px; padding: 1px 5px; border: 1px soli
   .activity-button { width: 46px; min-height: 44px; height: 44px; }
   .workspace-drawer-scrim { position: absolute; z-index: 5; top: 0; right: 0; bottom: 0; left: 46px; display: block; padding: 0; border: 0; background: rgb(3 7 9 / 46%); cursor: pointer; }
   .workspace-panel { position: absolute; z-index: 6; top: 8px; bottom: 8px; left: 54px; grid-column: 1 / -1; width: min(320px, calc(100% - 62px)) !important; border: 1px solid #3e4d54; box-shadow: 0 10px 28px rgb(0 0 0 / 34%); }
+  .selection-sidebar { position: absolute; z-index: 6; top: 8px; right: 8px; bottom: 8px; width: min(320px, calc(100% - 62px)) !important; border: 1px solid #3e4d54; border-radius: 6px; box-shadow: 0 10px 28px rgb(0 0 0 / 34%); }
   .workspace-resizer { display: none; }
   .workspace-entry-close { opacity: 1; }
   .viewport-wrap { grid-column: 2; }

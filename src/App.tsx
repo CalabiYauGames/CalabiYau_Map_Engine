@@ -112,6 +112,7 @@ import { blockBaseColors } from "./tools/imageMap/blockBase";
 import type { BuildTarget, GeneratorAction } from "./tools/generatorOutput";
 import { mapFileName, mapNameError, mapSettingsEqual, copyMapName, headerPatchFor, showNameOf, DEFAULT_MAP_SETTINGS, PAYLOAD_MAP_NAME, type MapSettings } from "./tools/mapSettings";
 import { decodeMosaSettings, encodeMosaSettings, type MosaSettings } from "./tools/mosaSettings";
+import { X } from "lucide-react";
 import { EditorPanel } from "./ui/EditorPanel";
 import { panelForEditState } from "./ui/editPanelNavigation";
 import { EditMenu } from "./ui/editor/EditMenu";
@@ -126,6 +127,7 @@ import { CreateProjectDialog, type CreateProjectLocation } from "./ui/CreateProj
 import { ErrorState } from "./ui/ErrorState";
 import { ActorInspector } from "./ui/Inspector";
 import { KeyboardHelpDialog } from "./ui/KeyboardHelpDialog";
+import { PanelResizer } from "./ui/PanelResizer";
 import { useInputInterfaceMode } from "./ui/inputInterface";
 import { installKeyboardLock, viewportKeyboardBlocked } from "./ui/keyboardGuards";
 import { LoadingState } from "./ui/LoadingState";
@@ -1479,6 +1481,10 @@ export function App() {
   const pasting = useClipboardStore((state) => state.pasting);
   /** Where the right-click panel is standing, or null when it is not up. */
   const [editMenu, setEditMenu] = useState<{ x: number; y: number } | null>(null);
+  /** Whether the editor's right-hand selection column was put away by hand. */
+  const [selectionSidebarDismissed, setSelectionSidebarDismissed] = useState(false);
+  const [selectionSidebarWidth, setSelectionSidebarWidth] = useState(320);
+  const selectionSidebarRef = useRef<HTMLElement>(null);
   const [pendingPrefabPlacement, setPendingPrefabPlacementState] = useState<PendingPrefabPlacement | null>(null);
   const pendingPrefabPlacementRef = useRef<PendingPrefabPlacement | null>(null);
   const prefabGhostCacheRef = useRef<{
@@ -7011,10 +7017,13 @@ export function App() {
       cancelPrefabPlacement();
       return;
     }
-    // The editor's existing right-click tools remain reachable without a
-    // selection. In the read-only viewer there is nothing useful to show until
-    // an Actor has first been selected with the primary button.
-    if (!useEditorStore.getState().enabled && !useViewerStore.getState().selectedActor) return;
+    // The editor's right-hand column is driven by its own gestures now: a
+    // finished box or a new selection opens it, and the right button is left
+    // entirely to the camera. Only the read-only viewer still asks for details
+    // this way, and only once an Actor has been picked.
+    if (useEditorStore.getState().enabled) return;
+    if (!useViewerStore.getState().selectedActor) return;
+    setSelectionSidebarDismissed(false);
     setEditMenu(point);
   }, [cancelPrefabPlacement]);
 
@@ -7154,6 +7163,125 @@ export function App() {
     () => shortcutSections(shortcutBindings, inputInterfaceMode),
     [shortcutBindings, inputInterfaceMode],
   );
+
+  // The former right-click panel is the editor's own right-hand column now:
+  // what is selected -- or the box just drawn over the map -- fills it with
+  // editable values. The right button no longer opens it; it belongs to the
+  // camera.
+  // 中文：原右键面板改为编辑器右侧的独立侧边栏；框选完成或出现选中内容即打开，
+  // 右键不再打开它。
+  const hasSelectedContent = Boolean(
+    selectedPrefabInstanceObject || selectedPrefabInstanceId || selectedProjectObject || selectedActors.length,
+  );
+  const selectionSidebarRegionKey = regionBox
+    ? `box:${regionBox.min.join(",")}:${regionBox.max.join(",")}`
+    : "";
+  // A new selection or a freshly finished box is a request to see it; a column
+  // the user put away stays away for the same contents, but opens again for
+  // another pick or another box.
+  const selectionSidebarSelectionKey = editing
+    ? [
+      hasSelectedContent ? [
+        selectedActors.map((actor) => actor.id).join(","),
+        selectedPrefabInstanceObject?.key ?? "",
+        selectedPrefabInstanceId ?? "",
+        selectedProjectObject?.id ?? "",
+      ].join("|") : "",
+      selectionSidebarRegionKey,
+    ].filter(Boolean).join("~")
+    : selectedActor ? `actor:${selectedActor.recordIndex}` : "";
+  const selectionSidebarWasSelected = useRef("");
+  useEffect(() => {
+    if (selectionSidebarSelectionKey !== "" && selectionSidebarSelectionKey !== selectionSidebarWasSelected.current) {
+      setSelectionSidebarDismissed(false);
+    }
+    selectionSidebarWasSelected.current = selectionSidebarSelectionKey;
+  }, [selectionSidebarSelectionKey]);
+  const showSelectionSidebar = !selectionSidebarDismissed && (editing
+    ? !projectReadOnly && (hasSelectedContent || regionBox !== null)
+    : editMenu !== null && selectedActor !== null);
+  const selectionSidebarContent = editing ? <EditMenu
+    editing
+    docked
+    details={selectedPrefabInstanceObject ? <PrefabInstanceObjectDetail
+      selection={selectedPrefabInstanceObject}
+      item={projectPreview.prefabs.find((item) => item.instanceIds?.includes(selectedPrefabInstanceObject.instanceId))}
+      commands={projectCommands}
+    /> : selectedPrefabInstanceId ? <PrefabInstanceDetail
+      item={projectPreview.prefabs.find((item) => item.instanceIds?.includes(selectedPrefabInstanceId))}
+      instanceId={selectedPrefabInstanceId}
+      commands={projectCommands}
+    /> : selectedProjectObject ? <ObjectDetail
+      item={selectedProjectObject}
+      commands={projectCommands}
+    /> : selectedActors.length ? <SelectionInspector
+        actors={selectedActors}
+        itemFor={(itemId) => itemCatalog?.byId.get(itemId) ?? null}
+        transformModeFor={(actor) => itemCatalog?.byId.get(actor.itemId)?.transformMode ?? actor.transform.mode}
+        linkFor={(id) => editModel?.linkFor(id) ?? null}
+        onDisconnect={(id) => runEdit((model) => model.disconnect([id]))}
+        onPaint={(color) => runEdit((model) => model.paint(model.selection, color))}
+        onMoveTo={(id, cell) => runEdit((model) => model.moveTo(id, cell))}
+        onTransform={(id, transform) => runEdit((model) => model.replaceTransform(id, transform))}
+        onMove={(delta) => runEdit((model) => model.move(model.selection, delta))}
+        onRotate={(turns) => runEdit((model) => model.rotate(model.selection, turns))}
+        onFlip={(axis) => runEdit((model) => model.flip(model.selection, axis))}
+        onMirrorSlopeHorizontal={() => runEdit((model) => model.mirrorSlopeHorizontal(model.selection))}
+        onDuplicate={() => runEdit((model) => model.duplicate(model.selection, [0, 0, 1]))}
+        onCopy={() => copySelection()}
+        onDelete={() => runEdit((model) => model.erase(model.selection))}
+        onClearSelection={() => runEdit((model) => model.clearSelection())}
+        onFocus={(id) => controllerRef.current?.focusOnActor(id)}
+      /> : undefined}
+    tool={editTool}
+    itemId={editItemId}
+    color={editColor}
+    rotationIndex={editRotation}
+    buildX={buildXValue}
+    buildZ={buildZValue}
+    fillMode={editFillMode}
+    brushSettings={activeBrush ?? defaultBrushSettings("place")}
+    placeBrushPolicy={placeBrushPolicy}
+    brushConstrained={brushConstrained}
+    regionBox={liveRegionBox}
+    regionFace={regionFace}
+    grid={activeEditGrid}
+    selectionCount={selectedActors.length}
+    showClipboard={!selectedPrefabInstanceId && !selectedProjectObject}
+    stamp={clipboardStamp}
+    pasting={pasting}
+    onColor={(color) => withoutActiveGesture(() => setEditColor(color))}
+    onRotation={(rotation) => withoutActiveGesture(() => setEditRotation(rotation))}
+    onBuildPlaneValue={(axis, value) => withoutActiveGesture(() => {
+      if (axis === 0) setBuildX(clampBuildPlaneValue(value, activeEditGrid, 0));
+      else setBuildHeight(clampBuildPlaneValue(value, activeEditGrid, 2));
+    })}
+    onFillMode={(mode) => withoutActiveGesture(() => setEditFillMode(mode))}
+    onBrushSettings={(patch) => {
+      if (activeBrushTool) withoutActiveGesture(() => setEditBrush(activeBrushTool, patch));
+    }}
+    onPlaceBrushPolicy={(policy) => withoutActiveGesture(() => setPlaceBrushPolicy(policy))}
+    onRegionBox={(box, face) => withoutActiveGesture(() => setRegionBox(box, face))}
+    onRegionApply={applyRegion}
+    onCopy={() => copySelection()}
+    onCut={cutSelection}
+    onPaste={() => withoutActiveGesture(() => {
+      cancelPrefabPlacement();
+      useClipboardStore.getState().beginPaste();
+    })}
+    onCancelPaste={() => withoutActiveGesture(() => useClipboardStore.getState().endPaste())}
+    onRotatePaste={() => withoutActiveGesture(() => useClipboardStore.getState().rotatePaste(1))}
+    onClearClipboard={() => withoutActiveGesture(() => useClipboardStore.getState().clear())}
+    onClose={closeEditMenu}
+  /> : <EditMenu
+    editing={false}
+    docked
+    details={<ActorInspector
+      actor={selectedActor}
+      item={selectedActor ? itemCatalog?.byId.get(selectedActor.itemId) ?? null : null}
+    />}
+    onClose={closeEditMenu}
+  />;
 
   return <div className="app-shell" data-input-mode={inputInterfaceMode}>
     <TopToolbar
@@ -7334,6 +7462,33 @@ export function App() {
           <ContextShortcutHints items={shortcutHints} onOpen={openShortcutHelp} />
         </div>
       </div>
+      {/* The editor's own right-hand column. It is not the workspace sidebar:
+          it opens for a selection (or a right click) and closes without
+          touching whichever panel the activity bar is showing. */}
+      {showSelectionSidebar ? <aside
+        className="selection-sidebar"
+        style={{ width: selectionSidebarWidth }}
+        ref={selectionSidebarRef}
+        aria-label={editing ? "选中内容" : "Actor 详情"}
+      >
+        <header className="selection-sidebar-head">
+          <h2>{editing ? "选中内容" : "Actor 详情"}</h2>
+          <button
+            type="button"
+            className="icon-button"
+            title="关闭"
+            aria-label="关闭选中内容面板"
+            onClick={() => { setSelectionSidebarDismissed(true); closeEditMenu(); }}
+          ><X size={14} aria-hidden="true" /></button>
+        </header>
+        <div className="selection-sidebar-body">{selectionSidebarContent}</div>
+        <PanelResizer
+          panelRef={selectionSidebarRef}
+          edge="start"
+          width={selectionSidebarWidth}
+          onWidthChange={(width) => setSelectionSidebarWidth(Math.min(520, Math.max(240, width)))}
+        />
+      </aside> : null}
     </div>
     <StatusBar phase={phase} metrics={metrics} edit={hoverReadout} project={projectStatus}>
       {workspaceOpen && panelView === "edit" && (currentMap !== null || prefabEditSession !== null) ? <HistoryPanel
@@ -7490,93 +7645,6 @@ export function App() {
       onClose={() => setTowerModuleSettingsSession(null)}
     />
     <ConfirmDialog />
-    {/* Anchored to the click that opened it, so details appear where the pointer
-        already is instead of permanently taking a column from the viewport. */}
-    {editMenu && !editing && selectedActor ? <EditMenu
-      editing={false}
-      x={editMenu.x}
-      y={editMenu.y}
-      details={<ActorInspector
-        actor={selectedActor}
-        item={itemCatalog?.byId.get(selectedActor.itemId) ?? null}
-      />}
-      onClose={closeEditMenu}
-    /> : null}
-    {editing && !projectReadOnly && editMenu ? <EditMenu
-      editing
-      x={editMenu.x}
-      y={editMenu.y}
-      details={selectedPrefabInstanceObject ? <PrefabInstanceObjectDetail
-        selection={selectedPrefabInstanceObject}
-        item={projectPreview.prefabs.find((item) => item.instanceIds?.includes(selectedPrefabInstanceObject.instanceId))}
-        commands={projectCommands}
-      /> : selectedPrefabInstanceId ? <PrefabInstanceDetail
-        item={projectPreview.prefabs.find((item) => item.instanceIds?.includes(selectedPrefabInstanceId))}
-        instanceId={selectedPrefabInstanceId}
-        commands={projectCommands}
-      /> : selectedProjectObject ? <ObjectDetail
-        item={selectedProjectObject}
-        commands={projectCommands}
-      /> : selectedActors.length ? <SelectionInspector
-          actors={selectedActors}
-          itemFor={(itemId) => itemCatalog?.byId.get(itemId) ?? null}
-          transformModeFor={(actor) => itemCatalog?.byId.get(actor.itemId)?.transformMode ?? actor.transform.mode}
-          linkFor={(id) => editModel?.linkFor(id) ?? null}
-          onDisconnect={(id) => runEdit((model) => model.disconnect([id]))}
-          onPaint={(color) => runEdit((model) => model.paint(model.selection, color))}
-          onMoveTo={(id, cell) => runEdit((model) => model.moveTo(id, cell))}
-          onTransform={(id, transform) => runEdit((model) => model.replaceTransform(id, transform))}
-          onMove={(delta) => runEdit((model) => model.move(model.selection, delta))}
-          onRotate={(turns) => runEdit((model) => model.rotate(model.selection, turns))}
-          onFlip={(axis) => runEdit((model) => model.flip(model.selection, axis))}
-          onMirrorSlopeHorizontal={() => runEdit((model) => model.mirrorSlopeHorizontal(model.selection))}
-          onDuplicate={() => runEdit((model) => model.duplicate(model.selection, [0, 0, 1]))}
-          onCopy={() => copySelection()}
-          onDelete={() => runEdit((model) => model.erase(model.selection))}
-          onClearSelection={() => runEdit((model) => model.clearSelection())}
-          onFocus={(id) => controllerRef.current?.focusOnActor(id)}
-        /> : undefined}
-      tool={editTool}
-      itemId={editItemId}
-      color={editColor}
-      rotationIndex={editRotation}
-      buildX={buildXValue}
-      buildZ={buildZValue}
-      fillMode={editFillMode}
-      brushSettings={activeBrush ?? defaultBrushSettings("place")}
-      placeBrushPolicy={placeBrushPolicy}
-      brushConstrained={brushConstrained}
-      regionBox={liveRegionBox}
-      regionFace={regionFace}
-      grid={activeEditGrid}
-      selectionCount={selectedActors.length}
-      showClipboard={!selectedPrefabInstanceId && !selectedProjectObject}
-      stamp={clipboardStamp}
-      pasting={pasting}
-      onColor={(color) => withoutActiveGesture(() => setEditColor(color))}
-      onRotation={(rotation) => withoutActiveGesture(() => setEditRotation(rotation))}
-      onBuildPlaneValue={(axis, value) => withoutActiveGesture(() => {
-        if (axis === 0) setBuildX(clampBuildPlaneValue(value, activeEditGrid, 0));
-        else setBuildHeight(clampBuildPlaneValue(value, activeEditGrid, 2));
-      })}
-      onFillMode={(mode) => withoutActiveGesture(() => setEditFillMode(mode))}
-      onBrushSettings={(patch) => {
-        if (activeBrushTool) withoutActiveGesture(() => setEditBrush(activeBrushTool, patch));
-      }}
-      onPlaceBrushPolicy={(policy) => withoutActiveGesture(() => setPlaceBrushPolicy(policy))}
-      onRegionBox={(box, face) => withoutActiveGesture(() => setRegionBox(box, face))}
-      onRegionApply={applyRegion}
-      onCopy={() => copySelection()}
-      onCut={cutSelection}
-      onPaste={() => withoutActiveGesture(() => {
-        cancelPrefabPlacement();
-        useClipboardStore.getState().beginPaste();
-      })}
-      onCancelPaste={() => withoutActiveGesture(() => useClipboardStore.getState().endPaste())}
-      onRotatePaste={() => withoutActiveGesture(() => useClipboardStore.getState().rotatePaste(1))}
-      onClearClipboard={() => withoutActiveGesture(() => useClipboardStore.getState().clear())}
-      onClose={closeEditMenu}
-    /> : null}
     {/* One stack in the corner, so a notice and an error cannot draw over each
         other -- and so neither of them is ever over the map. */}
     <div className="notice-stack">
