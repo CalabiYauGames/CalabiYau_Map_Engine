@@ -140,7 +140,8 @@ export class FreeCameraController {
       if (this.touchSequenceActive || this.touchSequenceBlocked) event.stopImmediatePropagation();
       return;
     }
-    if (event.button !== 1 || this.pointerId !== null) return;
+    // Right-drag turns the view; anything else belongs to the scene.
+    if (event.button !== 2 || this.pointerId !== null) return;
     event.preventDefault();
     this.pointerId = event.pointerId;
     this.lastX = event.clientX;
@@ -177,6 +178,7 @@ export class FreeCameraController {
     this.euler.x -= (this.invertY ? -deltaY : deltaY) * step;
     this.euler.x = MathUtils.clamp(this.euler.x, Math.PI / 2 - MAX_POLAR_ANGLE, Math.PI / 2 - MIN_POLAR_ANGLE);
     this.camera.quaternion.setFromEuler(this.euler);
+  };
   private readonly onPointerUp = (event: PointerEvent) => {
     if (event.pointerType === "touch") {
       const sceneOwned = this.touchSequenceBlocked && event.pointerId === this.touchPrimaryId;
