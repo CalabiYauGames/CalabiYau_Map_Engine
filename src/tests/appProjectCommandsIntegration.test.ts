@@ -151,10 +151,10 @@ describe("App Project Object / Prefab command integration", () => {
     expect(APP_SOURCE).toContain("domain.commands.transformPrefabInstance(instanceId, operation)");
     expect(APP_SOURCE).toContain("if (prefabInstanceId) deleteProjectPrefabInstance(prefabInstanceId)");
     expect(APP_SOURCE).toContain("selectedWholeObjectPreview(projectPreview, projectPreviewSelection)");
-    expect(APP_SOURCE).toContain("details={selectedPrefabInstanceObject ? <PrefabInstanceObjectDetail");
+    expect(APP_SOURCE).toContain("details: selectedPrefabInstanceObject ? <PrefabInstanceObjectDetail");
     expect(APP_SOURCE).toContain(": selectedPrefabInstanceId ? <PrefabInstanceDetail");
     expect(APP_SOURCE).toContain(": selectedProjectObject ? <ObjectDetail");
-    expect(APP_SOURCE).toContain("showClipboard={!selectedPrefabInstanceId && !selectedProjectObject}");
+    expect(APP_SOURCE).toContain("showClipboard: !selectedPrefabInstanceId && !selectedProjectObject");
   });
 });
 

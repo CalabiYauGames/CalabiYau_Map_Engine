@@ -5,6 +5,15 @@ import { isGpuPreference, type GpuPreference } from "../scene/gpuSupport";
 // 中文：查看器持久化设置仓库——相机、画质、渲染开关与自动保存。
 
 /**
+ * What opens the editor's right-hand content panel.
+ *
+ * `context-menu` is the original behaviour: a right click opens the panel where
+ * the hand already is. `box-selection` opens it as soon as a box is finished,
+ * so a fresh selection is never hidden behind a second gesture.
+ */
+export type SelectionPanelTrigger = "context-menu" | "box-selection";
+
+/**
  * Durable viewer preferences.
  *
  * The toolbar keeps transient NavMesh and Actor layer toggles in `viewerStore`;
@@ -203,6 +212,8 @@ export interface ViewerSettings {
   autoSave: boolean;
   /** Minutes between autosaves, from `SETTING_CHOICES`; see `autoSave`. */
   autoSaveMinutes: number;
+  /** Whether a right click or a finished box opens the editor's content panel. */
+  selectionPanelTrigger: SelectionPanelTrigger;
 }
 
 // 中文：全新安装时的默认设置。
@@ -231,6 +242,7 @@ export const DEFAULT_SETTINGS: ViewerSettings = {
   keyboardLock: false,
   autoSave: true,
   autoSaveMinutes: 5,
+  selectionPanelTrigger: "box-selection",
 };
 
 /** Every numeric setting, derived so a new field cannot miss its bounds. */
@@ -320,6 +332,12 @@ function gpuPreference(value: unknown): GpuPreference {
   return isGpuPreference(value) ? value : DEFAULT_SETTINGS.gpuPreference;
 }
 
+function selectionPanelTrigger(value: unknown): SelectionPanelTrigger {
+  return value === "box-selection" || value === "context-menu"
+    ? value
+    : DEFAULT_SETTINGS.selectionPanelTrigger;
+}
+
 /**
  * Coerce an arbitrary payload into settings the renderer will accept.
  *
@@ -356,6 +374,7 @@ export function sanitizeSettings(value: unknown): ViewerSettings {
     keyboardLock: flag(raw.keyboardLock, DEFAULT_SETTINGS.keyboardLock),
     autoSave: flag(raw.autoSave, DEFAULT_SETTINGS.autoSave),
     autoSaveMinutes: choice("autoSaveMinutes", raw.autoSaveMinutes),
+    selectionPanelTrigger: selectionPanelTrigger(raw.selectionPanelTrigger),
   };
 }
 
@@ -477,8 +496,19 @@ export const useSettingsStore = create<SettingsState>()(
       reset: () => set({ settings: DEFAULT_SETTINGS }),
     }),
     {
-      name: "map-engine.settings.v1",
-      version: 1,
+      name: "map-engine.settings.v2",
+      version: 2,
+      // The trigger is new in v2 and defaults to the right-hand sidebar. A v1
+      // blob cannot hold a deliberate choice for it, so the value it carries is
+      // the old default and is dropped on the way in.
+      migrate: (persisted, version) => {
+        if (version >= 2) return persisted;
+        const state = persisted as { settings?: Record<string, unknown> } | null;
+        if (!state?.settings || typeof state.settings !== "object") return persisted;
+        const settings = { ...state.settings };
+        delete settings.selectionPanelTrigger;
+        return { ...state, settings };
+      },
       partialize: (state) => ({ settings: state.settings }),
       merge: (persisted, current) => ({
         ...current,

@@ -178,6 +178,15 @@ describe("autosave settings", () => {
   });
 });
 
+describe("selection panel trigger", () => {
+  it("defaults to the right-hand sidebar and can fall back to the original menu", () => {
+    expect(DEFAULT_SETTINGS.selectionPanelTrigger).toBe("box-selection");
+    expect(sanitizeSettings({ moveSpeed: 30 }).selectionPanelTrigger).toBe("box-selection");
+    expect(sanitizeSettings({ selectionPanelTrigger: "context-menu" }).selectionPanelTrigger).toBe("context-menu");
+    expect(sanitizeSettings({ selectionPanelTrigger: "floating" }).selectionPanelTrigger).toBe("box-selection");
+  });
+});
+
 describe("settings store", () => {
   beforeEach(() => useSettingsStore.getState().reset());
 

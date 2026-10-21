@@ -528,6 +528,18 @@ function EditingPane({ settings, onPatch }: { settings: ViewerSettings; onPatch(
     <p className="settings-note">{fileAccessMode === "picker"
       ? "从系统选择的文件没有写入句柄，因此只能另存或下载副本，不会覆盖原文件，也不会自动保存。下列自动保存设置仅在之后使用桌面端目录来源时生效。"
       : "自动保存只会把当前内容写回地图自己的文件。写入在后台完成，不会重新加载场景，也不会清除选择、框选或撤销历史；结果只在右下角提示一行。"}</p>
+    <SelectRow
+      label="选中内容面板"
+      hint={settings.selectionPanelTrigger === "context-menu"
+        ? "点击右键时在光标处弹出面板。"
+        : "编辑面板内容直接显示在右侧边栏。"}
+      value={settings.selectionPanelTrigger}
+      choices={[
+        { value: "context-menu", label: "右键菜单" },
+        { value: "box-selection", label: "侧边栏" },
+      ]}
+      onChange={(selectionPanelTrigger) => onPatch({ selectionPanelTrigger })}
+    />
     <ToggleRow
       label="自动保存"
       hint={fileAccessMode === "picker"
