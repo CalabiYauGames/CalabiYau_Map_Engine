@@ -191,11 +191,10 @@ function fieldWithoutVoxels(field: VoxelField, removedVoxels: Uint8Array): Voxel
   return { size: field.size, kind, colors, surface, interior, degenerate: field.degenerate };
 }
 
-function distinctShades(itemIds: Uint16Array, dyes: Uint8Array): number {
-  const keys = new Set<number>();
+function distinctShades(itemIds: Uint16Array, dyes: Float32Array): number {
+  const keys = new Set<string>();
   for (let block = 0; block < itemIds.length; block += 1) {
-    keys.add(itemIds[block] * 0x1000000
-      + ((dyes[block * 3] << 16) | (dyes[block * 3 + 1] << 8) | dyes[block * 3 + 2]));
+    keys.add(`${itemIds[block]}:${dyes[block * 3]},${dyes[block * 3 + 1]},${dyes[block * 3 + 2]}`);
   }
   return keys.size;
 }
@@ -349,8 +348,8 @@ export interface ModelPlan {
   /** Native persistence mode selected by the actor's cooked class. */
   transformModes: Uint8Array;
   itemIds: Uint16Array;
-  /** The dye bytes written to the file, three per block. */
-  dyes: Uint8Array;
+  /** Raw linear float32 dye written to the file, three per block. */
+  dyes: Float32Array;
   /** What the game will show, three per block -- the preview colour. */
   rendered: Uint8Array;
   /** 1 where the block is a plain grid cube, i.e. a compact record. */
@@ -759,7 +758,7 @@ function labelVoxels(
   const labels = new Int32Array(count).fill(-1);
   const reachable = unionReachableRange(request.palette);
   const bySource = new Map<number, number>();
-  const byResult = new Map<number, number>();
+  const byResult = new Map<string, number>();
   const candidateByItem = new Map<number, ModelPaintCandidate>();
   for (const candidate of request.palette) {
     if (!candidateByItem.has(candidate.itemId)) candidateByItem.set(candidate.itemId, candidate);
@@ -789,10 +788,7 @@ function labelVoxels(
       const solved = solveBest(request.palette, target, request.mapping, reachable);
       const transformMode = candidateByItem.get(solved.itemId)?.transformMode;
       if (transformMode === undefined) throw new Error(`物品 ${solved.itemId} 缺少原生 Transform 模式。`);
-      // ItemIDs reach 0xffff, so the key is arithmetic rather than bit shifts:
-      // `itemId << 24` would overflow into the sign bit.
-      const resultKey = (solved.itemId * 4 + transformMode) * 0x1000000
-        + ((solved.input[0] << 16) | (solved.input[1] << 8) | solved.input[2]);
+      const resultKey = `${solved.itemId}:${transformMode}:${solved.input.join(",")}`;
       const existing = byResult.get(resultKey);
       if (existing === undefined) {
         label = itemIds.length;
@@ -843,7 +839,7 @@ interface ClassicPrimitivePlan extends ClassicVoxelBaseline {
   oriented: Uint8Array;
   transformModes: Uint8Array;
   itemIds: Uint16Array;
-  dyes: Uint8Array;
+  dyes: Float32Array;
   rendered: Uint8Array;
   compact: Uint8Array;
   compactCount: number;
@@ -913,7 +909,7 @@ function materializeClassicPrimitivePlan(
   const oriented = new Uint8Array(baseline.count);
   const transformModes = new Uint8Array(baseline.count);
   const itemIds = new Uint16Array(baseline.count);
-  const dyes = new Uint8Array(baseline.count * 3);
+  const dyes = new Float32Array(baseline.count * 3);
   const rendered = new Uint8Array(baseline.count * 3);
   const compact = new Uint8Array(baseline.count);
   const origin = [request.origin.x, request.origin.y, request.origin.z];
@@ -1267,20 +1263,20 @@ export function planBatches(plan: ModelPlan): ActorBatch[] {
     else throw new Error(`方块 ${box} 缺少有效的原生 Transform 模式。`);
   }
   const cells = new Uint16Array(compactCount * 3);
-  const compactColors = new Uint8Array(compactCount * 3);
+  const compactColors = new Float32Array(compactCount * 3);
   const compactItems = new Uint16Array(compactCount);
   const positions = new Float32Array(scaledCount * 3);
   const scales = new Float32Array(scaledCount * 3);
-  const scaledColors = new Uint8Array(scaledCount * 3);
+  const scaledColors = new Float32Array(scaledCount * 3);
   const scaledItems = new Uint16Array(scaledCount);
   const orientedPositions = new Float32Array(orientedCount * 3);
   const orientedScales = new Float32Array(orientedCount * 3);
   const orientedRotations = new Float32Array(orientedCount * 3);
-  const orientedColors = new Uint8Array(orientedCount * 3);
+  const orientedColors = new Float32Array(orientedCount * 3);
   const orientedItems = new Uint16Array(orientedCount);
   const axisAlignedPositions = new Float32Array(axisAlignedCount * 3);
   const axisAlignedScales = new Uint8Array(axisAlignedCount * 3);
-  const axisAlignedColors = new Uint8Array(axisAlignedCount * 3);
+  const axisAlignedColors = new Float32Array(axisAlignedCount * 3);
   const axisAlignedItems = new Uint16Array(axisAlignedCount);
   let compactAt = 0;
   let scaledAt = 0;

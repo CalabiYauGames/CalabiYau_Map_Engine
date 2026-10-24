@@ -193,14 +193,14 @@ export interface SceneManifest {
    * `pairs` is the one-to-one connect map -- 传送门 and 机关门套件, whose second
    * half has no menu entry of its own -- and `groups` is the one-to-many
    * main-child map, whose child order is the patrol route for a 小兵出生点.
-   * Carried on the manifest rather than in the `UGCA/2` record because a record
+   * Carried on the manifest rather than in the `UGCA/3` record because a record
    * is one actor and a link is two.
    */
   links: MapLinks;
   /**
    * Each actor's gameplay values, past the dye, for the ones that have any.
    *
-   * Sparse and keyed by record index. A `UGCA/2` record has room for the dye
+   * Sparse and keyed by record index. A `UGCA/3` record has room for the dye
    * and nothing else, so the tail an item's `CustomProperty` adds -- 可摧毁方块's
    * 血量, 防御塔's seven -- rides here instead of widening a fixed-stride
    * artifact the Python exporter has goldens for.
@@ -224,7 +224,7 @@ export interface SceneManifest {
 // 中文：固定步长的二进制 actor 记录文件描述。
 export interface BinaryArtifact {
   url: string;
-  format: "UGCA/2";
+  format: "UGCA/3";
   count: number;
   stride: 60;
   byteLength: number;
@@ -251,7 +251,7 @@ export interface ActorRecord {
   position: [number, number, number];
   quaternion: [number, number, number, number];
   scale: [number, number, number];
-  /** Player paint colour from the actor's leading parameters, white when absent. */
+  /** Raw linear float32 RGB from the leading parameters; white is [1, 1, 1]. */
   color: [number, number, number];
   hasColor: boolean;
 }
@@ -447,6 +447,8 @@ export interface MeshPlacement {
   tint: [number, number, number, number];
   /** Whether the material is `MSM_Unlit` and so ignores every light. */
   unlit: boolean;
+  /** Verified M_UGCBase shader inputs; null for every other material family. */
+  ugcBase: PartUGCBase | null;
   uvTiling: [number, number];
   /** Texture scroll in UV units per second. */
   uvPan: [number, number];
@@ -500,6 +502,20 @@ export interface MeshPlacement {
   location: [number, number, number];
   rotation: [number, number, number];
   scale: [number, number, number];
+}
+
+/** Parameters of the cooked M_UGCBase shader, before instance dye is applied. */
+export interface PartUGCBase {
+  /** Diffuse_Color.rgb, multiplied with the raw instance RGB. */
+  dyeColor: [number, number, number];
+  /** The compiled shader samples alpha from the ORM texture. */
+  dyeMask: "orm-alpha";
+  /** Only the IsAlphaEmissive static permutation contains this branch. */
+  emissive: {
+    color: [number, number, number, number];
+    intensity: number;
+  } | null;
+  selectionColor: [number, number, number, number];
 }
 
 /**
@@ -574,7 +590,7 @@ export interface AssetMapEntry {
 /** The ItemID to asset map published as `assets-v1.json`. */
 // 中文：ItemID 到资源描述的烘焙映射表。
 export interface AssetMap {
-  schemaVersion: 9;
+  schemaVersion: 10;
   itemCount: number;
   assetCount: number;
   translucentAssetKeys: string[];

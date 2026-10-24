@@ -26,6 +26,7 @@ import {
 } from "./actors";
 import type { EditorLink, LinkKind } from "./links";
 import type { Cell, CellBox } from "./cells";
+import { isLinearRgb, linearRgb } from "./linearColor";
 
 // 中文：印章中的一个 actor，坐标相对最低角。
 export interface StampActor {
@@ -257,10 +258,11 @@ export function sanitizeStamp(value: unknown): Stamp | null {
     const itemId = Number(actor.itemId);
     if (!transform || !Number.isInteger(itemId) || itemId < 0 || itemId > 0xffff) return;
     const color = actor.color === null ? null : triple(actor.color);
+    if (actor.color !== null && !isLinearRgb(color)) return;
     moved.set(original, actors.length);
     actors.push({
       itemId,
-      color: color === null ? null : (color.map((channel) => Math.max(0, Math.min(255, Math.round(channel)))) as [number, number, number]),
+      color: color === null ? null : linearRgb(color),
       params: Array.isArray(actor.params) ? actor.params.map(Number).filter((value) => Number.isFinite(value)) : [],
       transform,
     });

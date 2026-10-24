@@ -133,6 +133,19 @@ function look(camera: PerspectiveCamera, at: Vector3): PerspectiveCamera {
 }
 
 describe("editable actor overlay", () => {
+  it("retains raw linear float dye above white and below zero", () => {
+    const overlay = new EditableActorOverlay(
+      new Scene(),
+      resources(new Map([[1, [part()]]]), new Map([[ASSET_KEY, new BoxGeometry(1, 1, 1)]])),
+    );
+    overlay.upsert(actor(1, [0, 0, 0], { color: [1000000, -2, 0.25] }));
+    const slot = slotsOf(overlay, 1)[0];
+    const color = new Color();
+    slot.mesh.getColorAt(slot.instanceId, color);
+    expect(color.toArray()).toEqual([1000000, -2, 0.25]);
+    overlay.dispose();
+  });
+
   it("updates transforms and dye in the same stable slot", () => {
     const scene = new Scene();
     const overlay = new EditableActorOverlay(
@@ -140,10 +153,10 @@ describe("editable actor overlay", () => {
       resources(new Map([[1, [part()]]]), new Map([[ASSET_KEY, new BoxGeometry(1, 1, 1)]])),
       { chunkSize: 4 },
     );
-    overlay.upsert(actor(1, [0.25, 0, 0], { color: [255, 0, 0] }));
+    overlay.upsert(actor(1, [0.25, 0, 0], { color: [1, 0, 0] }));
     const original = slotsOf(overlay, 1)[0];
 
-    overlay.upsert(actor(1, [1.25, 0, 0], { color: [0, 0, 255] }));
+    overlay.upsert(actor(1, [1.25, 0, 0], { color: [0, 0, 1] }));
     const updated = slotsOf(overlay, 1)[0];
     const matrix = overlay.matrixAt(updated.mesh, updated.instanceId, new Matrix4())!;
     const color = new Color();

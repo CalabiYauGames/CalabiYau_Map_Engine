@@ -28,52 +28,12 @@ const MOSA_SETTINGS_ITEM_ID = 999;
 /** No tint at all, which is what an instance contributes on its own. */
 const UNPAINTED: [number, number, number] = [1, 1, 1];
 
-/**
- * Resolve one instance colour: the dye, applied the way the game applies it.
- *
- * Paint does not replace a block's colour, it modulates it. What the game shows
- * is `base * [(1 - M) + M * dye]` per channel, where `base` is the block's own
- * material and M is how much of its surface the dye is allowed to reach. The
- * `base` half of that is the material this instance is already drawn with, so
- * what an instance has to contribute is the bracket -- which is why the dye is
- * bent through the mask here rather than handed to the renderer raw.
- *
- * For the fully dyeable blocks, which is nearly all of them, M is 1 and the
- * bracket collapses to the dye itself. Where it does not, the difference is the
- * whole point: the snow cube at M = 0.48 keeps 52% of its own colour whatever
- * it is dyed, and the raw dye would render it black where the game renders it
- * pale blue.
- *
- * `tools/imageMap/paintFormula` states the same law in display bytes, where it
- * carries a square root over the dye. That root is the transfer curve a frame
- * is encoded through -- this renderer works in linear space and applies it once
- * when the frame is written, exactly as the game does, so the linear term is
- * all that belongs here. The one approximation is the mask: whether the game
- * blends it before or after that curve is not something a screenshot can tell
- * apart, and this takes the simpler reading.
- *
- * A paintable item's colour is the player's choice and must win. Everything
- * else stays white so that its material shows through: a fixed item still
- * carries three leading parameters, and its record colour is a meaningless
- * white regardless.
- *
- * This used to hand unpainted items a stable per-ItemID hue, which was worth it
- * when every actor was an untextured box and hue was the only way to tell two
- * props apart. All but three of the parts now carry a diffuse or a tint of
- * their own, so the hue no longer distinguishes anything -- it just multiplies
- * an arbitrary colour over the material the game actually ships.
- *
- * `paintableItemIds` comes from the cooked item table, which is optional: when
- * it is absent every ItemID is unknown and the record's own colour is trusted
- * only where it is actually non-white.
- */
-// 中文：染料按 mask 调制基色；非可涂色道具保持白色。
+/** Preserve the actor's linear float dye; the material owns all mixing. */
 export function instanceColor(
   view: DataView,
   offset: number,
   itemId: number,
   paintableItemIds: Set<number> | null,
-  dyeMasks: ReadonlyMap<number, number> | null = null,
 ): [number, number, number] {
   const flags = view.getUint8(offset + 7);
   if (flags & ~UGCA_FLAG_MASK) throw new Error("Unsupported UGCA record flags");
@@ -85,10 +45,7 @@ export function instanceColor(
   }
   if (!(flags & UGCA_FLAG_HAS_COLOR)) return UNPAINTED;
   if (paintableItemIds !== null && !paintableItemIds.has(itemId)) return UNPAINTED;
-  const mask = dyeMasks?.get(itemId) ?? 1;
-  if (mask >= 1) return [red, green, blue];
-  const kept = 1 - mask;
-  return [kept + mask * red, kept + mask * green, kept + mask * blue];
+  return [red, green, blue];
 }
 
 // 中文：四元数与缩放的列主序 4×4 矩阵，可直接交给 three。
@@ -186,7 +143,6 @@ function writeInstanceColor(
   offset: number,
   itemId: number,
   paintable: Set<number> | null,
-  masks: ReadonlyMap<number, number> | null,
 ): void {
   const flags = view.getUint8(offset + 7);
   if (flags & ~UGCA_FLAG_MASK) throw new Error("Unsupported UGCA record flags");
@@ -202,27 +158,18 @@ function writeInstanceColor(
     target[at + 2] = 1;
     return;
   }
-  const mask = masks?.get(itemId) ?? 1;
-  if (mask >= 1) {
-    target[at] = red;
-    target[at + 1] = green;
-    target[at + 2] = blue;
-    return;
-  }
-  const kept = 1 - mask;
-  target[at] = kept + mask * red;
-  target[at + 1] = kept + mask * green;
-  target[at + 2] = kept + mask * blue;
+  target[at] = red;
+  target[at + 1] = green;
+  target[at + 2] = blue;
 }
 
 /** Packed RGB bytes, or -1 when the resolved colour cannot use the compact path. */
-// 中文：颜色超出 [0,1] 时返回 -1，表示不能走字节打包路径。
+// Compact storage must preserve each original float32 channel exactly.
 function compactVoxelColor(
   view: DataView,
   offset: number,
   itemId: number,
   paintable: Set<number> | null,
-  masks: ReadonlyMap<number, number> | null,
 ): number {
   const flags = view.getUint8(offset + 7);
   if (flags & ~UGCA_FLAG_MASK) throw new Error("Unsupported UGCA record flags");
@@ -236,22 +183,22 @@ function compactVoxelColor(
   let green = 1;
   let blue = 1;
   if ((flags & UGCA_FLAG_HAS_COLOR) && (paintable === null || paintable.has(itemId))) {
-    const mask = masks?.get(itemId) ?? 1;
-    if (mask >= 1) {
-      red = sourceRed;
-      green = sourceGreen;
-      blue = sourceBlue;
-    } else {
-      const kept = 1 - mask;
-      red = kept + mask * sourceRed;
-      green = kept + mask * sourceGreen;
-      blue = kept + mask * sourceBlue;
-    }
+    red = sourceRed;
+    green = sourceGreen;
+    blue = sourceBlue;
   }
-  if (red < 0 || red > 1 || green < 0 || green > 1 || blue < 0 || blue > 1) return -1;
-  return ((Math.round(red * 255) & 0xff) << 16)
-    | ((Math.round(green * 255) & 0xff) << 8)
-    | (Math.round(blue * 255) & 0xff);
+  const r = exactVoxelColorByte(red);
+  const g = exactVoxelColorByte(green);
+  const b = exactVoxelColorByte(blue);
+  if (r < 0 || g < 0 || b < 0) return -1;
+  return (r << 16) | (g << 8) | b;
+}
+
+/** Return a byte only when its normalized float32 equals the source channel. */
+export function exactVoxelColorByte(channel: number): number {
+  if (!Number.isFinite(channel) || channel < 0 || channel > 1) return -1;
+  const byte = Math.round(channel * 255);
+  return Math.fround(byte / 255) === channel ? byte : -1;
 }
 
 function isVoxelIdentityComponents(x: number, y: number, z: number, w: number, tolerance: number): boolean {
@@ -524,16 +471,11 @@ function allocateVoxelOutputs(index: RecordTripleIndex | null): VoxelOutputPlan 
 export function decodeActorScene(
   actorBuffer: ArrayBuffer,
   paintableItemIds: number[] | null = null,
-  dyeMasks: readonly (readonly [number, number])[] | null = null,
   eligibleItemIds: readonly number[] | null = null,
 ): DecodedActorScene {
   const header = readActorHeader(actorBuffer);
   const view = new DataView(actorBuffer);
   const paintable = paintableItemIds === null ? null : new Set(paintableItemIds);
-  const masks = dyeMasks === null ? null : new Map<number, number>();
-  if (masks !== null) {
-    for (const [itemId, mask] of dyeMasks!) masks.set(itemId, mask);
-  }
   const eligible = eligibleItemIds === null ? null : new Set(eligibleItemIds);
   const routes = eligible === null ? null : new Uint8Array(header.count);
   const actorChunks = new RecordTripleIndex(
@@ -593,7 +535,7 @@ export function decodeActorScene(
       quaternionZ,
       quaternionW,
       VOXEL_IDENTITY_QUATERNION_TOLERANCE,
-    ) && compactVoxelColor(view, offset, itemId, paintable, masks) >= 0
+    ) && compactVoxelColor(view, offset, itemId, paintable) >= 0
       ? ROUTE_COMPACT_CANDIDATE
       : ROUTE_SPATIAL_ORDINARY;
   }
@@ -675,7 +617,6 @@ export function decodeActorScene(
         offset,
         view.getUint16(offset + 4, true),
         paintable,
-        masks,
       );
       batch.recordIndexes[instanceIndex] = recordIndex;
       batch.itemIds[instanceIndex] = view.getUint16(offset + 4, true);
@@ -701,7 +642,7 @@ export function decodeActorScene(
     const colorOffset = instanceIndex * 3;
     const itemId = view.getUint16(offset + 4, true);
     writeActorMatrix(chunk.matrices, matrixOffset, view, offset);
-    writeInstanceColor(chunk.colors, colorOffset, view, offset, itemId, paintable, masks);
+    writeInstanceColor(chunk.colors, colorOffset, view, offset, itemId, paintable);
     chunk.recordIndexes[instanceIndex] = recordIndex;
     chunk.itemIds[instanceIndex] = itemId;
     expandBounds(chunk.matrices, matrixOffset, chunk.bounds);
@@ -719,9 +660,8 @@ function nearUnit(value: number): boolean {
 export function decodeActors(
   actorBuffer: ArrayBuffer,
   paintableItemIds: number[] | null = null,
-  dyeMasks: readonly (readonly [number, number])[] | null = null,
 ): DecodedChunk[] {
-  return decodeActorScene(actorBuffer, paintableItemIds, dyeMasks, null).chunks;
+  return decodeActorScene(actorBuffer, paintableItemIds, null).chunks;
 }
 
 /** Every unique result buffer the decoder Worker hands to the main thread. */

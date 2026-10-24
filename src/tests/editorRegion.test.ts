@@ -17,7 +17,7 @@ import { applyRegionAction } from "../editor/regionAction";
 
 const GRID = { x: 128, y: 128, z: 128 };
 
-function grid(cell: Cell, itemId = 1, color: [number, number, number] | null = [255, 255, 255]): Omit<EditorActor, "id"> {
+function grid(cell: Cell, itemId = 1, color: [number, number, number] | null = [1, 1, 1]): Omit<EditorActor, "id"> {
   return { itemId, actorId: 0, color, params: [], transform: { mode: 1, cell, rotationIndex: 0 } };
 }
 
@@ -131,11 +131,11 @@ describe("filling a region", () => {
     // The second cell already holds exactly what is being filled with, so its
     // record survives untouched -- and re-running the same fill changes nothing
     // at all, which is what keeps a repeated drag out of the undo stack.
-    model.fill(cellBox([0, 0, 0], [1, 0, 0]), { itemId: 1, rotationIndex: 0, color: [255, 255, 255] });
+    model.fill(cellBox([0, 0, 0], [1, 0, 0]), { itemId: 1, rotationIndex: 0, color: [1, 1, 1] });
     expect(model.counts()).toEqual({ added: 1, removed: 1, modified: 0, total: 2 });
     expect(model.actor(1)).not.toBeNull();
     const revision = model.revision;
-    model.fill(cellBox([0, 0, 0], [1, 0, 0]), { itemId: 1, rotationIndex: 0, color: [255, 255, 255] });
+    model.fill(cellBox([0, 0, 0], [1, 0, 0]), { itemId: 1, rotationIndex: 0, color: [1, 1, 1] });
     expect(model.revision).toBe(revision);
   });
 });
@@ -177,7 +177,7 @@ describe("one gesture, one undo", () => {
   it("records nothing for a gesture that changed nothing", () => {
     const model = modelOf([grid([0, 0, 0])]);
     model.beginGroup("放置");
-    model.place({ cell: [0, 0, 0], itemId: 1, rotationIndex: 0, color: [255, 255, 255] });
+    model.place({ cell: [0, 0, 0], itemId: 1, rotationIndex: 0, color: [1, 1, 1] });
     model.endGroup();
     expect(model.canUndo).toBe(false);
     expect(model.dirty).toBe(false);

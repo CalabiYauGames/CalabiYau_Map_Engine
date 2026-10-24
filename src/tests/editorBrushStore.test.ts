@@ -9,6 +9,30 @@ beforeEach(() => {
 });
 
 describe("persisted editor brushes", () => {
+  it("persists native float32 RGB without quantising or limiting its range", async () => {
+    let module = await import("../state/editorStore");
+    module.useEditorStore.getState().setColor([-2, 0.1234567, 100]);
+    expect(() => module.useEditorStore.getState().setColor([0, 3.5e38, 1])).toThrow("finite float32");
+    vi.resetModules();
+    module = await import("../state/editorStore");
+    expect(module.useEditorStore.getState().color).toEqual([-2, Math.fround(0.1234567), 100]);
+    expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!).version).toBe(2);
+  });
+
+  it("does not reinterpret byte-era persisted colours as linear RGB", async () => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({
+      state: { color: [255, 128, 64] },
+      version: 1,
+    }));
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const { useEditorStore } = await import("../state/editorStore");
+      expect(useEditorStore.getState().color).toEqual([1, 1, 1]);
+    } finally {
+      error.mockRestore();
+    }
+  });
+
   it("keeps separate settings for place, paint and erase", async () => {
     let module = await import("../state/editorStore");
     const editor = module.useEditorStore.getState();
@@ -28,10 +52,10 @@ describe("persisted editor brushes", () => {
     expect(restored.placeBrushPolicy).toBe("gaps");
   });
 
-  it("adds safe single-cell defaults to pre-brush persisted state", async () => {
+  it("adds safe single-cell defaults when current brush preferences are missing", async () => {
     localStorage.setItem(STORAGE_KEY, JSON.stringify({
       state: { tool: "paint", color: [3, 5, 8], rotationIndex: 2 },
-      version: 1,
+      version: 2,
     }));
 
     const { useEditorStore } = await import("../state/editorStore");
@@ -48,7 +72,7 @@ describe("persisted editor brushes", () => {
   it("drops the hidden MOSA settings actor from persisted and direct palette choices", async () => {
     localStorage.setItem(STORAGE_KEY, JSON.stringify({
       state: { itemId: 999, recentItemIds: [7, 999, 1] },
-      version: 1,
+      version: 2,
     }));
 
     const { useEditorStore } = await import("../state/editorStore");
@@ -69,7 +93,7 @@ describe("persisted editor brushes", () => {
         },
         placeBrushPolicy: "destroy",
       },
-      version: 1,
+      version: 2,
     }));
 
     const { useEditorStore } = await import("../state/editorStore");
@@ -103,7 +127,7 @@ describe("persisted editor brushes", () => {
   it("persists independent X and Z build limits while dropping the legacy plane selector", async () => {
     localStorage.setItem(STORAGE_KEY, JSON.stringify({
       state: { buildHeight: 7, buildPlaneAxis: 0 },
-      version: 1,
+      version: 2,
     }));
     let module = await import("../state/editorStore");
     let editor = module.useEditorStore.getState();

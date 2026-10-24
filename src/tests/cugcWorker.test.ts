@@ -86,7 +86,7 @@ describe("CUGC persistence Worker lifecycle", () => {
       manifest: {
         format: "cugc",
         containerVersion: 1,
-        schemaVersion: "1.0.0",
+        schemaVersion: "2.0.0",
         projectId: payload.projectId,
         persistedRevision: payload.persistedRevision,
         commitId: payload.commitId,

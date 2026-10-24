@@ -164,7 +164,7 @@ describe("the actor's authoring form", () => {
       color: [200 / 255, 100 / 255, 50 / 255],
     }));
     expect(actor.transform).toEqual({ mode: 1, cell, rotationIndex: 3 });
-    expect(actor.color).toEqual([200, 100, 50]);
+    expect(actor.color).toEqual([Math.fround(200 / 255), Math.fround(100 / 255), Math.fround(50 / 255)]);
   });
 
   it("reads a free record back in Unreal's own units", () => {

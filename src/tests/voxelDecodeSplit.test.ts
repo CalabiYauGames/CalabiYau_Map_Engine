@@ -11,6 +11,7 @@ import {
   decodeActors,
   decodeActorScene,
   decodedActorTransferList,
+  exactVoxelColorByte,
   isVoxelIdentityQuaternion,
 } from "../workers/decodeActors";
 
@@ -98,8 +99,8 @@ describe("voxel source decode split", () => {
       visibleActor,
       { itemId: 999, transformMode: 1, position: scenePositionForCell(32_000, 32_000, 32_000) },
       { itemId: 1, transformMode: 1, position: scenePositionForCell(2, 3, 4) },
-    ]), null, null, [1, 999]);
-    const expectedBounds = decodeActorScene(actorsFixture([visibleActor]), null, null, [1, 999]).chunks[0].bounds;
+    ]), null, [1, 999]);
+    const expectedBounds = decodeActorScene(actorsFixture([visibleActor]), null, [1, 999]).chunks[0].bounds;
 
     expect(decoded.chunks).toHaveLength(1);
     expect(decoded.chunks[0].bounds).toEqual(expectedBounds);
@@ -122,7 +123,7 @@ describe("voxel source decode split", () => {
       { itemId: 1, transformMode: 1, position: scenePositionForCell(1, 0, 0), quaternion: [0, 0, 0, -1] },
       { itemId: 1, transformMode: 1, position: scenePositionForCell(2, 0, 0), quaternion: [0.2, -0.3, 0.1, arbitraryW] },
       { itemId: 1, transformMode: 1, position: scenePositionForCell(3, 0, 0), quaternion: [0, 0, quarterTurn, quarterTurn] },
-    ]), null, null, [1]);
+    ]), null, [1]);
 
     expect(ordinaryRecordIndexes(decoded.chunks).sort((left, right) => left - right)).toEqual([2, 3]);
     expect(decoded.voxelBatches.flatMap((batch) => Array.from(batch.recordIndexes))).toEqual([0, 1]);
@@ -136,7 +137,7 @@ describe("voxel source decode split", () => {
     const decoded = decodeActorScene(actorsFixture([
       { itemId: 1, transformMode: 1, position },
       { itemId: 1, transformMode: 1, position, quaternion: [0, Math.SQRT1_2, 0, Math.SQRT1_2] },
-    ]), null, null, [1]);
+    ]), null, [1]);
 
     expect(ordinaryRecordIndexes(decoded.chunks).sort((left, right) => left - right)).toEqual([0, 1]);
     expect(decoded.voxelBatches).toEqual([]);
@@ -149,7 +150,7 @@ describe("voxel source decode split", () => {
         transformMode: 1,
         position: scenePositionForCell(-1, -17, 0),
         flags: UGCA_FLAG_HAS_COLOR,
-        color: [0.25, 0.5, 1],
+        color: [64 / 255, 128 / 255, 1],
       },
       { itemId: 1, transformMode: 2, position: scenePositionForCell(1, 0, 0) },
       { itemId: 1, transformMode: 1, position: scenePositionForCell(2, 0, 0), scale: [2, 1, 1] },
@@ -167,7 +168,7 @@ describe("voxel source decode split", () => {
       },
     ]);
 
-    const decoded = decodeActorScene(buffer, [1], null, [1]);
+    const decoded = decodeActorScene(buffer, [1], [1]);
     const ordinary = ordinaryRecordIndexes(decoded.chunks).sort((left, right) => left - right);
     const diverted = decoded.voxelBatches.flatMap((batch) => Array.from(batch.recordIndexes));
 
@@ -184,16 +185,16 @@ describe("voxel source decode split", () => {
     expect(Array.from(batch.rotations)).toEqual([0]);
   });
 
-  it("leaves the legacy result unchanged without an eligibility list", () => {
+  it("keeps every actor ordinary without an eligibility list", () => {
     const buffer = actorsFixture([
       { itemId: 1, transformMode: 1, position: scenePositionForCell(0, 0, 0) },
       { itemId: 2, transformMode: 2, position: [40, 0, 0], scale: [2, 3, 4] },
     ]);
 
-    const legacy = decodeActors(buffer, [1]);
-    const split = decodeActorScene(buffer, [1], null, null);
+    const ordinary = decodeActors(buffer, [1]);
+    const split = decodeActorScene(buffer, [1], null);
 
-    expect(split.chunks).toEqual(legacy);
+    expect(split.chunks).toEqual(ordinary);
     expect(split.voxelBatches).toEqual([]);
   });
 
@@ -202,7 +203,7 @@ describe("voxel source decode split", () => {
       { itemId: 1, transformMode: 1, position: scenePositionForCell(0, 0, 0) },
       { itemId: 2, transformMode: 2, position: [64, 0, 0] },
       { itemId: 2, transformMode: 2, position: [-1, 0, -1] },
-    ]), null, null, [1]);
+    ]), null, [1]);
 
     expect(decoded.chunks.map((chunk) => chunk.key)).toEqual(["-1:0:-1", "2:0:0"]);
     expect(decoded.chunks.map((chunk) => Array.from(chunk.recordIndexes))).toEqual([[2], [1]]);
@@ -211,7 +212,7 @@ describe("voxel source decode split", () => {
 
   it("classifies a 100k-record grid with stable batch and record order", () => {
     const count = 100_000;
-    const decoded = decodeActorScene(largeVoxelGridFixture(count), null, null, [1]);
+    const decoded = decodeActorScene(largeVoxelGridFixture(count), null, [1]);
 
     expect(decoded.chunks).toEqual([]);
     expect(decoded.voxelBatches[0]).toMatchObject({ key: "0:0:0", origin: [0, 0, 0] });
@@ -236,7 +237,7 @@ describe("voxel source decode split", () => {
     const decoded = decodeActorScene(actorsFixture([
       { itemId: 1, transformMode: 1, position: scenePositionForCell(0, 0, 0) },
       { itemId: 2, transformMode: 2, position: [1, 0, 0] },
-    ]), null, null, [1]);
+    ]), null, [1]);
     const transfer = decodedActorTransferList(decoded);
     const expected = [
       ...decoded.chunks.flatMap((chunk) => [
@@ -256,5 +257,33 @@ describe("voxel source decode split", () => {
 
     expect(transfer).toHaveLength(expected.length);
     expect(new Set(transfer)).toEqual(new Set(expected));
+  });
+
+  it("preserves out-of-range and non-byte float32 dye on the ordinary path", () => {
+    const colors: [number, number, number][] = [
+      [1000000, -2, 0.25],
+      [0.25, 0.5, 0.75],
+      [64 / 255, 128 / 255, 1],
+    ];
+    const decoded = decodeActorScene(actorsFixture(colors.map((color, index) => ({
+      itemId: 1,
+      transformMode: 1,
+      position: scenePositionForCell(index, 0, 0),
+      flags: UGCA_FLAG_HAS_COLOR,
+      color,
+    }))), [1], [1]);
+    expect(ordinaryRecordIndexes(decoded.chunks)).toEqual([0, 1]);
+    expect(Array.from(decoded.chunks[0].colors)).toEqual(colors.slice(0, 2).flat().map(Math.fround));
+    expect(Array.from(decoded.voxelBatches[0].recordIndexes)).toEqual([2]);
+    expect(Array.from(decoded.voxelBatches[0].colors)).toEqual([64, 128, 255]);
+  });
+
+  it("packs only exactly representable normalized float32 bytes", () => {
+    for (let byte = 0; byte < 256; byte += 1) {
+      expect(exactVoxelColorByte(Math.fround(byte / 255))).toBe(byte);
+    }
+    for (const value of [-1, 0.25, 0.5, 1.5, NaN, Infinity]) {
+      expect(exactVoxelColorByte(value)).toBe(-1);
+    }
   });
 });

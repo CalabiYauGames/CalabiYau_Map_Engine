@@ -1,12 +1,6 @@
 /**
- * Which blocks a picture can be painted on, and how much dye each one takes.
- *
- * `mask` (M in the paint formula) is a property of the block's material that
- * has to be measured per item: it is the fraction of the surface the dye can
- * reach. Fully dyeable blocks sit at 1; the snow cube is roughly 0.48, so
- * slightly over half of what you see is always its own colour. It lives in the
- * game's shader graph, which is not in the cooked data, so this table is the
- * only place it can come from.
+ * Generator recommendations and fallback surfaces when baked assets are absent.
+ * Actual dye masks, material multipliers and emission come from cooked metadata.
  *
  * `base` -- the block's undyed colour -- is no longer one of those. It is the
  * average of the block's own diffuse, decoded from the 1x1 mip the cooker
@@ -39,11 +33,10 @@ export const WHITE: Rgb = [255, 255, 255];
 /** The block a fresh canvas starts on. */
 export const DEFAULT_PAINT_ITEM_ID = 1;
 
-/** Blocks whose mask has actually been measured; `base` is only a fallback. */
-// 中文：已实测遮罩的方块；base 字段仅作为无烘焙资源时的回退。
+/** Recommendations only; all material values below are asset-free fallbacks. */
 export const PAINT_BLOCK_DEFAULTS: PaintBlockDefaults[] = [
   { itemId: 1, fallbackName: "结构金属块", base: [...WHITE] as Rgb, mask: 1, recommended: true },
-  { itemId: 121, fallbackName: "积雪块", base: [...WHITE] as Rgb, mask: 0.48, recommended: true },
+  { itemId: 121, fallbackName: "积雪块", base: [...WHITE] as Rgb, mask: 1, recommended: true },
   { itemId: 4, fallbackName: "可贴墙模块", base: [...WHITE] as Rgb, mask: 1, recommended: true },
   { itemId: 29, fallbackName: "可贴墙金属模块", base: [...WHITE] as Rgb, mask: 1, recommended: true },
   { itemId: 63, fallbackName: "玻璃块", base: [...WHITE] as Rgb, mask: 1, recommended: true, autoSelected: false },
@@ -56,24 +49,15 @@ const KNOWN_FALLBACK_NAMES = new Map<number, string>([[7, "斜坡"]]);
 /**
  * The surface to assume for an item nobody has measured.
  *
- * A full mask, so the formula reduces to the square-root curve over whatever
- * base colour the block turns out to have. That is the behaviour of the
- * ordinary building blocks, so it is the least surprising assumption -- and it
- * is visibly wrong on a block that keeps part of its own colour, which is the
- * point: it prompts a measurement rather than hiding one.
+ * Without assets, assume white, a full mask and no independent emission.
  */
-// 中文：未实测方块的默认表面：全可染，因此公式退化为平方根曲线。
+// 中文：缺少材质数据时使用白色、全遮罩、零发光。
 export const UNMEASURED_SURFACE: PaintBlockSurface = { base: [...WHITE] as Rgb, mask: 1 };
 
 // 中文：取方块的默认表面；未知方块使用白色假定。
 export function defaultSurfaceFor(itemId: number): PaintBlockSurface {
   const known = BY_ITEM_ID.get(itemId);
   return known ? { base: [...known.base] as Rgb, mask: known.mask } : { base: [...UNMEASURED_SURFACE.base] as Rgb, mask: UNMEASURED_SURFACE.mask };
-}
-
-/** Whether this block's mask M is a measurement rather than an assumption. */
-export function isMeasured(itemId: number): boolean {
-  return BY_ITEM_ID.has(itemId);
 }
 
 // 中文：推荐方块列表，供选择器优先展示。

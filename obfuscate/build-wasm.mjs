@@ -21,7 +21,10 @@ const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, "..");
 const manifestPath = resolve(root, "wasm/ugc-core/Cargo.toml");
 const lockPath = resolve(root, "wasm/ugc-core/Cargo.lock");
-const wasmPath = resolve(root, "wasm/ugc-core/target/wasm32-unknown-unknown/release/ugc_core.wasm");
+const targetDir = process.env.CARGO_TARGET_DIR
+  ? resolve(root, process.env.CARGO_TARGET_DIR)
+  : resolve(root, "wasm/ugc-core/target");
+const wasmPath = resolve(targetDir, "wasm32-unknown-unknown/release/ugc_core.wasm");
 const generatedDir = resolve(root, "src/generated");
 const packPath = resolve(generatedDir, "ugc.pack");
 const keyModulePath = resolve(generatedDir, "packKey.ts");

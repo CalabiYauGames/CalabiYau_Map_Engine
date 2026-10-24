@@ -65,7 +65,7 @@ export interface PlatePlan {
   kind: "plates";
   /** UE centimetre centres, three per plate. */
   positions: Float32Array;
-  colors: Uint8Array;
+  colors: Float32Array;
   itemIds: Uint16Array;
   /** Shared UE scale; every tile is the same size by construction. */
   scale: Vec3;
@@ -145,7 +145,7 @@ export function planImagePlates(request: PlatePlanRequest): PlatePlan {
 
   const tile = { width: size.width / width, height: size.height / height };
   const positions = new Float32Array(total * 3);
-  const colors = new Uint8Array(total * 3);
+  const colors = new Float32Array(total * 3);
   const itemIds = new Uint16Array(total);
   let plates = 0;
 

@@ -8,11 +8,11 @@ import {
   nativeProfileForDataFileVersion,
 } from "../project/nativeBaseline";
 
-const APP_SOURCE = readFileSync(resolve(process.cwd(), "src/App.tsx"), "utf8");
+const APP_SOURCE = readFileSync(resolve(process.cwd(), "src/App.tsx"), "utf8").replace(/\r\n?/g, "\n");
 const PROJECT_PREVIEWS_SOURCE = readFileSync(
   resolve(process.cwd(), "src/ui/project/ProjectPreviews.tsx"),
   "utf8",
-);
+).replace(/\r\n?/g, "\n");
 
 function sourceBetween(source: string, startText: string, endText: string): string {
   const start = source.indexOf(startText);
@@ -46,6 +46,11 @@ function appConst(name: string): string {
 }
 
 describe("App Project Object / Prefab command integration", () => {
+  it("keeps empirical dye masks out of native scene and Prefab stage loading", () => {
+    expect(APP_SOURCE).not.toContain("partialDyeMasks");
+    expect(APP_SOURCE).toContain("controller.ensurePrefabStageOverlay(");
+    expect(APP_SOURCE).toContain("controller.load(");
+  });
   it("binds every ProjectPreviewCommands callback to the intended App command", () => {
     const interfaceSource = sourceBetween(
       PROJECT_PREVIEWS_SOURCE,
@@ -495,6 +500,70 @@ describe("App CUGC passive-entry persistence", () => {
 });
 
 describe("App project save status", () => {
+  it("marks editable migrated projects dirty without replacing their original source identity", () => {
+    const prepare = sourceBetween(
+      APP_SOURCE,
+      "async function prepareCugcAuthoringBytes",
+      "function createAuthoringSession",
+    );
+    const create = sourceBetween(
+      APP_SOURCE,
+      "function createAuthoringSession",
+      "/** A removed main target",
+    );
+
+    expectInOrder(prepare, [
+      "const owned = Uint8Array.from(sourceBytes)",
+      "await decodeCugc(owned)",
+      "await restoreProjectFromCugcAsync(decoded",
+      "requiresFormatUpgrade: restored.migration !== undefined",
+      "cugcSourceIdentity:",
+      "sha256: await sha256Hex(owned.buffer)",
+    ]);
+    expect(prepare).not.toContain("encodeCugc(");
+    expect(create).toContain(
+      'lastSavedRevision: prepared.requiresFormatUpgrade && !prepared.readOnlyReason ? null : Object.hasOwn(options, "lastSavedRevision")',
+    );
+    expect(create).toContain("committedFingerprint: options.expectedFingerprint");
+    expect(create).toContain("boundTargetIdentity: options.acknowledged ? options.target?.identity ?? null : null");
+    expect(create).toContain("requiresFormatUpgrade: Boolean(prepared.requiresFormatUpgrade && !prepared.readOnlyReason)");
+
+    for (const open of [
+      appCallback("importSource", "importMobileFiles"),
+      appCallback("activateWorkspaceMap", "restoreDraftRecovery"),
+    ]) {
+      expectInOrder(open, [
+        "createAuthoringSession(prepared",
+        "publishProjectSession(session)",
+        "if (prepared.requiresFormatUpgrade && !prepared.readOnlyReason)",
+        "旧版工程已升级为新格式，保存后生效。",
+      ]);
+    }
+  });
+
+  it("retains legacy upgrade dirty state while allowing an unedited source to recover newer work", () => {
+    const upgrade = sourceBetween(APP_SOURCE, "function hasOnlyFormatUpgrade", "function copyCugcOptionalEntries");
+    const recovery = appCallback("bindProjectRecovery", "importSource");
+    expect(upgrade).toContain("session.requiresFormatUpgrade");
+    expect(upgrade).toContain("session.coordinator.lastSavedRevision === null");
+    expect(upgrade).toContain("authoringRevision(session) === session.persistedBaseRevision");
+    expect(recovery).toContain("(!session.coordinator.dirty || hasOnlyFormatUpgrade(session))");
+    expectInOrder(recovery, [
+      "const currentRevision = authoringRevision(session)",
+      "const canRestoreRecovery = (): boolean",
+      "authoringRevision(session) === currentRevision",
+      "const acceptRecovery = await askConfirm",
+    ]);
+    expect(recovery).toContain("if (!acceptRecovery || !canRestoreRecovery())");
+    expect(recovery).toContain("const canReplace = canRestoreRecovery");
+    expectInOrder(recovery, [
+      "const mainReconciler = session.requiresFormatUpgrade && session.coordinator.lastSavedRevision === null",
+      "? new SaveCoordinator({",
+      ": session.coordinator",
+      "await mainReconciler.reconcileAfterRestart(session.target, pending)",
+    ]);
+  });
+
   it("reads the mutable coordinator acknowledgement on every render", () => {
     const status = sourceBetween(
       APP_SOURCE,

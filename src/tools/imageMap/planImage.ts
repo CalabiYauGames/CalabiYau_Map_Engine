@@ -90,7 +90,7 @@ export interface PlanStats {
 export interface ImageMapPlan {
   kind: "blocks";
   cells: Uint16Array;
-  colors: Uint8Array;
+  colors: Float32Array;
   itemIds: Uint16Array;
   rotation: number;
   /**
@@ -214,7 +214,7 @@ export function solvePixels(
   const preview = new Uint8ClampedArray(width * height * 4);
   const reachable = unionReachableRange(palette);
   // The unpainted block, shown wherever the picture is transparent.
-  const bare = applyPaint(palette[0].surface, [255, 255, 255]);
+  const bare = applyPaint(palette[0].surface, [1, 1, 1]);
   const counts = new Map<number, number>();
 
   let blocks = 0;
@@ -282,7 +282,7 @@ export function planImageMap(request: PlanRequest): ImageMapPlan {
 
   const total = width * height;
   const cells = new Uint16Array(total * 3);
-  const colors = new Uint8Array(total * 3);
+  const colors = new Float32Array(total * 3);
   const itemIds = new Uint16Array(total);
   let blocks = 0;
 

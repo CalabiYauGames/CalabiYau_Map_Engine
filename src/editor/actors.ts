@@ -17,6 +17,7 @@
 import type { ActorRecord } from "../api/contracts";
 import type { ActorEditSpec, ActorSpec, TransformSpec } from "../data/compileInWorker";
 import type { MapGrid } from "../data/mapGrid";
+import { linearRgb } from "./linearColor";
 import {
   cellFromLocation,
   cellLocation,
@@ -87,7 +88,7 @@ export function transformCapabilities(transforms: readonly EditorTransform[]): T
 }
 
 /** White is the neutral dye multiplier: it reveals the item's own material. */
-export const DEFAULT_DYE_COLOR = [255, 255, 255] as const;
+export const DEFAULT_DYE_COLOR = [1, 1, 1] as const;
 
 /** Null is also neutral: it means this actor has no player-authored dye. */
 export function isDefaultDyeColor(color: readonly number[] | null): boolean {
@@ -106,7 +107,7 @@ export interface EditorActor {
   actorId: number;
   transform: EditorTransform;
   /**
-   * Linear dye quantised to bytes, or null for an actor nobody has dyed.
+   * Raw linear float32 dye, or null for an actor nobody has dyed.
    *
    * Null is the state of every item the build menu will not dye, and of a
    * record whose parameters do not read as a colour. It means "leave the dye
@@ -137,13 +138,9 @@ export function isAddedId(id: number): boolean {
  * Reading an actor out of a compiled scene.
  * -------------------------------------------------------------------------- */
 
-function colorBytes(record: ActorRecord): [number, number, number] | null {
+function recordColor(record: ActorRecord): [number, number, number] | null {
   if (!record.hasColor) return null;
-  return [
-    Math.round(record.color[0] * 255),
-    Math.round(record.color[1] * 255),
-    Math.round(record.color[2] * 255),
-  ];
+  return linearRgb(record.color);
 }
 
 // 中文：从编译后的 actor 记录还原编辑形态。
@@ -155,7 +152,7 @@ export function actorFromRecord(record: ActorRecord, params: readonly number[] =
     id: record.recordIndex,
     itemId: record.itemId,
     actorId: record.actorId,
-    color: record.itemId === MOSA_SETTINGS_ITEM_ID ? null : colorBytes(record),
+    color: record.itemId === MOSA_SETTINGS_ITEM_ID ? null : recordColor(record),
     params: [...params],
   };
   if (record.transformMode === 1) {
@@ -559,7 +556,8 @@ export function colorsEqual(a: readonly number[] | null, b: readonly number[] | 
 }
 
 export function paramsEqual(a: readonly number[], b: readonly number[]): boolean {
-  return a.length === b.length && a.every((value, index) => value === b[index]);
+  // Native NaN tails stay source-owned during unrelated edits.
+  return a.length === b.length && a.every((value, index) => value === b[index] || Object.is(value, b[index]));
 }
 
 export function actorsEqual(a: EditorActor, b: EditorActor): boolean {
@@ -594,7 +592,7 @@ function transformSpec(transform: EditorTransform): TransformSpec {
  * Hand one actor to the writer, with the parameter tail its item needs.
  *
  * `params` comes from the item catalog rather than from the actor, because the
- * compiled scene does not carry an actor's custom properties -- `UGCA/2` stops
+ * compiled scene does not carry an actor's custom properties -- `UGCA/3` stops
  * at the dye -- and this editor has no way to show or change them. A record the
  * user edits keeps its own (the writer copies everything past the dye); a
  * record the user creates gets the item's defaults, which is what the game
@@ -605,7 +603,7 @@ export function actorSpec(actor: EditorActor, defaults?: readonly number[]): Act
     transform: transformSpec(actor.transform),
     itemId: actor.itemId,
     actorId: actor.actorId,
-    color: actor.itemId === MOSA_SETTINGS_ITEM_ID ? null : actor.color === null ? null : [...actor.color],
+    color: actor.itemId === MOSA_SETTINGS_ITEM_ID ? null : actor.color === null ? null : linearRgb(actor.color),
   };
   if (actor.itemId === MOSA_SETTINGS_ITEM_ID) {
     spec.rawParamBits = [...actor.params];
@@ -636,7 +634,7 @@ export function actorEditSpec(current: EditorActor, source: EditorActor): ActorE
   // the one thing that gives a record an `Ord` it did not have, and changing one
   // it already had would re-point every link that names it.
   if (current.actorId !== source.actorId) edit.actorId = current.actorId;
-  if (current.color !== null && !colorsEqual(current.color, source.color)) edit.color = [...current.color];
+  if (current.color !== null && !colorsEqual(current.color, source.color)) edit.color = linearRgb(current.color);
   if (!paramsEqual(current.params, source.params)) {
     if (current.itemId === MOSA_SETTINGS_ITEM_ID) edit.rawParamBits = [...current.params];
     else edit.params = [...current.params];

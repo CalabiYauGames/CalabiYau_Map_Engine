@@ -6,7 +6,6 @@ use crate::map::{self, Limits, Map};
 
 const FILE_VERSION: i32 = 7;
 const PARAM_COUNT: usize = 3;
-const MOSA_SETTINGS_ITEM_ID: u16 = 999;
 const MAX_ACTOR_COUNT: usize = i32::MAX as usize;
 
 /// Numeric details carried in `Error.a` when writer validation fails.
@@ -105,6 +104,14 @@ fn finite3(values: &[f64; 3], detail: i64) -> Result<()> {
     Ok(())
 }
 
+fn finite_f32(value: f64, detail: i64) -> Result<f32> {
+    let rounded = value as f32;
+    if !value.is_finite() || !rounded.is_finite() {
+        return Err(invalid(WriterFault::NonFinite, detail));
+    }
+    Ok(rounded)
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct BlankOptions {
     pub game_mode: f64,
@@ -135,7 +142,7 @@ pub struct ItemParam {
 #[derive(Clone, Debug, PartialEq)]
 pub struct BlockBatch {
     pub cells: Vec<u16>,
-    pub colors: Vec<u8>,
+    pub colors: Vec<f32>,
     pub item_ids: Vec<u16>,
     pub rotation: f64,
 }
@@ -143,7 +150,7 @@ pub struct BlockBatch {
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlateBatch {
     pub positions: Vec<f32>,
-    pub colors: Vec<u8>,
+    pub colors: Vec<f32>,
     pub item_ids: Vec<u16>,
     pub scale: [f64; 3],
     pub rotation: [f64; 3],
@@ -153,7 +160,7 @@ pub struct PlateBatch {
 pub struct BoxBatch {
     pub positions: Vec<f32>,
     pub scales: Vec<f32>,
-    pub colors: Vec<u8>,
+    pub colors: Vec<f32>,
     pub item_ids: Vec<u16>,
     pub rotation: [f64; 3],
 }
@@ -163,7 +170,7 @@ pub struct OrientedBoxBatch {
     pub positions: Vec<f32>,
     pub scales: Vec<f32>,
     pub rotations: Vec<f32>,
-    pub colors: Vec<u8>,
+    pub colors: Vec<f32>,
     pub item_ids: Vec<u16>,
 }
 
@@ -171,7 +178,7 @@ pub struct OrientedBoxBatch {
 pub struct AxisAlignedBatch {
     pub positions: Vec<f32>,
     pub scales: Vec<u8>,
-    pub colors: Vec<u8>,
+    pub colors: Vec<f32>,
     pub item_ids: Vec<u16>,
 }
 
@@ -206,7 +213,7 @@ pub struct ActorSpec {
     pub transform: TransformSpec,
     pub item_id: f64,
     pub actor_id: Option<f64>,
-    /// Linear dye quantised to bytes; `None` is undyed white `(255, 255, 255)`.
+    /// Raw linear float32 RGB; `None` is undyed white `(1, 1, 1)`.
     pub color: Option<[f64; 3]>,
     /// Everything after the three dye floats.
     pub params: Option<Vec<f64>>,
@@ -356,7 +363,7 @@ fn checked_triples(length: usize, count: usize, detail: i64) -> Result<()> {
 fn write_batch_tail(
     writer: &mut Writer,
     item_id: u16,
-    colors: &[u8],
+    colors: &[f32],
     actor_index: usize,
     tail: &[f64],
 ) -> Result<()> {
@@ -365,10 +372,14 @@ fn write_batch_tail(
     writer.write_u64(0)?;
     writer.write_i32(checked_count(PARAM_COUNT.saturating_add(tail.len()))?)?;
     for axis in 0..3 {
-        writer.write_f32((f64::from(colors[actor_index * 3 + axis]) / 255.0) as f32)?;
+        let channel = colors[actor_index * 3 + axis];
+        if !channel.is_finite() {
+            return Err(invalid(WriterFault::NonFinite, usize_i64(actor_index)));
+        }
+        writer.write_f32(channel)?;
     }
-    for value in tail {
-        writer.write_f32(*value as f32)?;
+    for (ordinal, value) in tail.iter().copied().enumerate() {
+        writer.write_f32(finite_f32(value, usize_i64(ordinal))?)?;
     }
     Ok(())
 }
@@ -628,23 +639,19 @@ fn write_actor_tail(
 }
 
 fn dye_params(color: Option<&[f64; 3]>, tail: &[f64], detail: i64) -> Result<Vec<f32>> {
-    let color = color.copied().unwrap_or([255.0; 3]);
+    let color = color.copied().unwrap_or([1.0; 3]);
     let mut params = Vec::with_capacity(PARAM_COUNT.saturating_add(tail.len()));
     for (axis, channel) in color.into_iter().enumerate() {
-        let channel = byte(
+        params.push(finite_f32(
             channel,
             detail.saturating_mul(4).saturating_add(axis as i64),
-        )?;
-        params.push((f64::from(channel) / 255.0) as f32);
+        )?);
     }
     for (ordinal, value) in tail.iter().copied().enumerate() {
-        if !value.is_finite() {
-            return Err(invalid(
-                WriterFault::NonFinite,
-                detail.saturating_add(usize_i64(ordinal)),
-            ));
-        }
-        params.push(value as f32);
+        params.push(finite_f32(
+            value,
+            detail.saturating_add(usize_i64(ordinal)),
+        )?);
     }
     Ok(params)
 }
@@ -970,7 +977,6 @@ fn edited_params(
     source: &[f32],
     edit: &ActorEdit,
     detail: i64,
-    preserve_raw_source: bool,
 ) -> Result<Vec<f32>> {
     if let Some(raw) = edit.raw_param_bits.as_deref() {
         if edit.color.is_some() || edit.params.is_some() {
@@ -979,41 +985,29 @@ fn edited_params(
         return Ok(complete_param_bits(raw));
     }
     if edit.color.is_none() && edit.params.is_none() {
-        return Ok(if preserve_raw_source {
-            source.to_vec()
-        } else {
-            repaired_params(source)
-        });
+        return Ok(source.to_vec());
     }
     let repaired = repaired_params(source);
     let tail = if let Some(values) = &edit.params {
         let mut tail = Vec::with_capacity(values.len());
         for (ordinal, value) in values.iter().copied().enumerate() {
-            if !value.is_finite() {
-                return Err(invalid(
-                    WriterFault::NonFinite,
-                    detail.saturating_add(usize_i64(ordinal)),
-                ));
-            }
-            tail.push(value as f32);
+            tail.push(finite_f32(
+                value,
+                detail.saturating_add(usize_i64(ordinal)),
+            )?);
         }
         tail
     } else {
-        let tail = repaired[PARAM_COUNT..].to_vec();
-        if edit.color.is_some() && tail.iter().any(|value| !value.is_finite()) {
-            return Err(invalid(WriterFault::NonFinite, detail));
-        }
-        tail
+        repaired[PARAM_COUNT..].to_vec()
     };
 
     let mut params = Vec::with_capacity(PARAM_COUNT.saturating_add(tail.len()));
     if let Some(color) = edit.color.as_ref() {
         for (axis, channel) in color.iter().copied().enumerate() {
-            let channel = byte(
+            params.push(finite_f32(
                 channel,
                 detail.saturating_mul(4).saturating_add(axis as i64),
-            )?;
-            params.push((f64::from(channel) / 255.0) as f32);
+            )?);
         }
     } else {
         params.extend_from_slice(&repaired[..PARAM_COUNT]);
@@ -1045,27 +1039,9 @@ fn write_edited_actor(
         .map(|value| int32(value, detail))
         .transpose()?
         .unwrap_or(source.actor_id);
-    let params = edited_params(
-        &source.params,
-        edit,
-        detail,
-        source.item_id == MOSA_SETTINGS_ITEM_ID,
-    )?;
+    let params = edited_params(&source.params, edit, detail)?;
     write_actor_tail(writer, item_id, actor_id, source.unknown_value, &params)?;
     Ok(actor_id)
-}
-
-fn write_repaired_actor(writer: &mut Writer, map: &Map, actor_index: usize) -> Result<i32> {
-    let source = &map.actors[actor_index];
-    write_source_transform(writer, map, actor_index)?;
-    write_actor_tail(
-        writer,
-        source.item_id,
-        source.actor_id,
-        source.unknown_value,
-        &repaired_params(&source.params),
-    )?;
-    Ok(source.actor_id)
 }
 
 struct ResolvedPatch {
@@ -1219,18 +1195,13 @@ pub fn apply_edits(source: &[u8], plan: &EditPlan, limits: &Limits) -> Result<Bu
     payload.write_i32(checked_count(count)?)?;
 
     let mut live_ids = BTreeSet::new();
-    let mut repaired_count = 0_usize;
+    let repaired_count = 0_usize;
     for actor_index in 0..source_count {
         if deleted.contains(&actor_index) {
             continue;
         }
         let actor_id = if let Some(edit) = edits.get(&actor_index) {
             write_edited_actor(&mut payload, &map, actor_index, edit)?
-        } else if map.actors[actor_index].item_id != MOSA_SETTINGS_ITEM_ID
-            && map.actors[actor_index].params.len() < PARAM_COUNT
-        {
-            repaired_count += 1;
-            write_repaired_actor(&mut payload, &map, actor_index)?
         } else {
             let (start, end) = actor_bounds(&map, actor_index)?;
             payload.write_bytes(source_slice(&map, start, end)?)?;
@@ -1291,7 +1262,7 @@ mod tests {
     fn one_block() -> Batch {
         Batch::Blocks(BlockBatch {
             cells: vec![300, 4, 9],
-            colors: vec![111, 0, 255],
+            colors: vec![0.125, -2.5, 65_536.0],
             item_ids: vec![10],
             rotation: 2.0,
         })
@@ -1372,7 +1343,7 @@ mod tests {
                 positions: vec![100.0, 200.0, 300.0, -50.0, 25.0, 75.0],
                 scales: vec![1.0, 2.0, 3.0, 0.25, 0.5, 0.75],
                 rotations: vec![10.0, 20.0, 30.0, -35.0, 80.0, -15.0],
-                colors: vec![1, 2, 3, 250, 128, 64],
+                colors: vec![1.0, 2.0, 3.0, 250.0, 128.0, 64.0],
                 item_ids: vec![7, 134],
             })],
             &BlankOptions::default(),
@@ -1446,7 +1417,7 @@ mod tests {
             &[Batch::AxisAligned(AxisAlignedBatch {
                 positions: vec![100.0, 200.0, 300.0, -50.0, 25.0, 75.0],
                 scales: vec![1, 2, 3, 4, 5, 255],
-                colors: vec![1, 2, 3, 250, 128, 64],
+                colors: vec![1.0, 2.0, 3.0, 250.0, 128.0, 64.0],
                 item_ids: vec![63, 5],
             })],
             &BlankOptions::default(),
@@ -1607,7 +1578,7 @@ mod tests {
                     transform: None,
                     item_id: None,
                     actor_id: None,
-                    color: Some([0.0, 128.0, 255.0]),
+                    color: Some([-2.5, 0.125, 65_536.0]),
                     params: None,
                     raw_param_bits: None,
                 }]),
@@ -1618,9 +1589,146 @@ mod tests {
         .expect("edit");
         let parsed = map::parse(&edited.bytes, &Limits::default()).expect("parse edit");
         assert_eq!(parsed.actors[0].params.len(), 4);
-        assert_eq!(parsed.actors[0].params[0], 0.0);
-        assert!((parsed.actors[0].params[1] - 128.0 / 255.0).abs() < 1.0e-6);
-        assert_eq!(parsed.actors[0].params[2..], [1.0, 5.0]);
+        assert_eq!(parsed.actors[0].params, [-2.5, 0.125, 65_536.0, 5.0]);
+    }
+
+    #[test]
+    fn actor_specs_keep_linear_float32_dye_without_byte_quantization() {
+        let mut actor = mosa_actor(Vec::new());
+        actor.item_id = 1.0;
+        actor.raw_param_bits = None;
+        actor.color = Some([-0.0, 0.1, 1.0e20]);
+        let output = build_blank_actors(
+            &[actor],
+            &BlankOptions::default(),
+            &[],
+            &Links::default(),
+        )
+        .expect("linear dye");
+        let parsed = map::parse(&output.bytes, &Limits::default()).expect("parse dye");
+        let words = parsed.actors[0]
+            .params
+            .iter()
+            .map(|value| value.to_bits())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            words,
+            [-0.0_f32, 0.1_f32, 1.0e20_f32].map(f32::to_bits)
+        );
+    }
+
+    #[test]
+    fn rejects_nonfinite_or_overflowing_new_dye() {
+        for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, f64::MAX, -f64::MAX] {
+            let mut actor = mosa_actor(Vec::new());
+            actor.item_id = 1.0;
+            actor.raw_param_bits = None;
+            actor.color = Some([value, 1.0, 1.0]);
+            let error = build_blank_actors(
+                &[actor],
+                &BlankOptions::default(),
+                &[],
+                &Links::default(),
+            )
+            .expect_err("invalid dye");
+            assert_eq!(error.a, WriterFault::NonFinite as i64);
+        }
+        for value in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut batch = one_block();
+            let Batch::Blocks(blocks) = &mut batch else {
+                unreachable!()
+            };
+            blocks.colors[0] = value;
+            let error = build_blank_batches(&[batch], &BlankOptions::default(), &[])
+                .expect_err("invalid batch dye");
+            assert_eq!(error.a, WriterFault::NonFinite as i64);
+        }
+    }
+
+    #[test]
+    fn unrelated_saves_and_moves_preserve_every_native_parameter_word() {
+        for words in [
+            vec![0x8000_0000],
+            vec![0x3eaa_aaab, 0x4b80_0001, 0x8000_0000, 0x7fc0_1234, 0xff80_0000],
+        ] {
+            let mut actor = mosa_actor(words.clone());
+            actor.item_id = 1.0;
+            let source = build_blank_actors(
+                &[actor],
+                &BlankOptions::default(),
+                &[],
+                &Links::default(),
+            )
+            .expect("native source");
+            let untouched = apply_edits(&source.bytes, &EditPlan::default(), &Limits::default())
+                .expect("unrelated save");
+            assert_eq!(untouched.bytes, source.bytes);
+            let moved = apply_edits(
+                &source.bytes,
+                &EditPlan {
+                    edited: Some(vec![ActorEdit {
+                        index: 0.0,
+                        transform: Some(TransformSpec::Compact {
+                            cell: [7.0, 8.0, 9.0],
+                            rotation_index: 2.0,
+                        }),
+                        item_id: None,
+                        actor_id: None,
+                        color: None,
+                        params: None,
+                        raw_param_bits: None,
+                    }]),
+                    ..EditPlan::default()
+                },
+                &Limits::default(),
+            )
+            .expect("move without repaint");
+            let parsed = map::parse(&moved.bytes, &Limits::default()).expect("parse moved");
+            assert_eq!(
+                parsed.actors[0].params.iter().map(|value| value.to_bits()).collect::<Vec<_>>(),
+                words
+            );
+            assert_eq!(moved.repaired_count, Some(0));
+        }
+    }
+
+    #[test]
+    fn repaint_changes_only_dye_words_and_keeps_unusual_tail_bits() {
+        let tail = [0x8000_0000, 0x7fc0_1234, 0xff80_0000];
+        let mut actor = mosa_actor(
+            [vec![1.0_f32.to_bits(); 3], tail.to_vec()].concat(),
+        );
+        actor.item_id = 1.0;
+        let source = build_blank_actors(
+            &[actor],
+            &BlankOptions::default(),
+            &[],
+            &Links::default(),
+        )
+        .expect("source");
+        let output = apply_edits(
+            &source.bytes,
+            &EditPlan {
+                edited: Some(vec![ActorEdit {
+                    index: 0.0,
+                    transform: None,
+                    item_id: None,
+                    actor_id: None,
+                    color: Some([-2.25, 0.1, 1.0e6]),
+                    params: None,
+                    raw_param_bits: None,
+                }]),
+                ..EditPlan::default()
+            },
+            &Limits::default(),
+        )
+        .expect("repaint");
+        let parsed = map::parse(&output.bytes, &Limits::default()).expect("parse repaint");
+        assert_eq!(&parsed.actors[0].params[..3], &[-2.25_f32, 0.1_f32, 1.0e6_f32]);
+        assert_eq!(
+            parsed.actors[0].params[3..].iter().map(|value| value.to_bits()).collect::<Vec<_>>(),
+            tail
+        );
     }
 
     #[test]

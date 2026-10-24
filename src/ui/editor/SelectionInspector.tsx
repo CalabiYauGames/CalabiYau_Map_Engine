@@ -21,7 +21,7 @@ import {
 } from "../../editor/actors";
 import type { Cell } from "../../editor/cells";
 import type { EditorLink } from "../../editor/links";
-import { bytesOf, hexOf } from "./hex";
+import { LinearColorInput } from "./LinearColorInput";
 import { NumberRow } from "./NumberRow";
 import { PaintPreview } from "./PaintPreview";
 import { useInputInterfaceMode } from "../inputInterface";
@@ -156,7 +156,7 @@ export function SelectionInspector(props: SelectionInspectorProps) {
 
   if (actors.length > 1) {
     const items = new Set(actors.map((actor) => actor.itemId));
-    const painted = actors.find((actor) => actor.color !== null)?.color ?? [255, 255, 255];
+    const painted = actors.find((actor) => actor.color !== null)?.color ?? [...DEFAULT_DYE_COLOR];
     return <section className="inspector-section">
       <h3>选中 {actors.length} 个</h3>
       <dl>
@@ -165,13 +165,7 @@ export function SelectionInspector(props: SelectionInspectorProps) {
       <div className="editor-field">
         <label htmlFor="selection-color">统一涂装</label>
         <div className="editor-field-control">
-          <input
-            id="selection-color"
-            className="setting-color"
-            type="color"
-            value={hexOf(painted)}
-            onChange={(event) => props.onPaint(bytesOf(event.target.value))}
-          />
+          <LinearColorInput id="selection-color" color={painted} onChange={props.onPaint} />
           <button
             type="button"
             className="icon-button"
@@ -278,13 +272,7 @@ export function SelectionInspector(props: SelectionInspectorProps) {
         {item !== null && !item.colorable
           ? <span className="editor-note">该物件不可涂色</span>
           : <>
-            <input
-              id="actor-color"
-              className="setting-color"
-              type="color"
-              value={hexOf(actor.color ?? [255, 255, 255])}
-              onChange={(event) => props.onPaint(bytesOf(event.target.value))}
-            />
+            <LinearColorInput id="actor-color" color={actor.color ?? DEFAULT_DYE_COLOR} onChange={props.onPaint} />
             <button
               type="button"
               className="icon-button"
@@ -293,7 +281,6 @@ export function SelectionInspector(props: SelectionInspectorProps) {
               aria-label="恢复该方块的默认颜色"
               onClick={() => props.onPaint([...DEFAULT_DYE_COLOR])}
             ><RotateCcw size={14} /></button>
-            <span className="setting-value">{actor.color ? hexOf(actor.color) : "无颜色数据"}</span>
             {actor.color ? <PaintPreview itemId={actor.itemId} color={actor.color} /> : null}
           </>}
       </div>

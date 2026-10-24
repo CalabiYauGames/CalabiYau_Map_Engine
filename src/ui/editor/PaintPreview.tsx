@@ -17,7 +17,7 @@ import { applyPaint, clampByte, type Rgb } from "../../tools/imageMap/paintFormu
  */
 export function PaintPreview({ itemId, color }: { itemId: number; color: readonly number[] }) {
   const surface = usePaintSurface(itemId);
-  const dye: Rgb = [clampByte(color[0]), clampByte(color[1]), clampByte(color[2])];
+  const dye: Rgb = [color[0], color[1], color[2]];
   const rendered = applyPaint(surface, dye);
   const css = `rgb(${rendered.map(clampByte).join(", ")})`;
   return <span

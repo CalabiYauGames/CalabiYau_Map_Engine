@@ -28,7 +28,7 @@ import {
 } from "../tools/mapSettings";
 import { loadWasmPack, type WasmPack } from "./wasmPackHarness";
 
-const EMPTY: BlockBatch = { kind: "blocks", cells: new Uint16Array(0), colors: new Uint8Array(0), itemIds: new Uint16Array(0), rotation: 0 };
+const EMPTY: BlockBatch = { kind: "blocks", cells: new Uint16Array(0), colors: new Float32Array(0), itemIds: new Uint16Array(0), rotation: 0 };
 
 const PACK = resolve(dirname(fileURLToPath(import.meta.url)), "../generated/ugc.pack");
 const TEST_MAPS = resolve(dirname(fileURLToPath(import.meta.url)), "../../../Test_Maps");
@@ -49,7 +49,7 @@ function block(cell: [number, number, number]): BlockBatch {
   return {
     kind: "blocks",
     cells: Uint16Array.from(cell),
-    colors: Uint8Array.from([10, 20, 30]),
+    colors: Float32Array.from([0.125, 1.25, -2.5]),
     itemIds: Uint16Array.from([1]),
     rotation: 0,
   };

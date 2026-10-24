@@ -29,6 +29,9 @@ except ImportError:  # run directly, or with tools/ itself on sys.path
 
 
 MAX_PARENT_DEPTH = 8
+UGC_BASE_MASTER = "/UGC/Material/M_UGCBase.M_UGCBase"
+# Verified against the installed shader archive and its frozen uniform data.
+UGC_BASE_STATE_ID = bytes.fromhex("66d8f5599a068b49baedf914c775b1e7")
 DEFAULT_BLEND_MODE = "BLEND_Opaque"
 # Unreal's own default for `OpacityMaskClipValue`; a masked material only
 # serializes the property when it overrides that.
@@ -627,6 +630,67 @@ def material_ancestry(resolver: PackageResolver, object_path: str) -> tuple[str,
             break
         current = parent_path
     return tuple(chain)
+
+
+def read_ugc_base_material(
+    resolver: PackageResolver,
+    object_path: str,
+    blend_mode: str = DEFAULT_BLEND_MODE,
+) -> dict[str, Any] | None:
+    """Read the verified UGC albedo/alpha-emissive shader parameters."""
+
+    if blend_mode != "BLEND_Opaque":
+        return None
+    chain = material_ancestry(resolver, object_path)
+    if not chain or chain[-1] != UGC_BASE_MASTER:
+        return None
+    master = resolver.load(UGC_BASE_MASTER)
+    state = master.properties_of(_material_export(master)).get("StateId")
+    if state is None or state.value != UGC_BASE_STATE_ID:
+        raise UAssetError("M_UGCBase has changed since its compiled shader was verified")
+
+    alpha_emissive: bool | None = None
+    for path in chain:
+        package = resolver.load(path)
+        static = package.properties_of(_material_export(package)).get("StaticParameters")
+        if static is None or not isinstance(static.value, dict):
+            continue
+        switches = static.value.get("StaticSwitchParameters")
+        if switches is None or not isinstance(switches.value, list):
+            continue
+        for entry in switches.value:
+            info = entry.get("ParameterInfo")
+            if info is None or not isinstance(info.value, dict):
+                continue
+            name = info.value.get("Name")
+            overridden = entry.get("bOverride")
+            value = entry.get("Value")
+            if (name is not None and name.value == "IsAlphaEmissive"
+                and overridden is not None and overridden.value is True
+                and value is not None and isinstance(value.value, bool)):
+                alpha_emissive = value.value
+                break
+        if alpha_emissive is not None:
+            break
+
+    parameters = read_material_parameters(resolver, object_path)
+    vectors = parameters["vectors"]
+    scalars = parameters["scalars"]
+    # Defaults are from this StateId's frozen preshader parameter records.
+    dye = vectors.get("Diffuse_Color", (1.0, 1.0, 1.0, 0.0))
+    selection = vectors.get("SelectionColor", (0.0, 0.0, 0.0, 0.0))
+    emissive = None
+    if alpha_emissive is True:
+        emissive = {
+            "color": list(vectors.get("E_Color", (0.0, 0.0, 0.0, 0.0))),
+            "intensity": float(scalars.get("E_Level", 1.0)),
+        }
+    return {
+        "dyeColor": list(dye[:3]),
+        "dyeMask": "orm-alpha",
+        "emissive": emissive,
+        "selectionColor": list(selection),
+    }
 
 
 def component_materials(

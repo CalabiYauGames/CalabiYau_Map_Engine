@@ -103,13 +103,13 @@ import { askConfirm } from "./state/confirmStore";
 import { useEditorStore, type EditTool } from "./state/editorStore";
 import { editorRenderStateChanged, editorUiRevision } from "./state/editorSubscriptions";
 import { useMapSettingsStore } from "./state/mapSettingsStore";
-import { usePaintBlockStore, partialDyeMasks } from "./state/paintBlockStore";
+import { usePaintBlockStore } from "./state/paintBlockStore";
 import { useSettingsStore } from "./state/settingsStore";
 import { shortcutMatches, useShortcutStore, type ShortcutCommandId } from "./state/shortcutStore";
 import { useViewPreferencesStore } from "./state/viewPreferencesStore";
 import { useViewerStore } from "./state/viewerStore";
 import { useWorkspaceStore } from "./state/workspaceStore";
-import { blockBaseColors } from "./tools/imageMap/blockBase";
+import { blockMaterialSurfaces } from "./tools/imageMap/blockBase";
 import type { BuildTarget, GeneratorAction } from "./tools/generatorOutput";
 import { mapFileName, mapNameError, mapSettingsEqual, copyMapName, headerPatchFor, showNameOf, DEFAULT_MAP_SETTINGS, PAYLOAD_MAP_NAME, type MapSettings } from "./tools/mapSettings";
 import { decodeMosaSettings, encodeMosaSettings, type MosaSettings } from "./tools/mosaSettings";
@@ -281,6 +281,7 @@ interface AuthoringProjectSession {
   /** Owned passive assets/meta carried byte-for-byte through overwrite and Recovery saves. */
   readonly optionalEntries: readonly CugcOptionalEntry[];
   readonly readOnlyReason: string | null;
+  readonly requiresFormatUpgrade: boolean;
   readonly suggestedFileName: string;
   target: SaveTarget | NewDirectoryCugcSaveTarget | null;
   expectedFingerprint: TargetFingerprint | null;
@@ -372,6 +373,7 @@ interface PreparedAuthoringProject {
   readonly editPlanChain: readonly EditPlan[];
   readonly optionalEntries?: readonly CugcOptionalEntry[];
   readonly readOnlyReason: string | null;
+  readonly requiresFormatUpgrade?: boolean;
   /** Identity of the exact bytes decoded by prepareAuthoringSource. */
   readonly cugcSourceIdentity?: PreparedCugcSourceIdentity;
 }
@@ -393,6 +395,12 @@ function authoringRevision(session: AuthoringProjectSession): number {
     ? Math.max(0, session.model.currentRevision - session.domainBaseRevision)
     : 0;
   return session.persistedBaseRevision + editorContentSequence(session.editorModel) + domainDelta;
+}
+
+function hasOnlyFormatUpgrade(session: AuthoringProjectSession): boolean {
+  return session.requiresFormatUpgrade
+    && session.coordinator.lastSavedRevision === null
+    && authoringRevision(session) === session.persistedBaseRevision;
 }
 
 function copyCugcOptionalEntries(entries: readonly CugcOptionalEntry[] | undefined): readonly CugcOptionalEntry[] {
@@ -486,6 +494,7 @@ async function prepareCugcAuthoringBytes(
     editPlanChain,
     optionalEntries: restored.raw.optionalEntries,
     readOnlyReason: nativeReadOnly ?? containerReadOnly,
+    requiresFormatUpgrade: restored.migration !== undefined,
     cugcSourceIdentity: {
       projectId: decoded.manifest.projectId,
       persistedRevision: decoded.manifest.persistedRevision,
@@ -516,6 +525,7 @@ function createAuthoringSession(
     baseEditPlanChain: Object.freeze([...prepared.editPlanChain]),
     optionalEntries: copyCugcOptionalEntries(prepared.optionalEntries),
     readOnlyReason: prepared.readOnlyReason,
+    requiresFormatUpgrade: Boolean(prepared.requiresFormatUpgrade && !prepared.readOnlyReason),
     suggestedFileName: cugcFileName(options.suggestedFileName),
     target: options.target,
     expectedFingerprint: options.expectedFingerprint,
@@ -531,7 +541,7 @@ function createAuthoringSession(
     projectId: prepared.projectId,
     currentRevision: () => authoringRevision(session),
     verifier: verifyCugcCandidate,
-    lastSavedRevision: Object.hasOwn(options, "lastSavedRevision")
+    lastSavedRevision: prepared.requiresFormatUpgrade && !prepared.readOnlyReason ? null : Object.hasOwn(options, "lastSavedRevision")
       ? options.lastSavedRevision ?? null
       : options.acknowledged ? prepared.persistedRevision : null,
     lastRecoveryRevision: options.lastRecoveryRevision ?? null,
@@ -2221,8 +2231,10 @@ export function App() {
         // the texture index carries that texture's average. Without them the
         // paint model falls back to white, which is the old behaviour and the
         // one the dialog labels as an assumption.
-        usePaintBlockStore.getState().setBaseColors(
-          blockBaseColors(assets.value, textures.value?.averageByPath ?? null),
+        usePaintBlockStore.getState().setMaterialSurfaces(
+          blockMaterialSurfaces(
+            assets.value, textures.value?.averageByPath ?? null, textures.value?.averageAlphaByPath,
+          ),
         );
         // Whatever the outcome, anything waiting to build a scene may go now.
         gate.settled();
@@ -2515,7 +2527,9 @@ export function App() {
     // otherwise be described as "新增 0、删除 0、修改 0" and read as nothing.
     const changes = [
       generated ? "生成的方块还没有写入文件" : null,
-      session?.coordinator.lastSavedRevision === null ? "项目还没有保存为 .cugc" : null,
+      session?.coordinator.lastSavedRevision === null
+        ? session.requiresFormatUpgrade ? "旧版工程的格式升级尚未保存" : "项目还没有保存为 .cugc"
+        : null,
       added ? `新增 ${added} 个方块` : null,
       removed ? `删除 ${removed} 个方块` : null,
       modified ? `修改 ${modified} 个方块` : null,
@@ -2682,7 +2696,6 @@ export function App() {
         generation,
         abort.signal,
         itemCatalog?.paintableItemIds ?? null,
-        partialDyeMasks(),
         voxelEligibleItemIds,
       );
       // The input object was detached when it entered the Worker. Restore the
@@ -2714,7 +2727,6 @@ export function App() {
         meshLibraryRef.current,
         textureLibraryRef.current,
         itemCatalog,
-        partialDyeMasks(),
         // Framing a map we are about to put the camera back on would be work
         // thrown away, and one frame of the wrong view.
         options.keepCamera === true || restored !== null,
@@ -2912,7 +2924,15 @@ export function App() {
     if (session.target && pendingSaveJournal) {
       const pending = pendingSaveJournal.read(session.coordinator.projectId, session.target.identity);
       if (pending) {
-        const reconciled = await session.coordinator.reconcileAfterRestart(session.target, pending);
+        // An old-format save receipt cannot acknowledge the pending format upgrade.
+        const mainReconciler = session.requiresFormatUpgrade && session.coordinator.lastSavedRevision === null
+          ? new SaveCoordinator({
+            projectId: session.coordinator.projectId,
+            currentRevision: () => authoringRevision(session),
+            verifier: verifyCugcCandidate,
+          })
+          : session.coordinator;
+        const reconciled = await mainReconciler.reconcileAfterRestart(session.target, pending);
         if (!stillCurrent()) return;
         if (reconciled.status === "uncertain") {
           setAutoSaveNotice({ text: "上次主项目保存结果无法确认；项目保持 Dirty，请先另存副本。" });
@@ -2996,6 +3016,10 @@ export function App() {
     }
 
     const currentRevision = authoringRevision(session);
+    const canRestoreRecovery = (): boolean => stillCurrent()
+      && authoringRevision(session) === currentRevision
+      && (!session.coordinator.dirty || hasOnlyFormatUpgrade(session))
+      && !generatedUnsavedRef.current;
     if (identity.persistedRevision < currentRevision) {
       session.recoveryTarget = recoveryTarget;
       session.recoveryFingerprint = recoveryFingerprint;
@@ -3024,7 +3048,7 @@ export function App() {
       cancelLabel: "暂不恢复",
     });
     if (!stillCurrent()) return;
-    if (!acceptRecovery || session.coordinator.dirty || generatedUnsavedRef.current) {
+    if (!acceptRecovery || !canRestoreRecovery()) {
       session.recoveryTarget = recoveryTarget;
       session.recoveryFingerprint = recoveryFingerprint;
       session.recoveryProtected = true;
@@ -3037,9 +3061,7 @@ export function App() {
     const previousEntry = previousMap
       ? useWorkspaceStore.getState().maps.find((entry) => entry.map.sceneKey === previousMap.sceneKey)
       : undefined;
-    const canReplace = (): boolean => stillCurrent()
-      && !session.coordinator.dirty
-      && !generatedUnsavedRef.current;
+    const canReplace = canRestoreRecovery;
     if (await presentCompiled(recovered.compiled, { canReplace }) !== "loaded") return;
     const recoveredSession = createAuthoringSession(recovered, {
       target: session.target,
@@ -3152,6 +3174,9 @@ export function App() {
       });
       attachEditorModel(session, useEditorStore.getState().model);
       publishProjectSession(session);
+      if (prepared.requiresFormatUpgrade && !prepared.readOnlyReason) {
+        setAutoSaveNotice({ text: "旧版工程已升级为新格式，保存后生效。" });
+      }
       void bindProjectRecovery(session, exportStem(source.name));
       // A mobile `File` is readable for this page session but is not a writable
       // handle. Keeping it out of `originRef` is what makes 保存 use download /
@@ -3437,6 +3462,9 @@ export function App() {
       });
       attachEditorModel(session, useEditorStore.getState().model);
       publishProjectSession(session);
+      if (prepared.requiresFormatUpgrade && !prepared.readOnlyReason) {
+        setAutoSaveNotice({ text: "旧版工程已升级为新格式，保存后生效。" });
+      }
       void bindProjectRecovery(session, entry.map.name);
       adoptOrigin(writableSource(entry.origin));
       // An entry is keyed by the content hash of the file it was read from, so a
@@ -5470,7 +5498,6 @@ export function App() {
       meshLibraryRef.current,
       textureLibraryRef.current,
       useViewerStore.getState().itemCatalog,
-      partialDyeMasks(),
     );
     controller.setMapGrid(stage.model.bounds);
     controller.setPrefabStageActive(true);

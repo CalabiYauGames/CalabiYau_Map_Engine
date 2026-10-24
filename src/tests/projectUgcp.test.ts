@@ -1,8 +1,8 @@
 // @vitest-environment node
 import { createHash } from "node:crypto";
-import { strFromU8, unzipSync } from "fflate";
+import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 import { describe, expect, it, vi } from "vitest";
-import { openArchiveEnvelope } from "../data/ugc/archiveEnvelope";
+import { openArchiveEnvelope, sealArchiveEnvelope } from "../data/ugc/archiveEnvelope";
 import {
   CUGC_BASE_REQUIRED_FEATURES,
   CUGC_PREFAB_UGCP_METADATA_FEATURE,
@@ -31,9 +31,11 @@ import {
   PROJECT_UGCP_PAIR_LINK_FEATURE_ID,
   PROJECT_UGCP_PARAMETER_SCHEMA_ID,
   PROJECT_UGCP_PARAMETER_SCHEMA_VERSION,
+  UGCP_DEPENDENCIES_PATH,
   UGCP_MANIFEST_PATH,
   UGCP_TEMPLATE_PATH,
   UgcpError,
+  canonicalUgcpBytes,
   decodeUgcp,
   exportProjectPrefabUgcp,
   finalizeProjectPrefabUgcp,
@@ -41,8 +43,11 @@ import {
   prepareProjectPrefabUgcp,
   prepareUgcpPrefabDraftWrite,
   prepareUgcpPrefabPreview,
+  projectUgcpImportState,
   type PreparedProjectPrefabUgcp,
   type UgcpDependencyPolicy,
+  type UgcpNativeDependencies,
+  type UgcpTemplateObject,
 } from "../project/ugcp";
 
 const NATIVE_BYTES = Uint8Array.from([7, 13, 3, 0, 0, 0]);
@@ -124,7 +129,7 @@ function sourceModel(): {
   templateActorIds: Readonly<Record<string, string>>;
 } {
   const source = model(SOURCE_PROJECT_ID, [
-    actor("secret-source-a", 63, { mode: 1, cell: [0, 0, 0], rotationIndex: 1 }, [255, 128, 0], [10]),
+    actor("secret-source-a", 63, { mode: 1, cell: [0, 0, 0], rotationIndex: 1 }, [-2, Math.fround(0.1234567), 100], [10]),
     actor("secret-source-b", 7, {
       mode: 2,
       location: [250, 50, 25],
@@ -170,13 +175,72 @@ async function exported(
     exporter: {
       productVersion: "V0.0.3",
       packageVersion: "0.0.3",
-      ugcpSchemaVersion: 1,
+      ugcpSchemaVersion: 2,
       commit: "test-commit",
     },
     ...overrides,
   });
   const command = await finalizeProjectPrefabUgcp(source, prepared, prepared.archive);
   return Object.freeze({ ...prepared, command });
+}
+
+async function legacyPrefabArchive(packageId: string): Promise<{
+  archive: Uint8Array;
+  canonicalBytes: Uint8Array;
+  canonicalDigest: string;
+  source: ReturnType<typeof sourceModel>;
+}> {
+  const fixture = sourceModel();
+  const bytes = [[1, 128, 255], null, [0, 64, 255]] as const;
+  const actors = fixture.model.prefabDefinition(fixture.definitionId)!.objectTemplate.actors;
+  actors.forEach((entry, index) => {
+    const rgb = bytes[index];
+    if (rgb) fixture.model.commands.editPrefabTemplateActor(fixture.definitionId, entry.id, {
+      color: [Math.fround(rgb[0] / 255), Math.fround(rgb[1] / 255), Math.fround(rgb[2] / 255)],
+    });
+  });
+  const prepared = await exported(fixture.model, fixture.definitionId, packageId);
+  const files = unzipSync(await openArchiveEnvelope("ugcp", prepared.archive));
+  const current = JSON.parse(strFromU8(files[UGCP_TEMPLATE_PATH])) as UgcpTemplateObject;
+  const template = {
+    ...current,
+    schemaVersion: 1,
+    objects: current.objects.map((member, index) => ({
+      ...member,
+      parameters: member.parameters.map((parameter) => ({
+        ...parameter,
+        schemaVersion: 1,
+        value: parameter.key === "color"
+          ? { type: "color", value: [...bytes[index]!.map((channel) => channel / 255), 1] }
+          : parameter.value,
+      })),
+    })),
+  };
+  const currentDependencies = JSON.parse(strFromU8(files[UGCP_DEPENDENCIES_PATH])) as UgcpNativeDependencies;
+  const dependencies: UgcpNativeDependencies = {
+    ...currentDependencies,
+    parameterSchemas: currentDependencies.parameterSchemas.map((entry) => ({ ...entry, schemaVersion: 1 })),
+  };
+  const canonicalBytes = canonicalUgcpBytes(template as unknown as UgcpTemplateObject, dependencies);
+  const canonicalDigest = createHash("sha256").update(canonicalBytes).digest("hex");
+  const manifest = JSON.parse(strFromU8(files[UGCP_MANIFEST_PATH])) as Record<string, unknown>;
+  manifest.schemaVersion = 1;
+  manifest.canonicalTemplateDigest = canonicalDigest;
+  const provenance = manifest.provenance as Record<string, unknown>;
+  (provenance.exporter as Record<string, unknown>).ugcpSchemaVersion = 1;
+  files[UGCP_TEMPLATE_PATH] = strToU8(JSON.stringify(template));
+  files[UGCP_DEPENDENCIES_PATH] = strToU8(JSON.stringify(dependencies));
+  for (const entry of manifest.entries as Array<Record<string, unknown>>) {
+    const payload = files[entry.path as string];
+    entry.byteLength = payload.byteLength;
+    entry.sha256 = createHash("sha256").update(payload).digest("hex");
+  }
+  files[UGCP_MANIFEST_PATH] = strToU8(JSON.stringify(manifest));
+  const archive = await sealArchiveEnvelope("ugcp", zipSync(files, {
+    level: 0,
+    mtime: new Date("1980-01-01T00:00:00.000Z"),
+  }));
+  return { archive, canonicalBytes, canonicalDigest, source: fixture };
 }
 
 function targetAllocator(prefix: string): IdFactory & ((kind: string, localId: string, ordinal: number) => string) {
@@ -211,13 +275,13 @@ function cugcPayload(project: ProjectModel, requiredFeatures?: readonly string[]
   });
 }
 
-async function restore(payload: CugcProjectPayload) {
+async function restore(payload: CugcProjectPayload, actorCount = 3) {
   const archive = await encodeCugc(payload);
   const decoded = await decodeCugc(archive, {
     nativeParser: () => ({
       dataFileVersion: BASELINE.dataFileVersion,
       gameMode: BASELINE.baseGameMode,
-      actorCount: 3,
+      actorCount,
       parserBuildId: BASELINE.parserBuildId,
     }),
   });
@@ -245,7 +309,7 @@ describe("ProjectModel UGCP vertical slice", () => {
       exporter: {
         productVersion: "V0.0.3",
         packageVersion: "0.0.3",
-        ugcpSchemaVersion: 1,
+        ugcpSchemaVersion: 2,
         commit: "test-commit",
       },
     });
@@ -406,7 +470,7 @@ describe("ProjectModel UGCP vertical slice", () => {
         exporter: {
           productVersion: "V0.0.3",
           packageVersion: "0.0.3",
-          ugcpSchemaVersion: 1,
+          ugcpSchemaVersion: 2,
           commit: "draft-edit-test",
         },
         idFactory: () => `draft-new-${++nextId}`,
@@ -445,7 +509,7 @@ describe("ProjectModel UGCP vertical slice", () => {
         exporter: {
           productVersion: "V0.0.3",
           packageVersion: "0.0.3",
-          ugcpSchemaVersion: 1,
+          ugcpSchemaVersion: 2,
           commit: "draft-edit-test",
         },
         idFactory: () => `unexpected-new-${++nextId}`,
@@ -477,7 +541,7 @@ describe("ProjectModel UGCP vertical slice", () => {
       fixture.model.prefabDefinition(fixture.definitionId)?.objectTemplate.actors.map((entry) => entry.transform),
     );
     expect(definition.objectTemplate.actors.map((entry) => entry.color)).toEqual([
-      [255, 128, 0],
+      [-2, Math.fround(0.1234567), 100],
       null,
       [0, 64, 255],
     ]);
@@ -727,5 +791,172 @@ describe("ProjectModel UGCP vertical slice", () => {
     expect(serializedPrefabs).not.toContain(strFromU8(archive[UGCP_MANIFEST_PATH]));
     expect(serializedPrefabs).not.toContain(strFromU8(archive[UGCP_TEMPLATE_PATH]));
     expect(serializedPrefabs).toContain(packageOne.canonicalDigest);
+  });
+});
+
+describe("ProjectModel legacy UGCP migration", () => {
+  it("imports normalized RGB8 once and persists historical provenance with current canonical content", async () => {
+    const legacy = await legacyPrefabArchive("legacy-import");
+    const target = model("33333333-3333-4333-8333-333333333333");
+    const imported = await importProjectPrefabUgcp(target, legacy.archive, POLICY, {
+      allocateProjectId: targetAllocator("legacy"),
+    });
+    const definitionId = imported.command.definitionId!;
+    const definition = target.prefabDefinition(definitionId)!;
+    const expectedColors = [
+      [Math.fround(1 / 255), Math.fround(128 / 255), 1],
+      null,
+      [0, Math.fround(64 / 255), 1],
+    ];
+
+    expect(imported.package.migration).toMatchObject({
+      sourceSchemaVersion: 1,
+      targetSchemaVersion: 2,
+      sourceCanonicalDigest: legacy.canonicalDigest,
+      convertedActorColors: 2,
+    });
+    expect(definition.objectTemplate.actors.map((entry) => entry.color)).toEqual(expectedColors);
+    expect(definition.objectTemplate.actors.map((entry) => entry.params)).toEqual([[10], [20, 21], []]);
+    expect(definition.objectTemplate.actors.map((entry) => entry.transform)).toEqual(
+      legacy.source.model.prefabDefinition(legacy.source.definitionId)!.objectTemplate.actors.map((entry) => entry.transform),
+    );
+    expect(definition.objectTemplate.links.map((entry) => [entry.kind, entry.childActorIds.length])).toEqual([
+      ["pair", 1],
+      ["group", 2],
+    ]);
+    expect(definition.exchange?.provenance.exporter.ugcpSchemaVersion).toBe(1);
+    expect(definition.exchange?.canonicalDigest).toBe(imported.package.canonicalDigest);
+    expect(definition.exchange?.packageReceipts[0].packageDigest).toBe(
+      createHash("sha256").update(legacy.archive).digest("hex"),
+    );
+    const cached = JSON.parse(Buffer.from(definition.exchange!.canonicalBytesBase64, "base64").toString("utf8")) as {
+      template: { schemaVersion: number };
+    };
+    expect(cached.template.schemaVersion).toBe(2);
+
+    const restored = await restore(cugcPayload(target), 0);
+    expect(restored.access).toBe("editable");
+    if (restored.access !== "editable") throw new Error("migrated UGCP metadata should stay editable");
+    const restoredDefinition = restored.projectModel.prefabDefinition(definitionId)!;
+    expect(restoredDefinition.exchange).toEqual(definition.exchange);
+    expect(restoredDefinition.objectTemplate.actors.map((entry) => entry.color)).toEqual(expectedColors);
+  });
+
+  it("opens V1 as a standalone draft and saves only V2 without applying the conversion twice", async () => {
+    const legacy = await legacyPrefabArchive("legacy-draft-source");
+    const preview = await prepareUgcpPrefabPreview(legacy.archive);
+    const layout = layoutStandalonePrefabEditor(preview.template);
+    const draft = createPrefabEditorDraft(preview.template, layout.grid, {
+      editorCellOffset: layout.editorCellOffset,
+    });
+    const firstEditorId = draft.templateActorIdByEditorId.keys().next().value!;
+    draft.model.move([firstEditorId], [0, 1, 0]);
+    const prepared = await prepareUgcpPrefabDraftWrite(
+      draft,
+      preview.sourcePackage,
+      preview.packageLocalIdByTemplateActorId,
+      {
+        packageId: "legacy-draft-upgraded",
+        exportedAt: "2026-10-24T01:00:00.000Z",
+        exporter: {
+          productVersion: "V0.0.3",
+          packageVersion: "0.1.0",
+          ugcpSchemaVersion: 2,
+          commit: "migration-test",
+        },
+      },
+    );
+    const decoded = await decodeUgcp(prepared.archive, POLICY);
+
+    expect(preview.sourcePackage.manifest.provenance.exporter.ugcpSchemaVersion).toBe(1);
+    expect(prepared.package.migration).toBeUndefined();
+    expect(decoded.manifest.schemaVersion).toBe(2);
+    expect(decoded.manifest.provenance).toMatchObject({
+      parentPackageId: "legacy-draft-source",
+      parentCanonicalDigest: preview.canonicalDigest,
+      exporter: { ugcpSchemaVersion: 2 },
+    });
+    expect(prepared.sourceTemplate.actors.map((entry) => entry.color)).toEqual(
+      preview.template.actors.map((entry) => entry.color),
+    );
+    expect(decoded.template.objects[0].parameters.find((entry) => entry.key === "color")?.value).toEqual({
+      type: "color",
+      value: [Math.fround(1 / 255), Math.fround(128 / 255), 1, 1],
+    });
+    expect(legacy.canonicalDigest).not.toBe(preview.canonicalDigest);
+  });
+
+  it("keeps migrated template2 caches current even when their exporter provenance is still V1", async () => {
+    const first = await legacyPrefabArchive("legacy-idempotent-first");
+    const second = await legacyPrefabArchive("legacy-idempotent-second");
+    const target = model("legacy-idempotent-target");
+    const allocation = vi.fn(targetAllocator("legacy-idempotent"));
+    const inserted = await importProjectPrefabUgcp(target, first.archive, POLICY, {
+      allocateProjectId: allocation,
+    });
+    const callsAfterInsert = allocation.mock.calls.length;
+    const beforeRevision = target.currentRevision;
+    const state = projectUgcpImportState(target);
+    expect(state.definitions[0].canonicalDigest).toBe(inserted.package.canonicalDigest);
+    expect(state.definitions[0].canonicalBytes).toEqual(inserted.package.canonicalBytes);
+
+    const repeated = await importProjectPrefabUgcp(target, first.archive, POLICY, {
+      allocateProjectId: allocation,
+    });
+    expect(repeated.plan.status).toBe("already-imported");
+    expect(target.currentRevision).toBe(beforeRevision);
+    const idempotent = await importProjectPrefabUgcp(target, second.archive, POLICY, {
+      allocateProjectId: allocation,
+    });
+    expect(idempotent.plan.status).toBe("idempotent");
+    expect(allocation).toHaveBeenCalledTimes(callsAfterInsert);
+    expect(target.prefabDefinition(inserted.command.definitionId!)?.exchange?.provenance.exporter.ugcpSchemaVersion).toBe(1);
+  });
+
+  it("does not trust historical template1 caches or rewrite their opaque bytes and receipts", async () => {
+    const first = await legacyPrefabArchive("legacy-cached-first");
+    const second = await legacyPrefabArchive("legacy-cached-second");
+    const target = model("legacy-cached-target");
+    const inserted = await importProjectPrefabUgcp(target, first.archive, POLICY, {
+      allocateProjectId: targetAllocator("legacy-cache"),
+    });
+    const snapshot = target.toSnapshot();
+    const definitionId = inserted.command.definitionId!;
+    const definition = target.prefabDefinition(definitionId)!;
+    const exchange = {
+      ...definition.exchange!,
+      canonicalDigest: first.canonicalDigest,
+      canonicalBytesBase64: Buffer.from(first.canonicalBytes).toString("base64"),
+      packageReceipts: definition.exchange!.packageReceipts.map((receipt) => ({
+        ...receipt,
+        canonicalDigest: first.canonicalDigest,
+      })),
+    };
+    const historical = ProjectModel.fromSnapshot({
+      ...snapshot,
+      prefabDefinitions: snapshot.prefabDefinitions.map((entry) => entry.id === definitionId
+        ? { ...entry, exchange } : entry),
+    });
+    const before = historical.toSnapshot();
+    const state = projectUgcpImportState(historical);
+
+    expect(state.definitions[0].canonicalDigest).toBe("0".repeat(64));
+    expect(state.definitions[0].canonicalBytes.byteLength).toBe(0);
+    expect(state.packages).toEqual(exchange.packageReceipts);
+    expect(historical.prefabDefinition(definitionId)?.exchange).toEqual(exchange);
+    await expect(importProjectPrefabUgcp(historical, second.archive, POLICY, {
+      allocateProjectId: vi.fn(targetAllocator("unused")),
+    })).rejects.toSatisfy((error: unknown) => expectUgcpCode(error, "LINEAGE_CONTENT_CONFLICT"));
+    expect(historical.toSnapshot()).toEqual(before);
+
+    const replaced = await importProjectPrefabUgcp(historical, second.archive, POLICY, {
+      lineageConflict: "replace",
+      allocateProjectId: targetAllocator("legacy-replaced"),
+    });
+    const updated = historical.prefabDefinition(definitionId)!;
+    expect(replaced.plan.status).toBe("replaced");
+    expect(updated.exchange?.canonicalDigest).toBe(replaced.package.canonicalDigest);
+    expect(updated.exchange?.packageReceipts[0]).toEqual(exchange.packageReceipts[0]);
+    expect(projectUgcpImportState(historical).definitions[0].canonicalBytes).toEqual(replaced.package.canonicalBytes);
   });
 });

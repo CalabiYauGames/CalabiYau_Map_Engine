@@ -555,12 +555,11 @@ export class SceneController {
   private catalog: ItemLookup | null = null;
   private categories: Map<number, string> | null = null;
   /** `[ItemID, M]` for the blocks that keep part of their own colour under dye. */
-  private dyeMasks: [number, number][] | null = null;
   /**
    * The compiled map's per-actor parameters, by record index.
    *
    * Sparse, and only the ones past the dye: the manifest carries them because a
-   * `UGCA/2` record has no room, and the batch needs them because 防御塔's ring
+   * `UGCA/3` record has no room, and the batch needs them because 防御塔's ring
    * is drawn at the size its own `TurretAttackRange` says.
    */
   private customParams: Map<number, number[]> = new Map();
@@ -1170,21 +1169,18 @@ export class SceneController {
     library: MeshLibrary | null = null,
     textures: TextureLibrary | null = null,
     catalog: ItemLookup | null = null,
-    dyeMasks: [number, number][] | null = null,
   ): void {
     if (this.overlay) return;
     this.assets = assets;
     this.library = library;
     this.textures = textures;
     this.catalog = catalog;
-    this.dyeMasks = dyeMasks;
     this.categories = catalog ? new Map([...catalog.byId].map(([id, item]) => [id, item.category])) : null;
     this.overlay = new EditableActorOverlay(this.scene, {
       assets,
       library,
       textures,
       catalog,
-      dyeMasks,
     });
     this.overlay.setVisible(this.actorsVisible);
     this.overlaySession = null;
@@ -1203,7 +1199,6 @@ export class SceneController {
     library: MeshLibrary | null = null,
     textures: TextureLibrary | null = null,
     catalog: ItemLookup | null = null,
-    dyeMasks: [number, number][] | null = null,
     /**
      * Leave the camera where it is, whatever 载入后使用默认视角 says.
      *
@@ -1225,10 +1220,6 @@ export class SceneController {
     this.assets = assets;
     this.library = library;
     this.catalog = catalog;
-    // The edited actors have to take dye exactly as the compiled ones did, and
-    // they are decoded here rather than in the worker, so the same table has to
-    // be within reach of a click.
-    this.dyeMasks = dyeMasks;
     this.customParams = new Map((loaded.manifest.customParams ?? []).map((entry) => [entry.index, entry.values]));
     this.categories = catalog ? new Map([...catalog.byId].map(([id, item]) => [id, item.category])) : null;
     this.overlay?.dispose();
@@ -1240,7 +1231,6 @@ export class SceneController {
       library,
       textures,
       catalog,
-      dyeMasks,
     });
     this.overlay.setVisible(this.actorsVisible);
     this.overlaySession = null;
@@ -1262,7 +1252,7 @@ export class SceneController {
     this.sourceFreeActorIds = new Set(decoded.chunks.flatMap((chunk) => Array.from(chunk.recordIndexes)));
     this.rebuildFreeActorIndexes(this.sourceFreeActorIds);
     if (decoded.voxelBatches?.length) {
-      const voxelRegistry = new VoxelRenderRegistry({ assets, library, textures, catalog, dyeMasks });
+      const voxelRegistry = new VoxelRenderRegistry({ assets, library, textures, catalog });
       this.voxels = new VoxelScene(
         this.scene,
         this.homeGrid,
@@ -2169,7 +2159,7 @@ export class SceneController {
     batch.dispose();
     if (!artifact || artifact.ids.length === 0) return false;
     batch.build(
-      decodeActors(artifact.buffer, this.catalog?.paintableItemIds ?? null, this.dyeMasks),
+      decodeActors(artifact.buffer, this.catalog?.paintableItemIds ?? null),
       this.assets?.partsByItemId ?? null,
       this.library?.geometryByAssetKey ?? new Map(),
       this.textures?.byPath ?? new Map(),

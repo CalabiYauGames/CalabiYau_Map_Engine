@@ -95,6 +95,12 @@ def canonical_material_module() -> ModuleType:
     return _canonical_submodule("ue_material")
 
 
+def canonical_pak_module() -> ModuleType:
+    """Import the verified Pak index and payload reader from the workspace."""
+
+    return _canonical_submodule("pak_tool")
+
+
 def _canonical_submodule(name: str) -> ModuleType:
     local_root = Path(__file__).resolve().parents[2]
     if (local_root / "tools" / f"{name}.py").is_file():

@@ -72,7 +72,7 @@ export interface AdaptiveSurfacePlan {
   scales: Float32Array;
   rotations: Float32Array;
   itemIds: Uint16Array;
-  dyes: Uint8Array;
+  dyes: Float32Array;
   rendered: Uint8Array;
   compact: Uint8Array;
   clipped: number;
@@ -787,7 +787,7 @@ export function fitAdaptiveSurfaces(options: AdaptiveSurfaceOptions): AdaptiveSu
 
   const mins: number[] = [], sizes: number[] = [], positions: number[] = [], scales: number[] = [], rotations: number[] = [];
   const dyes: number[] = [], rendered: number[] = [];
-  const shadeKeys = new Set<number>();
+  const shadeKeys = new Set<string>();
   let clipped = 0, errorSum = 0, maxError = 0, colorSamples = 0, shapedFeatures = 0;
   for (const entry of selected) {
     const subdivision = entry.subdivision;
@@ -813,7 +813,7 @@ export function fitAdaptiveSurfaces(options: AdaptiveSurfaceOptions): AdaptiveSu
         rendered.push(...entry.shown);
       }
     }
-    shadeKeys.add((entry.dye[0] << 16) | (entry.dye[1] << 8) | entry.dye[2]);
+    shadeKeys.add(entry.dye.join(","));
     if (entry.clipped) clipped += entry.claims.length;
     errorSum += entry.errorSum;
     maxError = Math.max(maxError, entry.maxError);
@@ -825,7 +825,7 @@ export function fitAdaptiveSurfaces(options: AdaptiveSurfaceOptions): AdaptiveSu
     count,
     mins: Float32Array.from(mins), sizes: Float32Array.from(sizes), positions: Float32Array.from(positions),
     scales: Float32Array.from(scales), rotations: Float32Array.from(rotations),
-    itemIds: new Uint16Array(count).fill(PLATE_ITEM_ID), dyes: Uint8Array.from(dyes), rendered: Uint8Array.from(rendered),
+    itemIds: new Uint16Array(count).fill(PLATE_ITEM_ID), dyes: Float32Array.from(dyes), rendered: Uint8Array.from(rendered),
     compact: new Uint8Array(count), clipped, errorSum, maxError, shades: shadeKeys.size, colorSamples,
     removedVoxels, shapedFeatures,
   };

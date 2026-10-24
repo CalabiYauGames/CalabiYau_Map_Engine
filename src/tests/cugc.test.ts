@@ -216,7 +216,7 @@ describe("CUGC containerVersion 1", () => {
     expect(decoded.manifest).toMatchObject({
       format: "cugc",
       containerVersion: 1,
-      schemaVersion: "1.0.0",
+      schemaVersion: "2.0.0",
       projectId: PROJECT_ID,
       persistedRevision: 42,
       commitId: COMMIT_ID,
@@ -325,12 +325,12 @@ describe("CUGC containerVersion 1", () => {
 
   it("makes higher minor and unknown required features read-only, and rejects future major", async () => {
     const encoded = await encodeCugc(await payload());
-    const higherMinor = await rewriteManifest(encoded, (manifest) => { manifest.schemaVersion = "1.1.0"; });
+    const higherMinor = await rewriteManifest(encoded, (manifest) => { manifest.schemaVersion = "2.1.0"; });
     const minorDecoded = await decodeCugc(higherMinor);
     expect(minorDecoded.access).toBe("read-only");
     expect(minorDecoded.readOnlyReasons).toContainEqual({
       code: "CUGC_SCHEMA_HIGHER_MINOR",
-      schemaVersion: "1.1.0",
+      schemaVersion: "2.1.0",
     });
 
     const unknownFeature = await rewriteManifest(encoded, (manifest) => {
@@ -340,7 +340,7 @@ describe("CUGC containerVersion 1", () => {
     expect(featureDecoded.access).toBe("read-only");
     expect(featureDecoded.readOnlyReasons[0]).toMatchObject({ code: "CUGC_REQUIRED_FEATURE_UNKNOWN" });
 
-    const futureMajor = await rewriteManifest(encoded, (manifest) => { manifest.schemaVersion = "2.0.0"; });
+    const futureMajor = await rewriteManifest(encoded, (manifest) => { manifest.schemaVersion = "3.0.0"; });
     await expectCode(() => decodeCugc(futureMajor), "CUGC_SCHEMA_FUTURE_MAJOR");
   });
 

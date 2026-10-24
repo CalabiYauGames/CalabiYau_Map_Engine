@@ -41,7 +41,7 @@ export interface VoxelSurfaceResolver {
   /** Null keeps the actor on the ordinary ActorBatch path. */
   surfaceFor(itemId: number, color: readonly [number, number, number]): VoxelSurfaceRef | null;
   /** Apply paintability and partial-dye rules to a live editor actor. */
-  colorForActor(actor: EditorActor): [number, number, number];
+  colorForActor(actor: EditorActor): [number, number, number] | null;
 }
 
 interface VoxelEntry {
@@ -213,7 +213,9 @@ export class VoxelChunkWorld {
 
   private entryForActor(actor: EditorActor, pending?: Map<number, PendingVoxelDescriptor>): VoxelEntry | null {
     if (actor.transform.mode !== 1) return null;
-    const descriptorId = this.descriptorFor(actor.itemId, this.resolver.colorForActor(actor), pending);
+    const color = this.resolver.colorForActor(actor);
+    if (color === null) return null;
+    const descriptorId = this.descriptorFor(actor.itemId, color, pending);
     return descriptorId === null
       ? null
       : { cell: copyCell(actor.transform.cell), descriptorId };

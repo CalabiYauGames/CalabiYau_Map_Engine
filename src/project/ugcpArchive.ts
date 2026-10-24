@@ -76,7 +76,7 @@ function validateArchivePath(path: string): string {
 
 // 中文：解压前解析并限制单卷 ZIP；V1 明确拒绝 ZIP64。
 /**
- * Parse and bound a standard single-volume ZIP before decompression. UGCP V1
+ * Parse and bound a standard single-volume ZIP before decompression. UGCP V2
  * intentionally rejects ZIP64 because its tiny fixed entry set never needs it.
  */
 export function inspectUgcpArchive(bytes: Uint8Array): readonly UgcpArchiveEntry[] {
@@ -101,7 +101,7 @@ export function inspectUgcpArchive(bytes: Uint8Array): readonly UgcpArchiveEntry
     || directorySize === ZIP32_SENTINEL
     || directoryOffset === ZIP32_SENTINEL
   ) {
-    archiveFailure("UGCP V1 不支持 ZIP64。\n");
+    archiveFailure("UGCP V2 不支持 ZIP64。\n");
   }
   if (entryCount === 0) archiveFailure("压缩包为空。\n");
   if (entryCount > MAX_UGCP_ARCHIVE_ENTRIES) {
@@ -131,7 +131,7 @@ export function inspectUgcpArchive(bytes: Uint8Array): readonly UgcpArchiveEntry
     if ((flags & 0x0001) !== 0) archiveFailure("不接受 ZIP 加密条目。\n");
     if (method !== 0 && method !== 8) archiveFailure("只接受 Store 或 Deflate 条目。\n");
     if (compressedSize === ZIP32_SENTINEL || expandedSize === ZIP32_SENTINEL || localOffset === ZIP32_SENTINEL) {
-      archiveFailure("UGCP V1 不接受 ZIP64 条目。\n");
+      archiveFailure("UGCP V2 不接受 ZIP64 条目。\n");
     }
 
     const centralName = bytes.subarray(at + 46, at + 46 + nameLength);

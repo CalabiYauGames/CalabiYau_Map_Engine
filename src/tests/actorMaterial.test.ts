@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { AdditiveBlending, DoubleSide, FrontSide, MeshBasicMaterial, MeshStandardMaterial, NormalBlending, ShaderLib, Texture } from "three";
 import type { AssetPart, SurfaceAnimation } from "../api/loadAssetMap";
+import type { PartUGCBase } from "../api/contracts";
 import {
   actorTime,
   advanceActorTime,
@@ -57,6 +58,71 @@ function stockShader(model: "standard" | "basic") {
     fragmentShader: ShaderLib[model].fragmentShader,
   };
 }
+
+function ugcBase(overrides: Partial<PartUGCBase> = {}): PartUGCBase {
+  return {
+    dyeColor: [1, 1, 1],
+    dyeMask: "orm-alpha",
+    emissive: null,
+    selectionColor: [0, 0, 0, 0],
+    ...overrides,
+  };
+}
+
+describe("verified UGC base materials", () => {
+  it("uses ORM alpha and clamps the material base color before lighting", () => {
+    const material = createActorMaterial(surface({ ugcBase: ugcBase() }), { orm: new Texture() });
+    const shader = { ...stockShader("standard"), uniforms: {} as Record<string, { value: unknown }> };
+    material.onBeforeCompile(shader as never, null as never);
+    expect(shader.fragmentShader).toContain("ugcDyeMask = texture2D( roughnessMap, vRoughnessMapUv ).a;");
+    expect(shader.fragmentShader).toContain("ugcDyeMask * ugcRawDye * ugcDyeColor");
+    expect(shader.fragmentShader.indexOf("diffuseColor.rgb = clamp("))
+      .toBeLessThan(shader.fragmentShader.indexOf("#include <lights_physical_fragment>"));
+    expect(shader.fragmentShader).toContain("totalEmissiveRadiance = max( ugcEmission, vec3( 0.0 ) );");
+    expect(shader.fragmentShader).not.toContain("#include <color_fragment>");
+  });
+
+  it("keeps alpha-emissive HDR independent of instance dye", () => {
+    const material = createActorMaterial(surface({
+      ugcBase: ugcBase({ emissive: { color: [4, 2, 1, 0.75], intensity: 10 } }),
+    }));
+    const shader = { ...stockShader("standard"), uniforms: {} as Record<string, { value: unknown }> };
+    material.onBeforeCompile(shader as never, null as never);
+    expect(shader.fragmentShader).toContain("* mix( vec3( 1.0 ), ugcUntintedBase, ugcEmissiveColor.a )");
+    const emission = shader.fragmentShader.split("vec3 ugcEmission =")[1].split("#include <alphamap_fragment>")[0];
+    expect(emission).not.toContain("ugcRawDye");
+    expect(emission).not.toContain("clamp");
+    expect(shader.uniforms.ugcEmissiveIntensity.value).toBe(10);
+    expect((shader.uniforms.ugcEmissiveColor.value as { toArray(): number[] }).toArray())
+      .toEqual([4, 2, 1, 0.75]);
+  });
+
+  it("does not enable emissive merely because a non-emissive instance had E parameters", () => {
+    const material = createActorMaterial(surface({ ugcBase: ugcBase() }));
+    const shader = { ...stockShader("standard"), uniforms: {} as Record<string, { value: unknown }> };
+    material.onBeforeCompile(shader as never, null as never);
+    expect(shader.uniforms).not.toHaveProperty("ugcEmissiveColor");
+    expect(shader.fragmentShader).toContain("vec3 ugcEmission = ugcSelectionColor.rgb * ugcSelectionColor.a;");
+  });
+
+  it("leaves other material families and translucent surfaces on their existing shaders", () => {
+    for (const part of [surface(), surface({ mode: "translucent", ugcBase: ugcBase() })]) {
+      const material = createActorMaterial(part);
+      const shader = { ...stockShader("standard"), uniforms: {} as Record<string, { value: unknown }> };
+      material.onBeforeCompile(shader as never, null as never);
+      expect(shader.fragmentShader).not.toContain("ugcRawDye");
+      expect(shader.fragmentShader).toContain("#include <color_fragment>");
+    }
+  });
+
+  it("separates distinct cooked UGC parameters in batch and shader cache keys", () => {
+    const base = surface({ ugcBase: ugcBase() });
+    const glowing = surface({ ugcBase: ugcBase({ emissive: { color: [1, 1, 1, 1], intensity: 0.3 } }) });
+    expect(surfaceKey(base)).not.toBe(surfaceKey(glowing));
+    expect(createActorMaterial(base).customProgramCacheKey())
+      .not.toBe(createActorMaterial(glowing).customProgramCacheKey());
+  });
+});
 
 /**
  * The two kinds of emitter, which used to be treated as one.

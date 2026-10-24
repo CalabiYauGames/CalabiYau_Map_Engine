@@ -4,7 +4,7 @@ import { UGCP_SCHEMA_VERSION } from "./versionRegistry";
 export { UGCP_SCHEMA_VERSION };
 
 export const UGCP_FORMAT = "ugcp" as const;
-export const UGCP_TEMPLATE_SCHEMA_VERSION = 1 as const;
+export const UGCP_TEMPLATE_SCHEMA_VERSION = 2 as const;
 export const UGCP_DEPENDENCY_SCHEMA_VERSION = 1 as const;
 
 export const UGCP_MANIFEST_PATH = "manifest.json" as const;
@@ -37,7 +37,7 @@ export type UgcpErrorCode =
 /**
  * A stable machine-readable failure. Digest failures deliberately describe
  * corruption or entry mismatch, never authorship or authorization. The outer
- * `.data` encryption has no external secret key, and UGCP V1 has no signature.
+ * `.data` encryption has no external secret key, and UGCP V2 has no signature.
  */
 export class UgcpError extends Error {
   constructor(
@@ -132,7 +132,8 @@ export interface UgcpNativeDependencies {
 export interface UgcpExporterIdentity {
   readonly productVersion: string;
   readonly packageVersion: string;
-  readonly ugcpSchemaVersion: typeof UGCP_SCHEMA_VERSION;
+  /** Historical provenance keeps its original schema; new exports use V2. */
+  readonly ugcpSchemaVersion: 1 | typeof UGCP_SCHEMA_VERSION;
   readonly commit?: string;
 }
 
@@ -199,6 +200,16 @@ export interface DecodedUgcpPackage {
   readonly canonicalDigest: string;
   /** SHA-256 of the envelope bytes, used for immutable packageId collisions. */
   readonly packageDigest: string;
+  /** Original bytes were fully verified before this in-memory upgrade. */
+  readonly migration?: UgcpSchemaMigration;
+}
+
+export interface UgcpSchemaMigration {
+  readonly sourceSchemaVersion: 1;
+  readonly targetSchemaVersion: typeof UGCP_SCHEMA_VERSION;
+  readonly sourceCanonicalDigest: string;
+  readonly sourcePackageDigest: string;
+  readonly convertedActorColors: number;
 }
 
 export interface UgcpProjectLink {

@@ -128,6 +128,39 @@ function textButton(holder: HTMLElement, label: string): HTMLButtonElement {
 afterEach(() => {
   while (roots.length) act(() => roots.pop()?.unmount());
   document.body.replaceChildren();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+describe("floating panel placement", () => {
+  it("stays within the viewport when content grows without taking focus", () => {
+    let resize = (): void => {};
+    const disconnect = vi.fn();
+    vi.stubGlobal("innerWidth", 800);
+    vi.stubGlobal("innerHeight", 600);
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(callback: ResizeObserverCallback) {
+        resize = () => callback([], this as unknown as ResizeObserver);
+      }
+      observe = vi.fn();
+      disconnect = disconnect;
+    });
+    const bounds = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockReturnValue({ width: 200, height: 100 } as DOMRect);
+    const holder = mountEditMenu("paint", { x: 300, y: 300 });
+    const menu = holder.querySelector<HTMLElement>(".edit-menu")!;
+    expect(menu.style.left).toBe("300px");
+    expect(menu.style.top).toBe("300px");
+    const input = holder.querySelector<HTMLInputElement>('input[aria-label="线性 R"]')!;
+    input.focus();
+    bounds.mockReturnValue({ width: 700, height: 500 } as DOMRect);
+    act(() => resize());
+    expect(menu.style.left).toBe("96px");
+    expect(menu.style.top).toBe("96px");
+    expect(document.activeElement).toBe(input);
+    act(() => roots.pop()?.unmount());
+    expect(disconnect).toHaveBeenCalledOnce();
+  });
 });
 
 describe("default actor dye", () => {
@@ -139,6 +172,34 @@ describe("default actor dye", () => {
 });
 
 describe("editable selection controls", () => {
+  it("edits raw linear RGB without clipping the other channels", () => {
+    const { holder, onPaint } = mountSelection([actor(0, [-2, Math.fround(0.1234567), 100])]);
+    const input = holder.querySelector<HTMLInputElement>('input[aria-label="线性 R"]')!;
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    expect(input.value).toBe("-2");
+    expect(holder.querySelector<HTMLInputElement>('input[type="color"]')?.value).toBe("#0063ff");
+    act(() => {
+      setter.call(input, "1e6");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    act(() => input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+    expect(onPaint).toHaveBeenCalledWith([1e6, Math.fround(0.1234567), 100]);
+  });
+
+  it("rejects overflow and non-finite linear RGB drafts", () => {
+    const { holder, onPaint } = mountSelection([actor(0, [1, 1, 1])]);
+    const input = holder.querySelector<HTMLInputElement>('input[aria-label="线性 B"]')!;
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    for (const value of ["3.5e38", "NaN", "Infinity"]) {
+      act(() => {
+        setter.call(input, value);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      act(() => input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+      expect(input.getAttribute("aria-invalid")).toBe("true");
+      expect(onPaint).not.toHaveBeenCalled();
+    }
+  });
   it("clears a single selection from a visible button", () => {
     const { holder, onClearSelection } = mountSelection([actor(0, [12, 34, 56])]);
 
@@ -154,21 +215,21 @@ describe("editable selection controls", () => {
 
     act(() => reset.click());
 
-    expect(custom.onPaint).toHaveBeenCalledWith([255, 255, 255]);
+    expect(custom.onPaint).toHaveBeenCalledWith([1, 1, 1]);
 
-    const neutral = mountSelection([actor(0, [255, 255, 255])]);
+    const neutral = mountSelection([actor(0, [1, 1, 1])]);
     expect(button(neutral.holder, "恢复该方块的默认颜色").disabled).toBe(true);
   });
 
   it("restores a mixed multi-selection together", () => {
     const { holder, onPaint } = mountSelection([
-      actor(0, [255, 255, 255]),
+      actor(0, [1, 1, 1]),
       actor(1, [8, 16, 32]),
     ]);
 
     act(() => button(holder, "恢复选中方块的默认颜色").click());
 
-    expect(onPaint).toHaveBeenCalledWith([255, 255, 255]);
+    expect(onPaint).toHaveBeenCalledWith([1, 1, 1]);
   });
 
   it("advertises the exact uint8 bounds on all mode-3 scale inputs", () => {
@@ -338,7 +399,7 @@ describe("placement colour control", () => {
 
     act(() => button(holder, "恢复放置物品的默认颜色").click());
 
-    expect(onColor).toHaveBeenCalledWith([255, 255, 255]);
+    expect(onColor).toHaveBeenCalledWith([1, 1, 1]);
   });
 });
 

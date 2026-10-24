@@ -10,21 +10,27 @@ import {
   UGCP_PREVIEW_PATH,
   UGCP_SCHEMA_VERSION,
   UGCP_TEMPLATE_PATH,
+  PROJECT_UGCP_PARAMETER_SCHEMA_ID,
   MAX_UGCP_ARCHIVE_ENTRIES,
   MAX_UGCP_EXPANDED_BYTES,
   MAX_UGCP_PREVIEW_DIMENSION,
   MAX_UGCP_PREVIEW_PIXELS,
   UgcpError,
+  canonicalUgcpBytes,
   decodeUgcp,
   decodeUgcpStandalone,
   encodeUgcp,
   importUgcp,
   inspectUgcpArchive,
+  normalizeUgcpDependencies,
   planUgcpImport,
   type UgcpDependencyPolicy,
   type UgcpExportSource,
   type UgcpImportRequest,
   type UgcpImportState,
+  type UgcpNativeDependencies,
+  type UgcpTemplateObject,
+  type UgcpTypedParameter,
 } from "../project/ugcp";
 
 const ZIP_TIME = new Date("1980-01-01T00:00:00.000Z");
@@ -74,7 +80,7 @@ function source(overrides: Partial<UgcpExportSource> = {}): UgcpExportSource {
       },
     },
     template: {
-      schemaVersion: 1,
+      schemaVersion: 2,
       localId: "template-root",
       displayName: "Bridge",
       pivot: [1, 2, 3],
@@ -151,6 +157,92 @@ async function sealUgcpFiles(files: Record<string, Uint8Array>): Promise<Uint8Ar
   return sealArchiveEnvelope("ugcp", rezip(files));
 }
 
+type LegacyTemplate = Omit<UgcpTemplateObject, "schemaVersion"> & { readonly schemaVersion: 1 };
+
+function parameterOrder(parameter: UgcpTypedParameter): string {
+  return `${parameter.schemaId}\0${parameter.schemaVersion.toString().padStart(5, "0")}\0${parameter.key}`;
+}
+
+async function legacyFiles(
+  actorColor: readonly [number, number, number, number] = [1 / 255, 128 / 255, 1, 1],
+): Promise<{
+  files: Record<string, Uint8Array>;
+  template: LegacyTemplate;
+  dependencies: UgcpNativeDependencies;
+  canonicalDigest: string;
+}> {
+  const files = await unzipUgcp(await encodeUgcp(source({ previewWebp: previewWebp(3) })));
+  const currentTemplate = jsonFile(files, UGCP_TEMPLATE_PATH) as unknown as UgcpTemplateObject;
+  const template: LegacyTemplate = {
+    ...currentTemplate,
+    schemaVersion: 1,
+    objects: currentTemplate.objects.map((member, index) => {
+      if (index !== 0) return member;
+      const parameters: UgcpTypedParameter[] = [
+        ...member.parameters,
+        {
+          schemaId: PROJECT_UGCP_PARAMETER_SCHEMA_ID,
+          schemaVersion: 1,
+          key: "color",
+          value: { type: "color", value: actorColor },
+        },
+        {
+          schemaId: PROJECT_UGCP_PARAMETER_SCHEMA_ID,
+          schemaVersion: 1,
+          key: "param-000000",
+          value: { type: "number", value: -12.123456789 },
+        },
+        {
+          schemaId: PROJECT_UGCP_PARAMETER_SCHEMA_ID,
+          schemaVersion: 1,
+          key: "transform-mode",
+          value: { type: "integer", value: 2 },
+        },
+        {
+          schemaId: "ugc.health",
+          schemaVersion: 1,
+          key: "generic-color",
+          value: { type: "color", value: [0.1, 0.5, 128 / 255, 1] },
+        },
+      ];
+      parameters.sort((left, right) => {
+        const a = parameterOrder(left);
+        const b = parameterOrder(right);
+        return a < b ? -1 : a > b ? 1 : 0;
+      });
+      return { ...member, parameters };
+    }),
+  };
+  const dependencies = normalizeUgcpDependencies({
+    ...jsonFile(files, UGCP_DEPENDENCIES_PATH),
+    parameterSchemas: [
+      { schemaId: PROJECT_UGCP_PARAMETER_SCHEMA_ID, schemaVersion: 1 },
+      ...source().dependencies.parameterSchemas,
+    ],
+  });
+  // Hash the exact normalized V1 doubles before any Float32 migration.
+  const canonicalDigest = digest(canonicalUgcpBytes(template as unknown as UgcpTemplateObject, dependencies));
+  const manifest = jsonFile(files, UGCP_MANIFEST_PATH);
+  const provenance = manifest.provenance as Record<string, unknown>;
+  (provenance.exporter as Record<string, unknown>).ugcpSchemaVersion = 1;
+  manifest.schemaVersion = 1;
+  manifest.canonicalTemplateDigest = canonicalDigest;
+  writeJson(files, UGCP_MANIFEST_PATH, manifest);
+  writeJson(files, UGCP_TEMPLATE_PATH, template);
+  writeJson(files, UGCP_DEPENDENCIES_PATH, dependencies);
+  refreshEntry(files, UGCP_TEMPLATE_PATH);
+  refreshEntry(files, UGCP_DEPENDENCIES_PATH);
+  return { files, template, dependencies, canonicalDigest };
+}
+
+const MIGRATED_POLICY: UgcpDependencyPolicy = {
+  ...POLICY,
+  parameterSchemas: [
+    ...POLICY.parameterSchemas,
+    { schemaId: PROJECT_UGCP_PARAMETER_SCHEMA_ID, schemaVersion: 2 },
+  ],
+};
+
 function expectCode(error: unknown, code: UgcpError["code"]): void {
   expect(error).toBeInstanceOf(UgcpError);
   expect((error as UgcpError).code).toBe(code);
@@ -166,7 +258,7 @@ function expectSyncCode(run: () => unknown, code: UgcpError["code"]): void {
   expectCode(failure, code);
 }
 
-describe("UGCP V1 codec", () => {
+describe("UGCP V2 codec", () => {
   it("round-trips a portable flat TemplateObject with typed params and approved links", async () => {
     const archive = await encodeUgcp(source({ previewWebp: previewWebp() }));
     expect([...archive.subarray(0, 2)]).not.toEqual([0x50, 0x4b]);
@@ -181,7 +273,7 @@ describe("UGCP V1 codec", () => {
     const decoded = await decodeUgcp(archive, POLICY);
     expect(decoded.manifest).toMatchObject({
       format: "ugcp",
-      schemaVersion: 1,
+      schemaVersion: 2,
       packageId: "package-001",
       definitionLineageId: "lineage-bridge",
       rootTemplateObjectId: "template-root",
@@ -428,6 +520,206 @@ describe("UGCP V1 codec", () => {
       expectCode(error, "DIGEST_MISMATCH");
       expect((error as Error).message).toContain("损坏或条目错配");
       return true;
+    });
+  });
+});
+
+describe("UGCP V1 migration", () => {
+  it.each(["encrypted", "plain"] as const)("verifies and upgrades a genuine %s V1 package once", async (container) => {
+    const legacy = await legacyFiles();
+    const archive = container === "plain" ? rezip(legacy.files) : await sealUgcpFiles(legacy.files);
+    const decoded = await decodeUgcp(archive, MIGRATED_POLICY);
+    const member = decoded.template.objects[0];
+    const parameters = new Map(member.parameters.map((parameter) => [parameter.key, parameter]));
+
+    expect(decoded.migration).toEqual({
+      sourceSchemaVersion: 1,
+      targetSchemaVersion: 2,
+      sourceCanonicalDigest: legacy.canonicalDigest,
+      sourcePackageDigest: digest(archive),
+      convertedActorColors: 1,
+    });
+    expect(decoded.manifest.schemaVersion).toBe(2);
+    expect(decoded.template.schemaVersion).toBe(2);
+    expect(decoded.manifest.provenance.exporter.ugcpSchemaVersion).toBe(1);
+    expect(parameters.get("color")).toMatchObject({
+      schemaVersion: 2,
+      value: { type: "color", value: [Math.fround(1 / 255), Math.fround(128 / 255), 1, 1] },
+    });
+    expect(parameters.get("param-000000")).toMatchObject({
+      schemaVersion: 2,
+      value: { type: "number", value: -12.123456789 },
+    });
+    expect(parameters.get("transform-mode")?.schemaVersion).toBe(2);
+    expect(parameters.get("generic-color")).toMatchObject({
+      schemaVersion: 1,
+      value: { type: "color", value: [Math.fround(0.1), 0.5, Math.fround(128 / 255), 1] },
+    });
+    expect(member.native).toEqual(legacy.template.objects[0].native);
+    expect(member.transform).toEqual(legacy.template.objects[0].transform);
+    expect(member.links).toEqual(legacy.template.objects[0].links);
+    expect(decoded.dependencies.parameterSchemas).toEqual([
+      { schemaId: PROJECT_UGCP_PARAMETER_SCHEMA_ID, schemaVersion: 2 },
+      { schemaId: "ugc.health", schemaVersion: 1 },
+    ]);
+    expect(decoded.previewWebp).toEqual(previewWebp(3));
+    expect(decoded.canonicalDigest).toBe(digest(decoded.canonicalBytes));
+    expect(decoded.canonicalDigest).not.toBe(legacy.canonicalDigest);
+    expect(decoded.manifest.canonicalTemplateDigest).toBe(decoded.canonicalDigest);
+    expect(decoded.packageDigest).toBe(digest(archive));
+    const contents = JSON.parse(strFromU8(decoded.canonicalBytes)) as {
+      template: unknown;
+      dependencies: unknown;
+    };
+    expect(contents).toEqual({ template: decoded.template, dependencies: decoded.dependencies });
+  });
+
+  it("rejects corrupted V1 entry hashes before color migration", async () => {
+    const legacy = await legacyFiles();
+    legacy.files[UGCP_TEMPLATE_PATH][10] ^= 1;
+
+    await expect(decodeUgcpStandalone(await sealUgcpFiles(legacy.files))).rejects.toSatisfy(
+      (error: unknown) => {
+        expectCode(error, "DIGEST_MISMATCH");
+        expect((error as Error).message).toContain("条目");
+        return true;
+      },
+    );
+  });
+
+  it("rejects a stale V1 canonical digest even when every entry hash was refreshed", async () => {
+    const legacy = await legacyFiles();
+    const template = jsonFile(legacy.files, UGCP_TEMPLATE_PATH);
+    template.displayName = "Changed after hashing";
+    writeJson(legacy.files, UGCP_TEMPLATE_PATH, template);
+    refreshEntry(legacy.files, UGCP_TEMPLATE_PATH);
+
+    await expect(decodeUgcpStandalone(await sealUgcpFiles(legacy.files))).rejects.toSatisfy(
+      (error: unknown) => {
+        expectCode(error, "DIGEST_MISMATCH");
+        expect((error as Error).message).toContain("canonical");
+        return true;
+      },
+    );
+  });
+
+  it.each([
+    [0.5, 0, 1, 1],
+    [1 / 255, 128 / 255, 1, 0.5],
+    [-0.1, 0, 1, 1],
+    [2, 0, 1, 1],
+  ] as const)("rejects an invalid legacy Actor color %j", async (...channels) => {
+    const legacy = await legacyFiles(channels);
+
+    await expect(decodeUgcpStandalone(await sealUgcpFiles(legacy.files))).rejects.toSatisfy((error: unknown) => {
+      expectCode(error, "INVALID_SCHEMA");
+      return true;
+    });
+  });
+
+  it.each(["future-manifest", "mismatched-template", "mismatched-exporter"] as const)(
+    "rejects %s instead of guessing its color semantics",
+    async (mutation) => {
+      const legacy = await legacyFiles();
+      if (mutation === "mismatched-template") {
+        const template = jsonFile(legacy.files, UGCP_TEMPLATE_PATH);
+        template.schemaVersion = 2;
+        writeJson(legacy.files, UGCP_TEMPLATE_PATH, template);
+        refreshEntry(legacy.files, UGCP_TEMPLATE_PATH);
+      } else {
+        const manifest = jsonFile(legacy.files, UGCP_MANIFEST_PATH);
+        if (mutation === "future-manifest") manifest.schemaVersion = 3;
+        else {
+          const provenance = manifest.provenance as Record<string, unknown>;
+          (provenance.exporter as Record<string, unknown>).ugcpSchemaVersion = 2;
+        }
+        writeJson(legacy.files, UGCP_MANIFEST_PATH, manifest);
+      }
+
+      await expect(decodeUgcpStandalone(await sealUgcpFiles(legacy.files))).rejects.toSatisfy((error: unknown) => {
+        expectCode(error, "INVALID_SCHEMA");
+        return true;
+      });
+    },
+  );
+
+  it.each([
+    { wireVersion: 1, field: "parameter" },
+    { wireVersion: 1, field: "dependency" },
+    { wireVersion: 2, field: "parameter" },
+    { wireVersion: 2, field: "dependency" },
+  ] as const)("rejects Actor schema mixing in V$wireVersion $field", async ({ wireVersion, field }) => {
+    const legacy = await legacyFiles();
+    let files = legacy.files;
+    if (wireVersion === 2) {
+      const upgraded = await decodeUgcpStandalone(await sealUgcpFiles(files));
+      files = await unzipUgcp(await encodeUgcp({
+        packageId: "current-schema-mixing",
+        definitionLineageId: upgraded.manifest.definitionLineageId,
+        provenance: {
+          ...upgraded.manifest.provenance,
+          exporter: { ...upgraded.manifest.provenance.exporter, ugcpSchemaVersion: 2 },
+        },
+        template: upgraded.template,
+        dependencies: upgraded.dependencies,
+      }));
+    }
+    const incompatibleVersion = wireVersion === 1 ? 2 : 1;
+    const path = field === "parameter" ? UGCP_TEMPLATE_PATH : UGCP_DEPENDENCIES_PATH;
+    const contents = jsonFile(files, path);
+    const entries = field === "parameter"
+      ? (contents.objects as Array<Record<string, unknown>>)[0].parameters as Array<Record<string, unknown>>
+      : contents.parameterSchemas as Array<Record<string, unknown>>;
+    const actorState = entries.find((parameter) => parameter.schemaId === PROJECT_UGCP_PARAMETER_SCHEMA_ID)!;
+    actorState.schemaVersion = incompatibleVersion;
+    writeJson(files, path, contents);
+    refreshEntry(files, path);
+
+    await expect(decodeUgcpStandalone(await sealUgcpFiles(files))).rejects.toSatisfy((error: unknown) => {
+      expectCode(error, "INVALID_SCHEMA");
+      expect((error as Error).message).toContain(`必须与 UGCP schema ${wireVersion} 一致`);
+      return true;
+    });
+  });
+
+  it("writes only V2 with a new exporter identity and does not migrate current HDR colors", async () => {
+    const legacy = await legacyFiles();
+    const migrated = await decodeUgcpStandalone(await sealUgcpFiles(legacy.files));
+    const upgradedSource = {
+      packageId: "upgraded-package",
+      definitionLineageId: migrated.manifest.definitionLineageId,
+      provenance: migrated.manifest.provenance,
+      template: migrated.template,
+      dependencies: migrated.dependencies,
+    };
+    await expect(encodeUgcp(upgradedSource)).rejects.toSatisfy((error: unknown) => {
+      expectCode(error, "INVALID_SCHEMA");
+      return true;
+    });
+    const current = await decodeUgcpStandalone(await encodeUgcp({
+      ...upgradedSource,
+      provenance: {
+        ...upgradedSource.provenance,
+        exporter: { ...upgradedSource.provenance.exporter, ugcpSchemaVersion: 2 },
+      },
+      template: {
+        ...migrated.template,
+        objects: migrated.template.objects.map((member, index) => index === 0
+          ? {
+            ...member,
+            parameters: member.parameters.map((parameter): UgcpTypedParameter => parameter.key === "color"
+              ? { ...parameter, value: { type: "color", value: [-2, 1_000_000, Math.fround(0.1234567), 1] } }
+              : parameter),
+          }
+          : member),
+      },
+    }));
+
+    expect(current.migration).toBeUndefined();
+    expect(current.manifest.schemaVersion).toBe(2);
+    expect(current.manifest.provenance.exporter.ugcpSchemaVersion).toBe(2);
+    expect(current.template.objects[0].parameters.find((parameter) => parameter.key === "color")?.value).toEqual({
+      type: "color", value: [-2, 1_000_000, Math.fround(0.1234567), 1],
     });
   });
 });

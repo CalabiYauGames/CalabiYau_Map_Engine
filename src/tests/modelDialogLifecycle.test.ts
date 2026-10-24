@@ -78,7 +78,7 @@ function plannedModel(): ModelPlan {
     oriented: new Uint8Array(1),
     transformModes: Uint8Array.of(1),
     itemIds: Uint16Array.of(1),
-    dyes: Uint8Array.of(255, 255, 255),
+    dyes: Float32Array.of(1, 1, 1),
     rendered: Uint8Array.of(255, 255, 255),
     compact: Uint8Array.of(1),
     blocks: 1,

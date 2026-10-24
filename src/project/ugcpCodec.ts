@@ -52,6 +52,13 @@ const MAX_JSON_STRING = 16 * 1024;
 const FIXED_ZIP_TIME = new Date("1980-01-01T00:00:00.000Z");
 
 type JsonRecord = Record<string, unknown>;
+type SupportedUgcpSchema = 1 | typeof UGCP_SCHEMA_VERSION;
+type VersionedTemplate<V extends SupportedUgcpSchema> =
+  Omit<UgcpTemplateObject, "schemaVersion"> & { readonly schemaVersion: V };
+type VersionedManifest<V extends SupportedUgcpSchema> =
+  Omit<UgcpManifest, "schemaVersion"> & { readonly schemaVersion: V };
+
+const ACTOR_STATE_SCHEMA_ID = "calabiyau.actor-state-v1";
 
 /** Locale-independent UTF-16 ordering used by every canonical collection. */
 function lexicalCompare(left: string, right: string): number {
@@ -145,7 +152,7 @@ function normalizeTransform(value: unknown, path: string): UgcpRelativeTransform
   };
 }
 
-function normalizeTypedValue(value: unknown, path: string): UgcpTypedValue {
+function normalizeTypedValue(value: unknown, path: string, schemaVersion: SupportedUgcpSchema): UgcpTypedValue {
   const input = record(value, path);
   exactKeys(input, path, ["type", "value"]);
   switch (input.type) {
@@ -164,8 +171,16 @@ function normalizeTypedValue(value: unknown, path: string): UgcpTypedValue {
       if (!Array.isArray(input.value) || input.value.length !== 4) {
         schemaFailure(`${path}.value`, "颜色必须是四个数值的数组。\n");
       }
-      const color = input.value.map((part, index) => finiteNumber(part, `${path}.value[${index}]`, 1));
-      if (color.some((part) => part < 0 || part > 1)) schemaFailure(`${path}.value`, "颜色分量必须在 0 到 1 之间。\n");
+      const color = Array.from(input.value, (part, index) => {
+        if (schemaVersion === 1) {
+          const component = finiteNumber(part, `${path}.value[${index}]`, 1);
+          if (component < 0) schemaFailure(`${path}.value`, "V1 颜色分量必须在 0 到 1 之间。\n");
+          return component;
+        }
+        const value = finiteNumber(part, `${path}.value[${index}]`, Number.MAX_VALUE);
+        if (!Number.isFinite(Math.fround(value))) schemaFailure(`${path}.value[${index}]`, "颜色必须能表示为有限 float32。\n");
+        return Math.fround(value);
+      });
       return { type: "color", value: color as [number, number, number, number] };
     }
     default:
@@ -173,14 +188,19 @@ function normalizeTypedValue(value: unknown, path: string): UgcpTypedValue {
   }
 }
 
-function normalizeParameter(value: unknown, path: string): UgcpTypedParameter {
+function normalizeParameter(value: unknown, path: string, schemaVersion: SupportedUgcpSchema): UgcpTypedParameter {
   const input = record(value, path);
   exactKeys(input, path, ["schemaId", "schemaVersion", "key", "value"]);
+  const schemaId = portableId(input.schemaId, `${path}.schemaId`);
+  const parameterVersion = integer(input.schemaVersion, `${path}.schemaVersion`, 1, 65_535);
+  if (schemaId === ACTOR_STATE_SCHEMA_ID && parameterVersion !== schemaVersion) {
+    schemaFailure(`${path}.schemaVersion`, `Actor 状态参数必须与 UGCP schema ${schemaVersion} 一致。\n`);
+  }
   return {
-    schemaId: portableId(input.schemaId, `${path}.schemaId`),
-    schemaVersion: integer(input.schemaVersion, `${path}.schemaVersion`, 1, 65_535),
+    schemaId,
+    schemaVersion: parameterVersion,
     key: portableId(input.key, `${path}.key`),
-    value: normalizeTypedValue(input.value, `${path}.value`),
+    value: normalizeTypedValue(input.value, `${path}.value`, schemaVersion),
   };
 }
 
@@ -215,7 +235,7 @@ function linkKey(link: UgcpApprovedLink): string {
   return [link.featureId, link.targetLocalId, link.sourceSlot ?? "", link.targetSlot ?? ""].join("\0");
 }
 
-function normalizeMember(value: unknown, path: string): UgcpTemplateMember {
+function normalizeMember(value: unknown, path: string, schemaVersion: SupportedUgcpSchema): UgcpTemplateMember {
   const input = record(value, path);
   exactKeys(input, path, ["localId", "native", "transform", "parameters", "links"]);
   if (!Array.isArray(input.parameters) || input.parameters.length > MAX_PARAMETERS_PER_OBJECT) {
@@ -224,7 +244,8 @@ function normalizeMember(value: unknown, path: string): UgcpTemplateMember {
   if (!Array.isArray(input.links) || input.links.length > MAX_LINKS_PER_OBJECT) {
     schemaFailure(`${path}.links`, `必须是至多 ${MAX_LINKS_PER_OBJECT} 项的数组。`);
   }
-  const parameters = input.parameters.map((parameter, index) => normalizeParameter(parameter, `${path}.parameters[${index}]`));
+  const parameters = input.parameters.map((parameter, index) =>
+    normalizeParameter(parameter, `${path}.parameters[${index}]`, schemaVersion));
   parameters.sort((left, right) => lexicalCompare(parameterKey(left), parameterKey(right)));
   const parameterKeys = parameters.map(parameterKey);
   if (new Set(parameterKeys).size !== parameterKeys.length) schemaFailure(`${path}.parameters`, "参数键重复。\n");
@@ -243,15 +264,17 @@ function normalizeMember(value: unknown, path: string): UgcpTemplateMember {
   };
 }
 
-export function normalizeUgcpTemplate(value: unknown): UgcpTemplateObject {
+function normalizeTemplate<V extends SupportedUgcpSchema>(value: unknown, schemaVersion: V): VersionedTemplate<V> {
   const input = record(value, "template");
   exactKeys(input, "template", ["schemaVersion", "localId", "displayName", "pivot", "objects"]);
-  if (input.schemaVersion !== UGCP_TEMPLATE_SCHEMA_VERSION) schemaFailure("template.schemaVersion", "只支持版本 1。\n");
+  if (input.schemaVersion !== schemaVersion) {
+    schemaFailure("template.schemaVersion", `必须与 UGCP schema ${schemaVersion} 一致。\n`);
+  }
   if (!Array.isArray(input.objects) || input.objects.length === 0 || input.objects.length > MAX_OBJECTS) {
     schemaFailure("template.objects", `必须是 1 到 ${MAX_OBJECTS} 项的扁平数组。`);
   }
   const localId = portableId(input.localId, "template.localId");
-  const objects = input.objects.map((member, index) => normalizeMember(member, `template.objects[${index}]`));
+  const objects = input.objects.map((member, index) => normalizeMember(member, `template.objects[${index}]`, schemaVersion));
   objects.sort((left, right) => lexicalCompare(left.localId, right.localId));
   const ids = [localId, ...objects.map((member) => member.localId)];
   if (new Set(ids).size !== ids.length) schemaFailure("template.objects", "包内局部 ID 必须唯一。\n");
@@ -264,12 +287,16 @@ export function normalizeUgcpTemplate(value: unknown): UgcpTemplateObject {
     }
   }
   return {
-    schemaVersion: UGCP_TEMPLATE_SCHEMA_VERSION,
+    schemaVersion,
     localId,
     displayName: normalizedString(input.displayName, "template.displayName", 128),
     pivot: vector3(input.pivot, "template.pivot"),
     objects,
   };
+}
+
+export function normalizeUgcpTemplate(value: unknown): UgcpTemplateObject {
+  return normalizeTemplate(value, UGCP_TEMPLATE_SCHEMA_VERSION);
 }
 
 function normalizeStringList(value: unknown, path: string): string[] {
@@ -334,7 +361,21 @@ export function normalizeUgcpDependencies(value: unknown): UgcpNativeDependencie
   };
 }
 
-function assertDeclaredDependencies(template: UgcpTemplateObject, dependencies: UgcpNativeDependencies): void {
+function assertActorStateDependencyVersion(
+  dependencies: UgcpNativeDependencies,
+  schemaVersion: SupportedUgcpSchema,
+): void {
+  for (const dependency of dependencies.parameterSchemas) {
+    if (dependency.schemaId === ACTOR_STATE_SCHEMA_ID && dependency.schemaVersion !== schemaVersion) {
+      schemaFailure("dependencies.parameterSchemas", `Actor 状态依赖必须与 UGCP schema ${schemaVersion} 一致。\n`);
+    }
+  }
+}
+
+function assertDeclaredDependencies(
+  template: Pick<UgcpTemplateObject, "objects">,
+  dependencies: UgcpNativeDependencies,
+): void {
   const itemIds = new Set(dependencies.itemIds);
   const actorClasses = new Set(dependencies.actorClassIds);
   const parameterSchemas = new Set(dependencies.parameterSchemas.map(dependencyKey));
@@ -383,19 +424,29 @@ function assertSupportedDependencies(dependencies: UgcpNativeDependencies, polic
   }
 }
 
-function normalizeExporter(value: unknown, path: string): UgcpExporterIdentity {
+function normalizeExporter(
+  value: unknown,
+  path: string,
+  schemaVersion: SupportedUgcpSchema,
+): UgcpExporterIdentity {
   const input = record(value, path);
   exactKeys(input, path, ["productVersion", "packageVersion", "ugcpSchemaVersion"], ["commit"]);
-  if (input.ugcpSchemaVersion !== UGCP_SCHEMA_VERSION) schemaFailure(`${path}.ugcpSchemaVersion`, "必须为独立 UGCP schema 1。\n");
+  if (input.ugcpSchemaVersion !== schemaVersion) {
+    schemaFailure(`${path}.ugcpSchemaVersion`, `必须为独立 UGCP schema ${schemaVersion}。\n`);
+  }
   return {
     productVersion: normalizedString(input.productVersion, `${path}.productVersion`, 64),
     packageVersion: normalizedString(input.packageVersion, `${path}.packageVersion`, 64),
-    ugcpSchemaVersion: UGCP_SCHEMA_VERSION,
+    ugcpSchemaVersion: schemaVersion,
     ...(Object.hasOwn(input, "commit") ? { commit: portableId(input.commit, `${path}.commit`) } : {}),
   };
 }
 
-function normalizeProvenance(value: unknown, path = "manifest.provenance"): UgcpProvenance {
+function normalizeProvenance(
+  value: unknown,
+  path = "manifest.provenance",
+  schemaVersion: SupportedUgcpSchema = UGCP_SCHEMA_VERSION,
+): UgcpProvenance {
   const input = record(value, path);
   exactKeys(input, path, [
     "originProjectId",
@@ -419,7 +470,7 @@ function normalizeProvenance(value: unknown, path = "manifest.provenance"): Ugcp
       parentCanonicalDigest: digest(input.parentCanonicalDigest, `${path}.parentCanonicalDigest`),
     } : {}),
     exportedAt: new Date(parsedTime).toISOString(),
-    exporter: normalizeExporter(input.exporter, `${path}.exporter`),
+    exporter: normalizeExporter(input.exporter, `${path}.exporter`, schemaVersion),
   };
 }
 
@@ -433,7 +484,7 @@ function normalizeManifestEntry(value: unknown, path: string): UgcpManifestEntry
   };
 }
 
-function normalizeManifest(value: unknown): UgcpManifest {
+function normalizeManifest<V extends SupportedUgcpSchema>(value: unknown, schemaVersion: V): VersionedManifest<V> {
   const input = record(value, "manifest");
   exactKeys(input, "manifest", [
     "format",
@@ -446,7 +497,7 @@ function normalizeManifest(value: unknown): UgcpManifest {
     "entries",
   ]);
   if (input.format !== UGCP_FORMAT) schemaFailure("manifest.format", `必须为 ${UGCP_FORMAT}。`);
-  if (input.schemaVersion !== UGCP_SCHEMA_VERSION) schemaFailure("manifest.schemaVersion", "只支持独立 UGCP schema 1。\n");
+  if (input.schemaVersion !== schemaVersion) schemaFailure("manifest.schemaVersion", `必须为独立 UGCP schema ${schemaVersion}。\n`);
   if (!Array.isArray(input.entries)) schemaFailure("manifest.entries", "必须是数组。\n");
   const entries = input.entries.map((entry, index) => normalizeManifestEntry(entry, `manifest.entries[${index}]`));
   entries.sort((left, right) => lexicalCompare(left.path, right.path));
@@ -454,12 +505,12 @@ function normalizeManifest(value: unknown): UgcpManifest {
   if (new Set(paths).size !== paths.length) schemaFailure("manifest.entries", "包含重复或大小写冲突的路径。\n");
   return {
     format: UGCP_FORMAT,
-    schemaVersion: UGCP_SCHEMA_VERSION,
+    schemaVersion,
     packageId: portableId(input.packageId, "manifest.packageId"),
     definitionLineageId: portableId(input.definitionLineageId, "manifest.definitionLineageId"),
     rootTemplateObjectId: portableId(input.rootTemplateObjectId, "manifest.rootTemplateObjectId"),
     canonicalTemplateDigest: digest(input.canonicalTemplateDigest, "manifest.canonicalTemplateDigest"),
-    provenance: normalizeProvenance(input.provenance),
+    provenance: normalizeProvenance(input.provenance, "manifest.provenance", schemaVersion),
     entries,
   };
 }
@@ -519,6 +570,13 @@ function canonicalValue(value: unknown): string {
 /** Canonical content excludes manifest/provenance/export time and preview. */
 export function canonicalUgcpBytes(
   template: UgcpTemplateObject,
+  dependencies: UgcpNativeDependencies,
+): Uint8Array {
+  return canonicalContentsBytes(template, dependencies);
+}
+
+function canonicalContentsBytes(
+  template: VersionedTemplate<SupportedUgcpSchema>,
   dependencies: UgcpNativeDependencies,
 ): Uint8Array {
   return strToU8(canonicalValue({ dependencies, template }));
@@ -605,10 +663,10 @@ function validatePreview(bytes: Uint8Array): Uint8Array {
   if (bytes.byteLength > MAX_PREVIEW_BYTES) throw new UgcpError("ARCHIVE_LIMIT", "UGCP WebP 预览超过 1 MiB。\n");
   const info = inspectWebp(bytes);
   if (!info) {
-    throw new UgcpError("ACTIVE_CONTENT", "UGCP V1 预览必须是内嵌静态 WebP，禁止 SVG/HTML/JS/WASM 或外部 URL。\n");
+    throw new UgcpError("ACTIVE_CONTENT", "UGCP V2 预览必须是内嵌静态 WebP，禁止 SVG/HTML/JS/WASM 或外部 URL。\n");
   }
   if (info.animated) {
-    throw new UgcpError("ACTIVE_CONTENT", "UGCP V1 预览必须是静态 WebP，禁止动画帧。\n");
+    throw new UgcpError("ACTIVE_CONTENT", "UGCP V2 预览必须是静态 WebP，禁止动画帧。\n");
   }
   if (info.width > MAX_UGCP_PREVIEW_DIMENSION
     || info.height > MAX_UGCP_PREVIEW_DIMENSION
@@ -625,12 +683,12 @@ function assertKnownArchivePaths(paths: readonly string[]): void {
   const allowed = new Set<string>([UGCP_MANIFEST_PATH, UGCP_TEMPLATE_PATH, UGCP_DEPENDENCIES_PATH, UGCP_PREVIEW_PATH]);
   for (const path of paths) {
     if (path.startsWith("assets/") || /(?:^|\/)(?:base\.data|[^/]+\.(?:data|pak|uasset|uexp|ubulk))$/i.test(path)) {
-      throw new UgcpError("FORBIDDEN_RESOURCE", "UGCP V1 禁止 authoritative assets、NativeBaseline 和游戏资源。\n");
+      throw new UgcpError("FORBIDDEN_RESOURCE", "UGCP V2 禁止 authoritative assets、NativeBaseline 和游戏资源。\n");
     }
     if (/\.(?:svg|html?|m?js|wasm)$/i.test(path)) {
-      throw new UgcpError("ACTIVE_CONTENT", "UGCP V1 禁止主动内容条目。\n");
+      throw new UgcpError("ACTIVE_CONTENT", "UGCP V2 禁止主动内容条目。\n");
     }
-    if (!allowed.has(path)) throw new UgcpError("UNEXPECTED_ENTRY", "UGCP V1 包含未声明的物理条目。\n");
+    if (!allowed.has(path)) throw new UgcpError("UNEXPECTED_ENTRY", "UGCP V2 包含未声明的物理条目。\n");
   }
   for (const required of [UGCP_MANIFEST_PATH, UGCP_TEMPLATE_PATH, UGCP_DEPENDENCIES_PATH]) {
     if (!paths.includes(required)) throw new UgcpError("MISSING_ENTRY", `UGCP 缺少 ${required}。`);
@@ -650,6 +708,7 @@ function normalizeExportSource(source: UgcpExportSource): {
   const provenance = normalizeProvenance(source.provenance, "source.provenance");
   const template = normalizeUgcpTemplate(source.template);
   const dependencies = normalizeUgcpDependencies(source.dependencies);
+  assertActorStateDependencyVersion(dependencies, UGCP_SCHEMA_VERSION);
   assertDeclaredDependencies(template, dependencies);
   return {
     packageId,
@@ -724,6 +783,92 @@ function unzipBounded(archive: Uint8Array, entries: readonly { path: string; exp
   return files;
 }
 
+async function migrateVerifiedV1(
+  manifest: VersionedManifest<SupportedUgcpSchema>,
+  legacyTemplate: VersionedTemplate<SupportedUgcpSchema>,
+  legacyDependencies: UgcpNativeDependencies,
+  sourceCanonicalDigest: string,
+  packageDigest: string,
+  previewWebp: Uint8Array | undefined,
+): Promise<DecodedUgcpPackage> {
+  let convertedActorColors = 0;
+  const objects = legacyTemplate.objects.map((member) => ({
+    ...member,
+    parameters: member.parameters.map((parameter): UgcpTypedParameter => {
+      if (parameter.schemaId !== ACTOR_STATE_SCHEMA_ID || parameter.schemaVersion !== 1) return parameter;
+      if (parameter.key !== "color") return { ...parameter, schemaVersion: 2 };
+      const color = parameter.value;
+      if (color.type !== "color" || color.value[3] !== 1) {
+        schemaFailure(`template.objects.${member.localId}.parameters.color`, "V1 Actor 染色必须是不透明的 RGB8 归一化颜色。\n");
+      }
+      // The old exporter already divided RGB8 by 255; do not divide it twice.
+      const channels = color.value.slice(0, 3).map((value) => {
+        const byte = Math.round(value * 255);
+        if (Math.abs(value * 255 - byte) > 1e-7) {
+          schemaFailure(`template.objects.${member.localId}.parameters.color`, "V1 Actor 染色无法无损还原 RGB8。\n");
+        }
+        return Math.fround(byte / 255);
+      });
+      convertedActorColors += 1;
+      return {
+        ...parameter,
+        schemaVersion: 2,
+        value: { type: "color", value: [channels[0], channels[1], channels[2], 1] },
+      };
+    }),
+  }));
+  const template = normalizeUgcpTemplate({
+    ...legacyTemplate, schemaVersion: UGCP_TEMPLATE_SCHEMA_VERSION, objects,
+  });
+  const schemas = new Map<string, UgcpParameterSchemaDependency>();
+  for (const dependency of legacyDependencies.parameterSchemas) {
+    const upgraded = dependency.schemaId === ACTOR_STATE_SCHEMA_ID && dependency.schemaVersion === 1
+      ? { ...dependency, schemaVersion: 2 } : dependency;
+    schemas.set(dependencyKey(upgraded), upgraded);
+  }
+  const dependencies = normalizeUgcpDependencies({
+    ...legacyDependencies, parameterSchemas: [...schemas.values()],
+  });
+  assertActorStateDependencyVersion(dependencies, UGCP_SCHEMA_VERSION);
+  assertDeclaredDependencies(template, dependencies);
+
+  const templateBytes = strToU8(canonicalValue(template));
+  const dependencyBytes = strToU8(canonicalValue(dependencies));
+  if (templateBytes.byteLength > MAX_TEMPLATE_BYTES || dependencyBytes.byteLength > MAX_DEPENDENCIES_BYTES) {
+    throw new UgcpError("ARCHIVE_LIMIT", "UGCP 升级后的内容超过当前格式大小配额。\n");
+  }
+  const canonicalBytes = canonicalUgcpBytes(template, dependencies);
+  const canonicalDigest = await bytesDigest(canonicalBytes);
+  const payloads = {
+    [UGCP_TEMPLATE_PATH]: templateBytes,
+    [UGCP_DEPENDENCIES_PATH]: dependencyBytes,
+    ...(previewWebp === undefined ? {} : { [UGCP_PREVIEW_PATH]: previewWebp }),
+  };
+  const entries = await Promise.all(Object.entries(payloads).map(async ([path, bytes]): Promise<UgcpManifestEntry> => ({
+    path, byteLength: bytes.byteLength, sha256: await bytesDigest(bytes),
+  })));
+  entries.sort((left, right) => lexicalCompare(left.path, right.path));
+  return {
+    manifest: {
+      ...manifest, schemaVersion: UGCP_SCHEMA_VERSION, canonicalTemplateDigest: canonicalDigest, entries,
+    },
+    template,
+    dependencies,
+    ...(previewWebp === undefined ? {} : { previewWebp }),
+    canonicalBytes,
+    canonicalDigest,
+    // Immutable package identity still refers to the validated input envelope.
+    packageDigest,
+    migration: {
+      sourceSchemaVersion: 1,
+      targetSchemaVersion: UGCP_SCHEMA_VERSION,
+      sourceCanonicalDigest,
+      sourcePackageDigest: packageDigest,
+      convertedActorColors,
+    },
+  };
+}
+
 /** Fully validate every byte and reference without binding it to one project. */
 async function decodeUgcpPackage(archive: Uint8Array): Promise<DecodedUgcpPackage> {
   if (archive.byteLength > MAX_UGCP_COMPRESSED_BYTES) {
@@ -741,7 +886,12 @@ async function decodeUgcpPackage(archive: Uint8Array): Promise<DecodedUgcpPackag
   assertKnownArchivePaths(paths);
   const files = unzipBounded(zipBytes, inspected);
 
-  const manifest = normalizeManifest(parseJson(files[UGCP_MANIFEST_PATH], UGCP_MANIFEST_PATH, MAX_MANIFEST_BYTES));
+  const manifestJson = record(parseJson(files[UGCP_MANIFEST_PATH], UGCP_MANIFEST_PATH, MAX_MANIFEST_BYTES), "manifest");
+  const schemaVersion = manifestJson.schemaVersion;
+  if (schemaVersion !== 1 && schemaVersion !== UGCP_SCHEMA_VERSION) {
+    schemaFailure("manifest.schemaVersion", "只支持独立 UGCP schema 1 和 2。\n");
+  }
+  const manifest = normalizeManifest(manifestJson, schemaVersion);
   const actualPayloadPaths = paths.filter((path) => path !== UGCP_MANIFEST_PATH).sort();
   const declaredPaths = manifest.entries.map((entry) => entry.path).sort();
   if (actualPayloadPaths.length !== declaredPaths.length
@@ -755,29 +905,37 @@ async function decodeUgcpPackage(archive: Uint8Array): Promise<DecodedUgcpPackag
     }
   }
 
-  const template = normalizeUgcpTemplate(parseJson(files[UGCP_TEMPLATE_PATH], UGCP_TEMPLATE_PATH, MAX_TEMPLATE_BYTES));
+  const template = normalizeTemplate(
+    parseJson(files[UGCP_TEMPLATE_PATH], UGCP_TEMPLATE_PATH, MAX_TEMPLATE_BYTES),
+    schemaVersion,
+  );
   const dependencies = normalizeUgcpDependencies(parseJson(
     files[UGCP_DEPENDENCIES_PATH],
     UGCP_DEPENDENCIES_PATH,
     MAX_DEPENDENCIES_BYTES,
   ));
+  assertActorStateDependencyVersion(dependencies, schemaVersion);
   if (manifest.rootTemplateObjectId !== template.localId) {
     throw new UgcpError("INVALID_SCHEMA", "manifest.rootTemplateObjectId 与 TemplateObject 不一致。\n");
   }
   assertDeclaredDependencies(template, dependencies);
 
-  const canonicalBytes = canonicalUgcpBytes(template, dependencies);
+  const canonicalBytes = canonicalContentsBytes(template, dependencies);
   const canonicalDigest = await bytesDigest(canonicalBytes);
   if (canonicalDigest !== manifest.canonicalTemplateDigest) {
     throw new UgcpError("DIGEST_MISMATCH", "UGCP canonical digest 不一致，文件可能损坏或内容索引错配。\n");
   }
 
   const preview = files[UGCP_PREVIEW_PATH];
+  const previewWebp = preview === undefined ? undefined : validatePreview(preview);
+  if (schemaVersion === 1) {
+    return migrateVerifiedV1(manifest, template, dependencies, canonicalDigest, packageDigest, previewWebp);
+  }
   return {
-    manifest,
-    template,
+    manifest: { ...manifest, schemaVersion: UGCP_SCHEMA_VERSION },
+    template: { ...template, schemaVersion: UGCP_TEMPLATE_SCHEMA_VERSION },
     dependencies,
-    ...(preview === undefined ? {} : { previewWebp: validatePreview(preview) }),
+    ...(previewWebp === undefined ? {} : { previewWebp }),
     canonicalBytes,
     canonicalDigest,
     packageDigest,

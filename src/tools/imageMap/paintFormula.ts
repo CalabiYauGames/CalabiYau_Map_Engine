@@ -1,28 +1,12 @@
 /**
- * The paint model: what a dyed block actually looks like, and what to dye it.
- *
- * The game does not show the colour you pick. It shows
- *
- *     final = base * [ (1 - M) + M * (input / 255)^(1/2) ]
- *
- * per channel, where `base` is the block's own untinted colour and `M` is how
- * much of the surface the dye is allowed to reach -- its material mask. A block
- * at M = 1 is fully dyeable and only bends the value through the square root; a
- * snow block at M = 0.48 keeps 52% of its own colour no matter what, so the
- * darkest it can ever be is 52% of `base`.
- *
- * Converting a picture therefore means inverting this per channel, and being
- * honest about the part of the picture that has nowhere to land: outside
- * `[base * (1 - M), base]` no dye exists, and the only choices are to clip or to
- * compress the whole image into the range first.
- *
- * Everything here works in 0-255 display bytes, the same space the in-game
- * colour picker and an sRGB image both use. No linearisation: the square root
- * in the formula already is the game's encoding, and applying another gamma on
- * top of it would be inventing a step the measurement does not show.
+ * Original UGC material equation, evaluated on a representative texture sample:
+ * BaseColor = saturate(C * (1 - M + M * rawDye * materialTint)).
+ * Emission is independent of rawDye. Targets and previews are sRGB bytes;
+ * authored dye is an unquantized linear float32 triple, never a display byte.
+ * This material-space solve does not predict directional lighting or exposure.
  */
 
-// 中文：涂装公式——前向模拟染色结果，反向求解所需染料字节。
+// 中文：在线性材质空间计算原始浮点染色，预览输出 sRGB。
 
 export type Rgb = [number, number, number];
 
@@ -31,10 +15,27 @@ export type Mask = number;
 
 // 中文：方块的涂装属性：自身基色与可染遮罩 M。
 export interface PaintBlockSurface {
-  /** The block's own colour with no dye applied, 0-255 per channel. */
+  /** Representative unmodified texture sample, in sRGB bytes. */
   base: Rgb;
-  /** Material mask M, 0-1. */
+  /** Representative dye-mask alpha, 0-1. */
   mask: Mask;
+  /** Linear Diffuse_Color multiplier. */
+  tint?: Rgb;
+  /** Independent linear emission at the representative texture sample. */
+  emissive?: Rgb;
+}
+
+const MAX_FLOAT32 = 3.4028234663852886e38;
+
+export function srgbByteToLinear(value: number): number {
+  const c = clamp01(value / 255);
+  return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+}
+
+export function linearToSrgbByte(value: number): number {
+  const c = clamp01(value);
+  if (c === 1) return 255;
+  return 255 * (c <= 0.0031308 ? 12.92 * c : 1.055 * c ** (1 / 2.4) - 0.055);
 }
 
 // 中文：捏入 0–255 并取整，非法值归零。
@@ -48,19 +49,21 @@ export function clamp01(value: number): number {
   return value < 0 ? 0 : value > 1 ? 1 : value;
 }
 
-/** What one channel looks like in game after being dyed with `input`. */
-// 中文：单通道的染色结果；对应游戏里的 base*[(1-M)+M*sqrt(input/255)]。
-export function applyPaintChannel(base: number, mask: Mask, input: number): number {
-  return base * (1 - mask + mask * Math.sqrt(clamp01(input / 255)));
+/** Material-space preview of one raw linear dye component. */
+export function applyPaintChannel(base: number, mask: Mask, input: number, tint = 1, emissive = 0): number {
+  const c = srgbByteToLinear(base);
+  const m = clamp01(mask);
+  const albedo = clamp01(c * (1 - m + m * input * tint));
+  return linearToSrgbByte(albedo + Math.max(0, emissive));
 }
 
-/** What the whole block looks like in game; the forward direction, for previews. */
+/** Representative material-space preview, before scene lighting and exposure. */
 // 中文：整块方块染色后的颜色，供预览使用。
 export function applyPaint(surface: PaintBlockSurface, input: Rgb): Rgb {
   return [
-    applyPaintChannel(surface.base[0], surface.mask, input[0]),
-    applyPaintChannel(surface.base[1], surface.mask, input[1]),
-    applyPaintChannel(surface.base[2], surface.mask, input[2]),
+    applyPaintChannel(surface.base[0], surface.mask, input[0], surface.tint?.[0], surface.emissive?.[0]),
+    applyPaintChannel(surface.base[1], surface.mask, input[1], surface.tint?.[1], surface.emissive?.[1]),
+    applyPaintChannel(surface.base[2], surface.mask, input[2], surface.tint?.[2], surface.emissive?.[2]),
   ];
 }
 
@@ -71,46 +74,43 @@ export function applyPaint(surface: PaintBlockSurface, input: Rgb): Rgb {
  * picture can be painted on it at all.
  */
 // 中文：该通道可达的最暗与最亮值（含端点）。
-export function reachableChannel(base: number, mask: Mask): [number, number] {
-  return [base * (1 - clamp01(mask)), base];
+export function reachableChannel(base: number, mask: Mask, tint = 1, emissive = 0): [number, number] {
+  const first = applyPaintChannel(base, mask, -MAX_FLOAT32, tint, emissive);
+  const last = applyPaintChannel(base, mask, MAX_FLOAT32, tint, emissive);
+  return [Math.min(first, last), Math.max(first, last)];
 }
 
 /**
  * The dye that gets closest to `target` on one channel.
  *
- * Returns the raw solution before clamping alongside the byte actually used, so
- * a caller can tell "this pixel was reproduced" from "this pixel was the
- * nearest thing available".
- *
- * Note that an exact hit is often impossible even well inside the reachable
- * range. The dye is an integer and the square root compresses the dark end
- * hard: on a fully dyeable white block, dye 0 renders 0 and dye 1 already
- * renders 16, so nothing between them exists. What this returns is the closest
- * of the dyes that do.
+ * Saturation is inverted before independent emission is added. Float32 is the
+ * native precision; no integer color quantization or artificial dye ceiling is
+ * introduced. Negative dye can cancel the undyed term when the mask is partial.
  */
-// 中文：反解单通道最接近目标值的染料字节，并标记是否被限制。
-export function solvePaintChannel(base: number, mask: Mask, target: number): { input: number; clipped: boolean } {
+// 中文：反解原始线性 Float32 染色，并标记目标是否超出材质可达范围。
+export function solvePaintChannel(
+  base: number, mask: Mask, target: number, tint = 1, emissive = 0,
+): { input: number; clipped: boolean } {
   const m = clamp01(mask);
-  // An undyeable or black block has no solution; 0 is as good an answer as any.
-  if (m <= 0 || base <= 0) return { input: 0, clipped: target !== base };
-  const root = (target / base - (1 - m)) / m;
-  if (root <= 0) return { input: 0, clipped: target < base * (1 - m) - 0.5 };
-  if (root >= 1) return { input: 255, clipped: target > base + 0.5 };
-  // Choose between the two neighbouring dyes by what they render to, not by
-  // which the algebraic solution is nearer. Rounding the dye instead would take
-  // the wrong side of that sixteen-level gap for most of the range it spans,
-  // and the dark end of a picture is exactly where it shows.
-  const exact = 255 * root * root;
-  const low = Math.floor(exact);
-  const high = Math.min(255, low + 1);
-  const nearer = Math.abs(applyPaintChannel(base, m, low) - target) <= Math.abs(applyPaintChannel(base, m, high) - target);
-  return { input: nearer ? low : high, clipped: false };
+  const c = srgbByteToLinear(base);
+  if (m === 0 || c === 0 || tint === 0) {
+    const rendered = applyPaintChannel(base, mask, 1, tint, emissive);
+    return { input: 1, clipped: Math.abs(rendered - target) > 0.5 };
+  }
+  const emission = Math.max(0, emissive);
+  const wanted = srgbByteToLinear(target) - emission;
+  const albedo = clamp01(wanted);
+  const exact = (albedo / c - (1 - m)) / (m * tint);
+  const input = Math.fround(Math.max(-MAX_FLOAT32, Math.min(MAX_FLOAT32, exact)));
+  const rendered = applyPaintChannel(base, mask, input, tint, emissive);
+  const [low, high] = reachableChannel(base, mask, tint, emissive);
+  return { input, clipped: target < low - 1e-7 || target > high + 1e-7 || Math.abs(rendered - target) > 0.5 };
 }
 
 export interface SolvedPixel {
-  /** The dye bytes to store on the actor. */
+  /** Raw linear float32 dye to store on the actor. */
   input: Rgb;
-  /** What that dye will actually look like in game. */
+  /** Representative sRGB material preview, without lighting and exposure. */
   rendered: Rgb;
   /** A channel had to be clamped: the target colour is outside the block's range. */
   clipped: boolean;
@@ -119,7 +119,9 @@ export interface SolvedPixel {
 /** The dye that gets closest to `target`, and what it will really look like. */
 // 中文：反解三通道染料，同时给出实际渲染颜色。
 export function solvePaint(surface: PaintBlockSurface, target: Rgb): SolvedPixel {
-  const channels = [0, 1, 2].map((channel) => solvePaintChannel(surface.base[channel], surface.mask, target[channel]));
+  const channels = [0, 1, 2].map((channel) => solvePaintChannel(
+    surface.base[channel], surface.mask, target[channel], surface.tint?.[channel], surface.emissive?.[channel],
+  ));
   const input: Rgb = [channels[0].input, channels[1].input, channels[2].input];
   return {
     input,
@@ -134,9 +136,7 @@ export function solvePaint(surface: PaintBlockSurface, target: Rgb): SolvedPixel
  * `clip` keeps every reachable colour exact and flattens the rest, which is
  * right when most of the picture already fits. `fit` rescales the whole image
  * into the reachable band first, which loses absolute colour but keeps the
- * contrast that makes a picture readable -- on a snow block, where the bottom
- * 52% of the range does not exist, clipping alone turns every shadow into one
- * flat grey.
+ * contrast when independent emission prevents a material from reaching black.
  */
 // 中文：不可达颜色的处理方式：裁剪或整体拉伸到可达区间。
 export type ToneMapping = "clip" | "fit";
@@ -163,8 +163,10 @@ export function fitToRange(value: number, low: number, high: number): number {
 export function sharedReachableRange(surface: PaintBlockSurface): [number, number] {
   let low = 0;
   let high = 255;
-  for (const base of surface.base) {
-    const [channelLow, channelHigh] = reachableChannel(base, surface.mask);
+  for (let channel = 0; channel < 3; channel += 1) {
+    const [channelLow, channelHigh] = reachableChannel(
+      surface.base[channel], surface.mask, surface.tint?.[channel], surface.emissive?.[channel],
+    );
     low = Math.max(low, channelLow);
     high = Math.min(high, channelHigh);
   }
@@ -226,11 +228,8 @@ export interface ChosenPixel extends SolvedPixel {
 /**
  * Pick the block that gets closest to `target`, and the dye to give it.
  *
- * One block can only ever reach colours between `base * (1 - M)` and `base`, so
- * a single-block picture is stuck inside one narrow box of colour space. Given
- * several blocks the reachable set is the union of their boxes, which is what
- * makes a mixed palette worth the trouble: a snow block cannot go dark and a
- * brown block cannot go blue, but between them they cover both.
+ * Independent emission and zero/undyeable texture channels can restrict a
+ * material's reachable range. Rank candidates by the actual forward result.
  *
  * Ties go to the earlier candidate, so an ordered palette is also a preference
  * order -- useful when two blocks can both hit a colour exactly and one of them
@@ -254,7 +253,8 @@ export function solveBest(
   for (const candidate of candidates) {
     const solved = solvePaint(candidate.surface, aim);
     const error = squaredError(solved.rendered, aim);
-    if (error < bestError) {
+    // Float32 inverse rounding must not defeat the palette's tie preference.
+    if (error < bestError - 1e-8) {
       bestError = error;
       best = { ...solved, itemId: candidate.itemId };
     }

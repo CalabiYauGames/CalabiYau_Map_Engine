@@ -1,28 +1,37 @@
 import { describe, expect, it } from "vitest";
-import { bytesOf, hexOf } from "../ui/editor/hex";
+import { linearOf, hexOf } from "../ui/editor/hex";
 
 describe("editor dye hex conversion", () => {
   it.each([
     ["#000000", [0, 0, 0]],
-    ["#808080", [55, 55, 55]],
-    ["#ffffff", [255, 255, 255]],
-  ] as const)("decodes sRGB %s into quantised linear dye", (hex, linear) => {
-    expect(bytesOf(hex)).toEqual(linear);
+    ["#808080", [Math.fround(0.21586050011389926), Math.fround(0.21586050011389926), Math.fround(0.21586050011389926)]],
+    ["#ffffff", [1, 1, 1]],
+  ] as const)("decodes sRGB %s into native linear dye", (hex, linear) => {
+    expect(linearOf(hex)).toEqual(linear);
   });
 
   it.each([
     [[0, 0, 0], "#000000"],
-    [[55, 55, 55], "#373737"],
-    [[255, 255, 255], "#ffffff"],
-  ] as const)("writes linear dye %j directly to the legacy hex display", (linear, hex) => {
+    [[Math.fround(0.21586050011389926), Math.fround(0.21586050011389926), Math.fround(0.21586050011389926)], "#808080"],
+    [[1, 1, 1], "#ffffff"],
+  ] as const)("encodes linear dye %j as sRGB", (linear, hex) => {
     expect(hexOf(linear)).toBe(hex);
   });
 
-  it("preserves the game's asymmetric mid-grey input and display behaviour", () => {
-    expect(hexOf(bytesOf("#808080"))).toBe("#373737");
+  it("round-trips all sRGB byte levels without quantising linear dye", () => {
+    for (let level = 0; level < 256; level += 1) {
+      const hex = `#${level.toString(16).padStart(2, "0").repeat(3)}`;
+      expect(hexOf(linearOf(hex))).toBe(hex);
+    }
   });
 
   it("keeps the existing white fallback for an incomplete hex value", () => {
-    expect(bytesOf("#80")).toEqual([255, 255, 255]);
+    expect(linearOf("#80")).toEqual([1, 1, 1]);
+  });
+
+  it("clips only the colour swatch representation, not its source values", () => {
+    const dye = [-2, 0.5, 100];
+    expect(hexOf(dye)).toBe("#00bcff");
+    expect(dye).toEqual([-2, 0.5, 100]);
   });
 });

@@ -8,7 +8,7 @@ use crate::map::{self, Actor, Limits, Links, NavMesh, NavTile};
 
 const UGCA_HEADER_SIZE: usize = 16;
 const UGCA_RECORD_STRIDE: usize = 60;
-const UGCA_VERSION: u16 = 2;
+const UGCA_VERSION: u16 = 3;
 const UGCA_FLAG_HAS_COLOR: u8 = 0x01;
 const UGCN_HEADER_SIZE: usize = 16;
 const UGCN_RECORD_STRIDE: usize = 44;
@@ -249,9 +249,9 @@ fn actor_rotation_to_three(rotation: Vector3) -> Result<Quaternion> {
     quaternion_from_matrix(multiply(multiply(BASIS, unreal), transpose(BASIS)))
 }
 
-fn paint_color(params: &[f32]) -> (Vector3, bool) {
+fn paint_color(params: &[f32]) -> Result<(Vector3, bool)> {
     if params.len() < DYE_PARAM_COUNT {
-        return ([1.0, 1.0, 1.0], false);
+        return Ok(([1.0, 1.0, 1.0], false));
     }
     let color = [
         f64::from(params[0]),
@@ -260,15 +260,19 @@ fn paint_color(params: &[f32]) -> (Vector3, bool) {
     ];
     if color
         .into_iter()
-        .any(|value| !value.is_finite() || !(0.0..=1.0).contains(&value))
+        .any(|value| !value.is_finite())
     {
-        return ([1.0, 1.0, 1.0], false);
+        return Err(invalid(0, 3));
     }
-    (color, true)
+    Ok((color, true))
 }
 
 fn placement(actor: &Actor) -> Result<Placement> {
-    let (color, has_color) = paint_color(&actor.params);
+    let (color, has_color) = if actor.item_id == MOSA_SETTINGS_ITEM_ID {
+        ([1.0, 1.0, 1.0], false)
+    } else {
+        paint_color(&actor.params)?
+    };
     Ok(Placement {
         actor_id: actor.actor_id,
         item_id: actor.item_id,
@@ -580,7 +584,7 @@ fn hex_lower(input: &[u8]) -> Vec<u8> {
 
 fn scene_key(source_sha256: &[u8; 32]) -> [u8; 32] {
     let source_hex = hex_lower(source_sha256);
-    let prefix = b"{\"actorBinaryVersion\":2,\"actorCoordinateVersion\":\"actor-to-three-v1\",\"detourCoordinateVersion\":\"detour-to-three-v1\",\"exporterContractVersion\":1,\"navmeshBinaryVersion\":1,\"parserContractVersion\":1,\"sceneSchemaVersion\":1,\"sourceSha256\":\"";
+    let prefix = b"{\"actorBinaryVersion\":3,\"actorCoordinateVersion\":\"actor-to-three-v1\",\"detourCoordinateVersion\":\"detour-to-three-v1\",\"exporterContractVersion\":1,\"navmeshBinaryVersion\":1,\"parserContractVersion\":1,\"sceneSchemaVersion\":1,\"sourceSha256\":\"";
     let suffix = b"\"}";
     let mut contract = Vec::with_capacity(prefix.len() + source_hex.len() + suffix.len());
     contract.extend_from_slice(prefix);
@@ -713,7 +717,7 @@ pub fn compile(source: &[u8], limits: &Limits) -> Result<CompileOutput> {
 mod tests {
     use super::{
         Bounds, CustomParamValues, UGCA_HEADER_SIZE, UGCA_RECORD_STRIDE, ZERO, actor_binary_writer,
-        actor_rotation_to_three, compile, scene_key,
+        actor_rotation_to_three, compile, paint_color, scene_key,
     };
     use crate::binary::{ErrorCode, Writer};
     use crate::crypto::{seal_file, sha256_bytes};
@@ -740,11 +744,27 @@ mod tests {
     }
 
     #[test]
+    fn raw_dye_keeps_negative_hdr_and_signed_zero() {
+        let (color, has_color) = paint_color(&[-2.5, 1.0e20, -0.0]).expect("raw dye");
+        assert!(has_color);
+        assert_eq!(color[..2], [-2.5, f64::from(1.0e20_f32)]);
+        assert_eq!((color[2] as f32).to_bits(), (-0.0_f32).to_bits());
+        assert_eq!(paint_color(&[0.25]).expect("missing RGB"), ([1.0; 3], false));
+    }
+
+    #[test]
+    fn nonfinite_dye_is_rejected_instead_of_replaced_with_white() {
+        for value in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert!(paint_color(&[value, 1.0, 1.0]).is_err());
+        }
+    }
+
+    #[test]
     fn scene_key_matches_canonical_contract() {
         let digest = sha256_bytes(b"source");
         assert_eq!(
             scene_key(&digest),
-            sha256_bytes(b"{\"actorBinaryVersion\":2,\"actorCoordinateVersion\":\"actor-to-three-v1\",\"detourCoordinateVersion\":\"detour-to-three-v1\",\"exporterContractVersion\":1,\"navmeshBinaryVersion\":1,\"parserContractVersion\":1,\"sceneSchemaVersion\":1,\"sourceSha256\":\"41cf6794ba4200b839c53531555f0f3998df4cbb01a4d5cb0b94e3ca5e23947d\"}")
+            sha256_bytes(b"{\"actorBinaryVersion\":3,\"actorCoordinateVersion\":\"actor-to-three-v1\",\"detourCoordinateVersion\":\"detour-to-three-v1\",\"exporterContractVersion\":1,\"navmeshBinaryVersion\":1,\"parserContractVersion\":1,\"sceneSchemaVersion\":1,\"sourceSha256\":\"41cf6794ba4200b839c53531555f0f3998df4cbb01a4d5cb0b94e3ca5e23947d\"}")
         );
     }
 

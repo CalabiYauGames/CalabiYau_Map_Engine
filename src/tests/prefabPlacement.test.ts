@@ -52,7 +52,7 @@ function actor(id: string, transform: EditorTransform, itemId = 1): NewActorReco
     id,
     itemId,
     transform,
-    color: [255, 255, 255],
+    color: [1, 1, 1],
     params: [],
   };
 }
@@ -96,7 +96,7 @@ function compactEditorActor(cell: [number, number, number], itemId = 1) {
     itemId,
     actorId: 0,
     transform: compact(cell),
-    color: [255, 255, 255] as [number, number, number],
+    color: [1, 1, 1] as [number, number, number],
     params: [],
   };
 }

@@ -37,7 +37,7 @@ function blocks(): BlockBatch {
   return {
     kind: "blocks",
     cells: Uint16Array.of(3, 4, 5, 300, 7, 8),
-    colors: Uint8Array.of(255, 128, 0, 10, 20, 30),
+    colors: Float32Array.of(1, 0.5, 0, -2.5, 1.25, 65_536),
     itemIds: Uint16Array.of(1, 121),
     rotation: 2,
   };
@@ -47,7 +47,7 @@ function emptyBlocks(): BlockBatch {
   return {
     kind: "blocks",
     cells: new Uint16Array(0),
-    colors: new Uint8Array(0),
+    colors: new Float32Array(0),
     itemIds: new Uint16Array(0),
     rotation: 0,
   };
@@ -57,7 +57,7 @@ function plates(): PlateBatch {
   return {
     kind: "plates",
     positions: Float32Array.of(25, 12.5, 25, 75, 12.5, 25),
-    colors: Uint8Array.of(255, 255, 255, 0, 0, 0),
+    colors: Float32Array.of(1, 1, 1, 0, 0, 0),
     itemIds: Uint16Array.of(7, 10),
     scale: [1, 0.5, 0.25],
     rotation: [0, 90, 0],
@@ -69,7 +69,7 @@ function boxes(): BoxBatch {
     kind: "boxes",
     positions: Float32Array.of(100, 200, 300, -50, 25, 75),
     scales: Float32Array.of(1, 2, 3, 0.25, 0.5, 0.75),
-    colors: Uint8Array.of(1, 2, 3, 250, 128, 64),
+    colors: Float32Array.of(1, 2, 3, 250, 128, 64),
     itemIds: Uint16Array.of(1, 134),
     rotation: [0, 0, 0],
   };
@@ -81,7 +81,7 @@ function orientedBoxes(): OrientedBoxBatch {
     positions: Float32Array.of(100, 200, 300, -50, 25, 75),
     scales: Float32Array.of(1, 2, 3, 0.25, 0.5, 0.75),
     rotations: Float32Array.of(10, 20, 30, -35, 80, -15),
-    colors: Uint8Array.of(1, 2, 3, 250, 128, 64),
+    colors: Float32Array.of(1, 2, 3, 250, 128, 64),
     itemIds: Uint16Array.of(7, 134),
   };
 }
@@ -91,7 +91,7 @@ function axisAlignedBoxes(): AxisAlignedBatch {
     kind: "axis-aligned",
     positions: Float32Array.of(100, 200, 300, -50, 25, 75),
     scales: Uint8Array.of(1, 2, 3, 4, 5, 255),
-    colors: Uint8Array.of(1, 2, 3, 250, 128, 64),
+    colors: Float32Array.of(1, 2, 3, 250, 128, 64),
     itemIds: Uint16Array.of(63, 5),
   };
 }
@@ -100,7 +100,7 @@ function compact(
   cell: [number, number, number],
   itemId = 1,
   actorId?: number,
-  color: [number, number, number] | null = [255, 255, 255],
+  color: [number, number, number] | null = [1, 1, 1],
 ): ActorSpec {
   return {
     transform: { mode: 1, cell, rotationIndex: 0 },
@@ -228,7 +228,7 @@ describe("protected UGC WASM pack", () => {
     const navmesh = compiled.loadedScene.navmesh!;
 
     expect(compiled.importedMap.sourceSha256).toBe("1695b4357a98f0526f3e4e870efb44583347460f1016ed53729862e3e064feb0");
-    expect(compiled.importedMap.sceneKey).toBe("93b93b985c2e08b7aea1be5c10adb56254087e037a1e665b534160ce9bdea139");
+    expect(compiled.importedMap.sceneKey).toBe("2473ad2faa2c05126449751f916a238ad7ac7065b13a216b797ff7bd818470b9");
     expect(compiled.sourceBytes).toBe(bytes);
     expect(manifest.mapName).toBe("UGCMap");
     expect(manifest.fileVersion).toBe(7);
@@ -258,10 +258,10 @@ describe("protected UGC WASM pack", () => {
 
     expect(written).toMatchObject({ actorCount: 2, mapSize: 2, gameMode: 13, fileVersion: 7 });
     expectVector(first.position, [-3.5, 5, -4.5]);
-    expectVector(first.color, [1, 128 / 255, 0]);
+    expectVector(first.color, [1, 0.5, 0]);
     expect(first).toMatchObject({ itemId: 1, actorId: 0, transformMode: 1, hasColor: true });
     expectVector(second.position, [-300.5, 8, -7.5]);
-    expectVector(second.color, [10 / 255, 20 / 255, 30 / 255]);
+    expectVector(second.color, [-2.5, 1.25, 65_536]);
     expect(second.itemId).toBe(121);
   });
 
@@ -352,7 +352,7 @@ describe("protected UGC WASM pack", () => {
     expectVector(record.position, [-2.1, 4.1, -3.075]);
     expectVector(record.scale, [0.4, 0.2, 0.15]);
     expectVector(record.quaternion, [0, 0, 0, 1]);
-    expectVector(record.color, [...plan.dyes].map((channel) => channel / 255));
+    expectVector(record.color, [...plan.dyes]);
   });
 
   it("writes a distinct free rotation for every oriented box", () => {
@@ -429,9 +429,40 @@ describe("protected UGC WASM pack", () => {
     expect(compiled.loadedScene.manifest.customParams).toEqual([{ index: 0, values: [9] }]);
   });
 
+  it("round-trips raw fractional, negative and HDR ActorSpec dye", () => {
+    const color: [number, number, number] = [-3.5, 0.1, 1e20];
+    const source = pack.build({
+      target: "blank",
+      actors: [compact([0, 0, 0], 1, 17, color)],
+      options: OPTIONS,
+    });
+    const record = readActorRecord(pack.compile(source.bytes, "raw dye").loadedScene.actors, 0);
+    expect(record.hasColor).toBe(true);
+    expect(record.color).toEqual(color.map(Math.fround));
+  });
+
+  it.each([
+    [0x8000_0000],
+    [0x8000_0000, 0x3eaa_aaab, 0x4b80_0001, 0x8000_0000, 0x7fc0_1234, 0xff80_0000],
+  ])("keeps native parameter words byte-exact through a transform-only save: %j", (...rawParamBits) => {
+    const actor: ActorSpec = { ...compact([0, 0, 0], 1, 17, null), rawParamBits };
+    const source = pack.build({ target: "blank", actors: [actor], options: OPTIONS });
+    const untouched = pack.build({ target: "edit", sourceBytes: source.bytes, plan: {} });
+    expect(untouched.bytes).toEqual(source.bytes);
+    const transform = { mode: 1 as const, cell: [7, 8, 9] as [number, number, number], rotationIndex: 2 };
+    const moved = pack.build({
+      target: "edit",
+      sourceBytes: source.bytes,
+      plan: { edited: [{ index: 0, transform }] },
+    });
+    const expected = pack.build({ target: "blank", actors: [{ ...actor, transform }], options: OPTIONS });
+    expect(moved.bytes).toEqual(expected.bytes);
+    expect(moved.repairedCount).toBe(0);
+  });
+
   it("round-trips Unicode options, actor parameters, and both link kinds", () => {
     const actors = [
-      compact([0, 0, 0], 112, 10, [255, 0, 128]),
+      compact([0, 0, 0], 112, 10, [1, 0, 0.5]),
       compact([1, 0, 0], 113, 11, null),
       compact([2, 0, 0], 137, 20, null),
       compact([3, 0, 0], 136, 21, null),
@@ -489,7 +520,7 @@ describe("protected UGC WASM pack", () => {
     const edited = pack.build({
       target: "edit",
       sourceBytes: replay.bytes,
-      plan: { edited: [{ index: 0, color: [12, 34, 56] }] },
+      plan: { edited: [{ index: 0, color: [-2.5, 0.125, 1_000_000] }] },
     });
     const reopened = pack.compile(edited.bytes, "reopened project").loadedScene;
     expect(reopened.manifest).toMatchObject({
@@ -501,7 +532,7 @@ describe("protected UGC WASM pack", () => {
       customParams: [{ index: 0, values: [7.5] }],
     });
     expect(readActorRecord(reopened.actors, 1)).toEqual(readActorRecord(source.actors, 1));
-    expectVector(readActorRecord(reopened.actors, 0).color, [12 / 255, 34 / 255, 56 / 255]);
+    expectVector(readActorRecord(reopened.actors, 0).color, [-2.5, 0.125, 1_000_000]);
     expect(pack.compile(original.bytes, "native import").loadedScene.manifest).toEqual(source.manifest);
   });
 
@@ -539,7 +570,7 @@ describe("protected UGC WASM pack", () => {
     const plan: EditPlan = {
       deleted: [0],
       edited: [
-        { index: 1, transform: { mode: 1, cell: [40, 41, 42], rotationIndex: 3 }, color: [0, 128, 255], params: [42] },
+        { index: 1, transform: { mode: 1, cell: [40, 41, 42], rotationIndex: 3 }, color: [-1.5, 0.125, 128], params: [42] },
         { index: 2, transform: { mode: 2, location: [100, 200, 300], scale: [2, 4, 6], rotation: [0, 45, 0] }, itemId: 121 },
       ],
       added: [compact([9, 9, 9], 63, 30, [1, 2, 3])],
@@ -572,7 +603,7 @@ describe("protected UGC WASM pack", () => {
       links: { pairs: [], groups: [{ main: 20, children: [21] }] },
     });
     expectVector(repainted.position, [-40.5, 42, -41.5]);
-    expectVector(repainted.color, [0, 128 / 255, 1]);
+    expectVector(repainted.color, [-1.5, 0.125, 128]);
     expect(repainted).toMatchObject({ actorId: 11, itemId: 10, transformMode: 1 });
     expectVector(transformed.position, [-1, 3, -2]);
     expectVector(transformed.scale, [2, 6, 4]);

@@ -9,7 +9,7 @@ use crate::writer::{
 };
 
 const MAGIC: &[u8; 4] = b"UGCW";
-const VERSION: u16 = 3;
+const VERSION: u16 = 4;
 const HEADER_SIZE: usize = 12;
 const COMPILE_REQUEST: u8 = 0x01;
 const BLANK_BATCH_REQUEST: u8 = 0x02;
@@ -252,13 +252,13 @@ fn read_batches(reader: &mut Reader<'_>) -> Result<Vec<Batch>> {
         batches.push(match reader.read_u8()? {
             1 => Batch::Blocks(BlockBatch {
                 cells: read_u16_array(reader)?,
-                colors: read_u8_array(reader)?,
+                colors: read_f32_array(reader)?,
                 item_ids: read_u16_array(reader)?,
                 rotation: reader.read_f64()?,
             }),
             2 => Batch::Plates(PlateBatch {
                 positions: read_f32_array(reader)?,
-                colors: read_u8_array(reader)?,
+                colors: read_f32_array(reader)?,
                 item_ids: read_u16_array(reader)?,
                 scale: read_f64_3(reader)?,
                 rotation: read_f64_3(reader)?,
@@ -266,7 +266,7 @@ fn read_batches(reader: &mut Reader<'_>) -> Result<Vec<Batch>> {
             3 => Batch::Boxes(BoxBatch {
                 positions: read_f32_array(reader)?,
                 scales: read_f32_array(reader)?,
-                colors: read_u8_array(reader)?,
+                colors: read_f32_array(reader)?,
                 item_ids: read_u16_array(reader)?,
                 rotation: read_f64_3(reader)?,
             }),
@@ -274,13 +274,13 @@ fn read_batches(reader: &mut Reader<'_>) -> Result<Vec<Batch>> {
                 positions: read_f32_array(reader)?,
                 scales: read_f32_array(reader)?,
                 rotations: read_f32_array(reader)?,
-                colors: read_u8_array(reader)?,
+                colors: read_f32_array(reader)?,
                 item_ids: read_u16_array(reader)?,
             }),
             5 => Batch::AxisAligned(AxisAlignedBatch {
                 positions: read_f32_array(reader)?,
                 scales: read_u8_array(reader)?,
-                colors: read_u8_array(reader)?,
+                colors: read_f32_array(reader)?,
                 item_ids: read_u16_array(reader)?,
             }),
             kind => {

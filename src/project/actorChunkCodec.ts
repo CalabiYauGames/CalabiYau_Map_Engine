@@ -1,10 +1,11 @@
-// 中文：Actor 分块二进制编解码（V1 小端格式），含配额与结构校验。
+// 中文：Actor 分块二进制编解码（V2 小端格式），染色为原始线性 float32。
 import type { ActorRecord, ActorTransformCapabilities } from "./model";
+import { isFiniteFloat32 } from "../editor/linearColor";
 
 // 中文：分块魔数，刻意与旧版 JSON 原型区分，避免误读。
 /** `CYACTR\0\n`: deliberately impossible to confuse with the former JSON prototype. */
 export const ACTOR_CHUNK_MAGIC = Uint8Array.of(0x43, 0x59, 0x41, 0x43, 0x54, 0x52, 0x00, 0x0a);
-export const ACTOR_CHUNK_BINARY_VERSION = 1 as const;
+export const ACTOR_CHUNK_BINARY_VERSION = 2 as const;
 export const ACTOR_CHUNK_HEADER_BYTES = 20 as const;
 export const ACTOR_CHUNK_MAX_ID_UTF8_BYTES = 1_024 as const;
 
@@ -42,7 +43,7 @@ export interface ActorChunkCodecLimits {
 }
 
 export interface DecodedActorChunk {
-  readonly version: typeof ACTOR_CHUNK_BINARY_VERSION;
+  readonly version: 1 | typeof ACTOR_CHUNK_BINARY_VERSION;
   readonly chunkIndex: number;
   readonly actors: readonly ActorRecord[];
 }
@@ -141,6 +142,12 @@ class Writer {
     this.offset += 8;
   }
 
+  f32(value: number): void {
+    this.reserve(4);
+    this.view.setFloat32(this.offset, value, true);
+    this.offset += 4;
+  }
+
   raw(value: Uint8Array): void {
     this.reserve(value.byteLength);
     this.bytes.set(value, this.offset);
@@ -193,6 +200,12 @@ class Reader {
 
   f64(field: string): number {
     return finite(this.view.getFloat64(this.take(8, field), true), field);
+  }
+
+  f32(field: string): number {
+    const value = this.view.getFloat32(this.take(4, field), true);
+    if (!Number.isFinite(value)) malformed(`${field} must be finite.`);
+    return value;
   }
 
   raw(length: number, field: string): Uint8Array {
@@ -282,8 +295,8 @@ function encodeActor(writer: Writer, actor: ActorRecord, index: number, limits: 
     writer.u8(COLOR_FLAG_PRESENT);
     for (let colorIndex = 0; colorIndex < 3; colorIndex += 1) {
       const part = actor.color[colorIndex];
-      if (!Number.isInteger(part) || part < 0 || part > 255) malformed(`${field}.color[${colorIndex}] must be a byte.`);
-      writer.u8(part);
+      if (!isFiniteFloat32(part)) malformed(`${field}.color[${colorIndex}] must be finite float32.`);
+      writer.f32(part);
     }
   }
 
@@ -299,7 +312,7 @@ function readVector3(reader: Reader, field: string): [number, number, number] {
   return [reader.f64(`${field}[0]`), reader.f64(`${field}[1]`), reader.f64(`${field}[2]`)];
 }
 
-function decodeActor(reader: Reader, index: number, limits: Required<ActorChunkCodecLimits>): ActorRecord {
+function decodeActor(reader: Reader, index: number, limits: Required<ActorChunkCodecLimits>, version: 1 | 2): ActorRecord {
   const field = `actors[${index}]`;
   const id = decodeId(reader, `${field}.id`, limits.maxIdUtf8Bytes);
   const actorFlags = reader.u8(`${field}.flags`);
@@ -334,9 +347,12 @@ function decodeActor(reader: Reader, index: number, limits: Required<ActorChunkC
 
   const colorFlags = reader.u8(`${field}.color flags`);
   if ((colorFlags & ~COLOR_FLAGS_KNOWN) !== 0) malformed(`${field}.color flags contain reserved bits.`);
+  const colorChannel = (axis: number): number => version === 1
+    ? Math.fround(reader.u8(`${field}.color[${axis}]`) / 255)
+    : reader.f32(`${field}.color[${axis}]`);
   const color: [number, number, number] | null = (colorFlags & COLOR_FLAG_PRESENT) === 0
     ? null
-    : [reader.u8(`${field}.color[0]`), reader.u8(`${field}.color[1]`), reader.u8(`${field}.color[2]`)];
+    : [colorChannel(0), colorChannel(1), colorChannel(2)];
   const paramCount = reader.u32(`${field}.params count`);
   if (paramCount > limits.maxParamsPerActor) quota(`${field}.params exceeds its count quota.`);
   if (paramCount > Math.floor(reader.remaining / 8)) malformed(`${field}.params count exceeds the remaining chunk length.`);
@@ -354,8 +370,8 @@ function decodeActor(reader: Reader, index: number, limits: Required<ActorChunkC
   };
 }
 
-// 中文：输出确定性的小端 V1 Actor 分块字节。
-/** Encode a deterministic, little-endian V1 Actor chunk. */
+// 中文：输出确定性的小端 V2 Actor 分块字节。
+/** Always encode the current little-endian Actor chunk format. */
 export function encodeActorChunk(
   chunkIndex: number,
   actors: readonly ActorRecord[],
@@ -378,12 +394,12 @@ export function encodeActorChunk(
   return writer.finish();
 }
 
-// 中文：只接受精确的 V1 二进制语法，旧 JSON 字节会被拒绝。
-/** Decode only the exact V1 binary grammar; legacy JSON bytes are intentionally not accepted. */
+/** Legacy RGB8 is accepted only when its enclosing schema explicitly selects V1. */
 export function decodeActorChunk(
   bytes: Uint8Array,
   expectedChunkIndex: number,
   rawLimits: ActorChunkCodecLimits,
+  expectedVersion: 1 | 2 = ACTOR_CHUNK_BINARY_VERSION,
 ): DecodedActorChunk {
   const limits = validateLimits(rawLimits);
   if (!(bytes instanceof Uint8Array)) malformed("Actor chunk must be bytes.");
@@ -393,7 +409,9 @@ export function decodeActorChunk(
   const magic = reader.raw(ACTOR_CHUNK_MAGIC.byteLength, "magic");
   if (!ACTOR_CHUNK_MAGIC.every((value, index) => magic[index] === value)) malformed("Actor chunk magic is invalid.");
   const version = reader.u16("schema version");
-  if (version !== ACTOR_CHUNK_BINARY_VERSION) malformed(`Actor chunk binary schema ${version} is unsupported.`);
+  if ((expectedVersion !== 1 && expectedVersion !== 2) || version !== expectedVersion) {
+    malformed(`Actor chunk binary schema ${version} does not match expected schema ${expectedVersion}.`);
+  }
   const headerFlags = reader.u16("header flags");
   if (headerFlags !== 0) malformed("Actor chunk header contains reserved flags.");
   const chunkIndex = reader.u32("chunk index");
@@ -403,7 +421,11 @@ export function decodeActorChunk(
   if (actorCount > Math.floor(reader.remaining / MIN_ACTOR_RECORD_BYTES)) {
     malformed("Actor chunk Actor count exceeds the remaining chunk length.");
   }
-  const actors = Array.from({ length: actorCount }, (_, index) => decodeActor(reader, index, limits));
+  const actors = Array.from({ length: actorCount }, (_, index) => decodeActor(reader, index, limits, expectedVersion));
   if (reader.remaining !== 0) malformed(`Actor chunk has ${reader.remaining} trailing byte(s).`);
-  return { version: ACTOR_CHUNK_BINARY_VERSION, chunkIndex, actors };
+  const colorGrowth = version === 1 ? actors.reduce((total, actor) => total + (actor.color === null ? 0 : 9), 0) : 0;
+  if (bytes.byteLength + colorGrowth > limits.maxBytes) {
+    quota("Migrated Actor chunk exceeds its byte quota.");
+  }
+  return { version: expectedVersion, chunkIndex, actors };
 }

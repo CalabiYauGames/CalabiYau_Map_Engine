@@ -23,6 +23,8 @@ export interface TextureLibrary {
    * scene exists. Paths whose texture ships no average are simply absent.
    */
   averageByPath: Map<string, [number, number, number]>;
+  /** Linear alpha averages, independent of RGB texture color space. */
+  averageAlphaByPath?: Map<string, number>;
   /** Formats not shared by every selectable GPU policy. */
   unsupportedFormats: string[];
 }
@@ -64,12 +66,16 @@ export async function loadTextureLibrary(
     const available = switchSafeFormats(gpuPreference);
     const byPath = new Map<string, Texture>();
     const averageByPath = new Map<string, [number, number, number]>();
+    const averageAlphaByPath = new Map<string, number>();
     const unsupported = new Set<string>();
     for (const entry of index.textures) {
       // Before the upload, and independent of it: a base colour is data the
       // solver reads, so an unsampleable format still gives up its average.
       const average = averageOf(entry);
       if (average) averageByPath.set(entry.path, average);
+      if (Array.isArray(entry.average) && Number.isFinite(entry.average[3])) {
+        averageAlphaByPath.set(entry.path, Math.max(0, Math.min(1, entry.average[3] / 255)));
+      }
       const texture = textureFrom(entry, payload, available);
       if (!texture) {
         unsupported.add(entry.pixelFormat);
@@ -77,7 +83,7 @@ export async function loadTextureLibrary(
       }
       byPath.set(entry.path, texture);
     }
-    return loaded({ byPath, averageByPath, unsupportedFormats: [...unsupported] });
+    return loaded({ byPath, averageByPath, averageAlphaByPath, unsupportedFormats: [...unsupported] });
   } catch (error) {
     if (isAbort(error)) throw error;
     return failureFrom(error, "贴图库");

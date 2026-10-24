@@ -14,7 +14,7 @@ export const APPROVED_E2E_SUITES = Object.freeze({
   boot: ["game-render.mjs"],
   settings: ["environment-preview.mjs"],
   pointer: ["brush-system.mjs"],
-  gpu: ["game-render.mjs"],
+  gpu: ["game-render.mjs", "ugc-material.mjs"],
   compile: ["game-render.mjs"],
   image: ["generator-save.mjs"],
   model: ["generator-save.mjs"],
@@ -25,7 +25,7 @@ export const APPROVED_E2E_SUITES = Object.freeze({
   camera: ["workspace-camera.mjs"],
   autosave: ["autosave.mjs"],
   environment: ["environment-preview.mjs"],
-  render: ["game-render.mjs"],
+  render: ["game-render.mjs", "ugc-material.mjs"],
   sheet: ["item-icons.mjs"],
   editor: ["brush-system.mjs", "transformer.mjs"],
   brush: ["brush-system.mjs"],
@@ -33,11 +33,11 @@ export const APPROVED_E2E_SUITES = Object.freeze({
   volumes: ["volume-blocks.mjs"],
   "voxel-stress": ["voxel-stress.mjs"],
   icons: ["item-icons.mjs"],
-  game: ["game-render.mjs"],
+  game: ["game-render.mjs", "ugc-material.mjs"],
   shortcuts: ["shortcut-ui.mjs"],
   "character-silhouette": ["character-silhouette.mjs"],
   "preview-bloom": ["preview-bloom.mjs"],
-  project: ["project-authoring.mjs"],
+  project: ["project-authoring.mjs", "legacy-project.mjs"],
 });
 
 function fail(message) {

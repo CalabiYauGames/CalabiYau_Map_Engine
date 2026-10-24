@@ -54,7 +54,7 @@ import {
 } from "./ugcpTypes";
 
 export const PROJECT_UGCP_PARAMETER_SCHEMA_ID = "calabiyau.actor-state-v1" as const;
-export const PROJECT_UGCP_PARAMETER_SCHEMA_VERSION = 1 as const;
+export const PROJECT_UGCP_PARAMETER_SCHEMA_VERSION = 2 as const;
 export const PROJECT_UGCP_PAIR_LINK_FEATURE_ID = "calabiyau.native-pair-v1" as const;
 export const PROJECT_UGCP_GROUP_LINK_FEATURE_ID = "calabiyau.native-group-v1" as const;
 
@@ -152,7 +152,7 @@ function actorParameters(
       key: "color",
       value: {
         type: "color",
-        value: [actor.color[0] / 255, actor.color[1] / 255, actor.color[2] / 255, 1],
+        value: [actor.color[0], actor.color[1], actor.color[2], 1],
       },
     });
   }
@@ -503,18 +503,31 @@ function placeholderProjectTemplate(definition: PrefabDefinition): UgcpProjectTe
   return { rootId, pivot: vector(definition.objectTemplate.origin), objects };
 }
 
+function hasCurrentCanonicalTemplate(bytes: Uint8Array): boolean {
+  try {
+    const content = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) as {
+      template?: { schemaVersion?: unknown };
+    } | null;
+    return content?.template?.schemaVersion === UGCP_TEMPLATE_SCHEMA_VERSION;
+  } catch {
+    return false;
+  }
+}
+
 /** Build the exact immutable state expected by the existing conflict planner. */
 export function projectUgcpImportState(model: ProjectModel): UgcpImportState {
   const definitions: UgcpImportedDefinition[] = model.prefabDefinitions.flatMap((definition) => {
     const exchange = definition.exchange;
     if (!exchange) return [];
-    const canonicalCurrent = exchange.canonicalContentRevision === definition.contentRevision;
+    const canonicalBytes = exchange.canonicalContentRevision === definition.contentRevision
+      ? base64ToBytes(exchange.canonicalBytesBase64) : new Uint8Array();
+    const canonicalCurrent = hasCurrentCanonicalTemplate(canonicalBytes);
     return [{
       id: definition.id,
       lineageId: exchange.lineageId,
       name: definition.name,
       canonicalDigest: canonicalCurrent ? exchange.canonicalDigest : STALE_CANONICAL_DIGEST,
-      canonicalBytes: canonicalCurrent ? base64ToBytes(exchange.canonicalBytesBase64) : new Uint8Array(),
+      canonicalBytes: canonicalCurrent ? canonicalBytes : new Uint8Array(),
       template: placeholderProjectTemplate(definition),
     }];
   });
@@ -556,12 +569,10 @@ function decodedParameters(member: UgcpProjectTemplateMember): {
         throw new UgcpError("INVALID_REMAP", "UGCP Actor color 无效或重复。\n");
       }
       const rgba = parameter.value.value;
-      const byteValues = rgba.slice(0, 3).map((value) => Math.round(value * 255));
-      if (rgba[3] !== 1
-        || rgba.slice(0, 3).some((value, index) => Math.abs(value * 255 - byteValues[index]) > 1e-7)) {
-        throw new UgcpError("INVALID_REMAP", "UGCP Actor color 无法无损映射到项目 RGB8。\n");
+      if (rgba[3] !== 1) {
+        throw new UgcpError("INVALID_REMAP", "UGCP Actor color 必须使用不透明 alpha。\n");
       }
-      color = byteValues as [number, number, number];
+      color = [Math.fround(rgba[0]), Math.fround(rgba[1]), Math.fround(rgba[2])];
       continue;
     }
     if (parameter.key === "object-id") {

@@ -97,6 +97,7 @@ import {
   type TransformAxis,
 } from "./actors";
 import type { Quaternion, Vector3 } from "./transform";
+import { linearRgb } from "./linearColor";
 import {
   cloneRegionSelection,
   regionSelectionsEqual,
@@ -163,7 +164,7 @@ export class SourceActors {
   /**
    * Each record's parameters past the dye, by index.
    *
-   * From the manifest rather than the `UGCA/2` buffer, which has room for the
+   * From the manifest rather than the `UGCA/3` buffer, which has room for the
    * dye and nothing else. Sparse: only the actors of the 16 items that expose a
    * custom property are in here at all.
    */
@@ -407,7 +408,7 @@ function cloneProjectedActor(actor: ProjectedActorSpec, id: number): EditorActor
     ...actor,
     id,
     transform: cloneProjectedTransform(actor.transform),
-    color: actor.color === null ? null : [...actor.color],
+    color: actor.color === null ? null : linearRgb(actor.color),
     params: [...actor.params],
   };
 }
@@ -1824,7 +1825,7 @@ export class EditorModel {
       placed = this.put(draft, {
         itemId: request.itemId,
         actorId: 0,
-        color: request.color === null ? null : [...request.color],
+        color: request.color === null ? null : linearRgb(request.color),
         params: [...(request.params ?? [])],
         transform: placedTransform(request.transformMode ?? 1, request.cell, request.rotationIndex),
       });
@@ -1865,7 +1866,7 @@ export class EditorModel {
       const spawn = (request: PlacementRequest): number | null => this.put(draft, {
         itemId: request.itemId,
         actorId: draft.allocateActorId(),
-        color: request.color === null ? null : [...request.color],
+        color: request.color === null ? null : linearRgb(request.color),
         params: [...(request.params ?? [])],
         transform: placedTransform(request.transformMode ?? 1, request.cell, request.rotationIndex),
       });
@@ -1971,7 +1972,7 @@ export class EditorModel {
     const actors = uniqueCells.map((cell): NewActor => ({
       itemId: request.itemId,
       actorId: 0,
-      color: request.color === null ? null : [...request.color],
+      color: request.color === null ? null : linearRgb(request.color),
       params: [...(request.params ?? [])],
       transform: placedTransform(request.transformMode ?? 1, cell, request.rotationIndex),
     }));
@@ -2018,7 +2019,7 @@ export class EditorModel {
       actors.push({
         itemId: request.itemId,
         actorId: 0,
-        color: request.color === null ? null : [...request.color],
+        color: request.color === null ? null : linearRgb(request.color),
         params: [...(request.params ?? [])],
         transform: placedTransform(request.transformMode ?? 1, cell, request.rotationIndex),
       });
@@ -2306,6 +2307,7 @@ export class EditorModel {
   }
 
   paint(ids: number[], color: [number, number, number]): boolean {
+    const dye = linearRgb(color);
     const paintable = ids.filter((id) => {
       const actor = this.actor(id);
       return actor !== null && (this.paintableItemIds === null || this.paintableItemIds.has(actor.itemId));
@@ -2313,7 +2315,7 @@ export class EditorModel {
     return this.transaction(paintable.length > 1 ? `涂装 ${paintable.length} 个` : "涂装", (draft) => {
       for (const id of paintable) {
         const actor = draft.get(id);
-        if (actor && !colorsEqual(actor.color, color)) draft.set(id, { ...actor, color: [...color] });
+        if (actor && !colorsEqual(actor.color, dye)) draft.set(id, { ...actor, color: [...dye] });
       }
     });
   }

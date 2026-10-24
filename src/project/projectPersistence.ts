@@ -45,13 +45,14 @@ import {
   type UgcpPackageReceipt,
   type UgcpProvenance,
 } from "./ugcpTypes";
-import { CUGC_SCHEMA_VERSION } from "./versionRegistry";
+import { CUGC_SCHEMA_VERSION, LEGACY_CUGC_SCHEMA_VERSION } from "./versionRegistry";
 import { encodeCugc } from "./cugc";
+import { isLinearRgb, linearRgb } from "../editor/linearColor";
 
 export const PROJECT_PERSISTENCE_FORMAT = "calabiyau-project" as const;
 export const PROJECT_PERSISTENCE_SCHEMA_VERSION = CUGC_SCHEMA_VERSION;
 export const PROJECT_ACTOR_CHUNK_SCHEMA_VERSION = ACTOR_CHUNK_BINARY_VERSION;
-export const PROJECT_PREFAB_SCHEMA_VERSION = 1 as const;
+export const PROJECT_PREFAB_SCHEMA_VERSION = 2 as const;
 
 export interface ProjectPersistenceLimits {
   readonly maxActors: number;
@@ -160,6 +161,7 @@ export interface EditableRestoredProject {
   readonly editPlanChain: readonly EditPlan[];
   readonly nativeBaseline: OpaqueNativeBaseline;
   readonly raw: ProjectPersistenceRawAccess;
+  readonly migration?: ProjectSchemaMigration;
 }
 
 export interface ReadOnlyRestoredProject {
@@ -172,6 +174,12 @@ export interface ReadOnlyRestoredProject {
   readonly editPlanChain: readonly EditPlan[] | null;
   readonly nativeBaseline: OpaqueNativeBaseline;
   readonly raw: ProjectPersistenceRawAccess;
+  readonly migration?: ProjectSchemaMigration;
+}
+
+export interface ProjectSchemaMigration {
+  readonly fromSchemaVersion: typeof LEGACY_CUGC_SCHEMA_VERSION;
+  readonly toSchemaVersion: typeof CUGC_SCHEMA_VERSION;
 }
 
 export type RestoredCugcProject = EditableRestoredProject | ReadOnlyRestoredProject;
@@ -304,17 +312,23 @@ function parseCapabilities(value: unknown, path: string): ActorTransformCapabili
   };
 }
 
-function parseColor(value: unknown, path: string): [number, number, number] | null {
+function parseColor(value: unknown, path: string, legacy = false): [number, number, number] | null {
   if (value === null) return null;
-  if (!Array.isArray(value) || value.length !== 3) fail("PROJECT_PERSISTENCE_MALFORMED", `${path} must be RGB or null.`);
-  return [
-    integer(value[0], `${path}[0]`, 0, 255),
-    integer(value[1], `${path}[1]`, 0, 255),
-    integer(value[2], `${path}[2]`, 0, 255),
-  ];
+  if (legacy) {
+    if (!Array.isArray(value) || value.length !== 3) {
+      fail("PROJECT_PERSISTENCE_MALFORMED", `${path} must be RGB8 or null.`);
+    }
+    return [
+      Math.fround(integer(value[0], `${path}[0]`, 0, 255) / 255),
+      Math.fround(integer(value[1], `${path}[1]`, 0, 255) / 255),
+      Math.fround(integer(value[2], `${path}[2]`, 0, 255) / 255),
+    ];
+  }
+  if (!isLinearRgb(value)) fail("PROJECT_PERSISTENCE_MALFORMED", `${path} must be finite float32 RGB or null.`);
+  return linearRgb(value);
 }
 
-function parseActor(value: unknown, path: string, limits: ProjectPersistenceLimits): ActorRecord {
+function parseActor(value: unknown, path: string, limits: ProjectPersistenceLimits, legacy = false): ActorRecord {
   const input = object(value, path);
   exactKeys(input, path, ["id", "itemId", "actorId", "transform", "color", "params", "capabilities"], ["nativeId"]);
   return {
@@ -323,7 +337,7 @@ function parseActor(value: unknown, path: string, limits: ProjectPersistenceLimi
     itemId: integer(input.itemId, `${path}.itemId`),
     actorId: integer(input.actorId, `${path}.actorId`),
     transform: parseEditorTransform(input.transform, `${path}.transform`),
-    color: parseColor(input.color, `${path}.color`),
+    color: parseColor(input.color, `${path}.color`, legacy),
     params: numericArray(input.params, `${path}.params`, limits.maxParamsPerActor),
     capabilities: parseCapabilities(input.capabilities, `${path}.capabilities`),
   };
@@ -475,13 +489,13 @@ function sha256Digest(value: unknown, path: string): string {
 function parseUgcpExporter(value: unknown, path: string): UgcpExporterIdentity {
   const input = object(value, path);
   exactKeys(input, path, ["productVersion", "packageVersion", "ugcpSchemaVersion"], ["commit"]);
-  if (input.ugcpSchemaVersion !== UGCP_SCHEMA_VERSION) {
+  if (input.ugcpSchemaVersion !== 1 && input.ugcpSchemaVersion !== UGCP_SCHEMA_VERSION) {
     fail("PROJECT_PERSISTENCE_MALFORMED", `${path}.ugcpSchemaVersion is unsupported.`);
   }
   return {
     productVersion: string(input.productVersion, `${path}.productVersion`, 64),
     packageVersion: string(input.packageVersion, `${path}.packageVersion`, 64),
-    ugcpSchemaVersion: UGCP_SCHEMA_VERSION,
+    ugcpSchemaVersion: input.ugcpSchemaVersion,
     ...(Object.hasOwn(input, "commit") ? { commit: portableUgcpId(input.commit, `${path}.commit`) } : {}),
   };
 }
@@ -572,7 +586,7 @@ function parsePrefabUgcpExchange(value: unknown, path: string): PrefabUgcpExchan
   };
 }
 
-function parsePrefabDefinition(value: unknown, path: string, limits: ProjectPersistenceLimits): PrefabDefinition {
+function parsePrefabDefinition(value: unknown, path: string, limits: ProjectPersistenceLimits, legacy = false): PrefabDefinition {
   const input = object(value, path);
   exactKeys(input, path, ["id", "name", "contentRevision", "objectTemplate"], ["exchange"]);
   const template = object(input.objectTemplate, `${path}.objectTemplate`);
@@ -608,7 +622,7 @@ function parsePrefabDefinition(value: unknown, path: string, limits: ProjectPers
       name: string(template.name, `${path}.objectTemplate.name`, 1_024),
       memberActorIds: idArray(template.memberActorIds, `${path}.objectTemplate.memberActorIds`, false),
       origin: vector3(template.origin, `${path}.objectTemplate.origin`),
-      actors: template.actors.map((actor, index) => parseActor(actor, `${path}.objectTemplate.actors[${index}]`, limits)),
+      actors: template.actors.map((actor, index) => parseActor(actor, `${path}.objectTemplate.actors[${index}]`, limits, legacy)),
       links: parseLinks(template.links, `${path}.objectTemplate.links`),
       ...(templateObjects === undefined ? {} : { objects: templateObjects }),
       nestedDefinitionIds: idArray(template.nestedDefinitionIds, `${path}.objectTemplate.nestedDefinitionIds`),
@@ -660,7 +674,7 @@ function parseRawParamBits(value: unknown, path: string, limits: ProjectPersiste
   return value.map((part, index) => integer(part, `${path}[${index}]`, 0, 0xffff_ffff));
 }
 
-function parseActorSpec(value: unknown, path: string, limits: ProjectPersistenceLimits): ActorSpec {
+function parseActorSpec(value: unknown, path: string, limits: ProjectPersistenceLimits, legacy = false): ActorSpec {
   const input = object(value, path);
   exactKeys(input, path, ["transform", "itemId", "color"], ["actorId", "params", "rawParamBits"]);
   const hasRaw = Object.hasOwn(input, "rawParamBits");
@@ -671,20 +685,20 @@ function parseActorSpec(value: unknown, path: string, limits: ProjectPersistence
     transform: parseTransformSpec(input.transform, `${path}.transform`),
     itemId: integer(input.itemId, `${path}.itemId`, 0, 65_535),
     ...(Object.hasOwn(input, "actorId") ? { actorId: integer(input.actorId, `${path}.actorId`) } : {}),
-    color: parseColor(input.color, `${path}.color`),
+    color: parseColor(input.color, `${path}.color`, legacy),
     ...(Object.hasOwn(input, "params") ? { params: numericArray(input.params, `${path}.params`, limits.maxParamsPerActor) } : {}),
     ...(hasRaw ? { rawParamBits: parseRawParamBits(input.rawParamBits, `${path}.rawParamBits`, limits) } : {}),
   };
 }
 
-function parseActorEdit(value: unknown, path: string, limits: ProjectPersistenceLimits): ActorEditSpec {
+function parseActorEdit(value: unknown, path: string, limits: ProjectPersistenceLimits, legacy = false): ActorEditSpec {
   const input = object(value, path);
   exactKeys(input, path, ["index"], ["transform", "itemId", "actorId", "color", "params", "rawParamBits"]);
   const hasRaw = Object.hasOwn(input, "rawParamBits");
   if (hasRaw && (Object.hasOwn(input, "color") || Object.hasOwn(input, "params"))) {
     fail("PROJECT_PERSISTENCE_EDIT_PLAN_INVALID", `${path} rawParamBits is exclusive with color/params.`);
   }
-  const parsedColor = Object.hasOwn(input, "color") ? parseColor(input.color, `${path}.color`) : undefined;
+  const parsedColor = Object.hasOwn(input, "color") ? parseColor(input.color, `${path}.color`, legacy) : undefined;
   if (parsedColor === null) fail("PROJECT_PERSISTENCE_EDIT_PLAN_INVALID", `${path}.color cannot be null on an edit.`);
   return {
     index: integer(input.index, `${path}.index`),
@@ -723,7 +737,7 @@ function parseMapLinks(value: unknown, path: string): MapLinks {
   };
 }
 
-function parseEditPlan(value: unknown, path: string, limits: ProjectPersistenceLimits): EditPlan {
+function parseEditPlan(value: unknown, path: string, limits: ProjectPersistenceLimits, legacy = false): EditPlan {
   const input = object(value, path);
   exactKeys(input, path, [], ["deleted", "edited", "added", "header", "links"]);
   const deleted = Object.hasOwn(input, "deleted")
@@ -734,7 +748,7 @@ function parseEditPlan(value: unknown, path: string, limits: ProjectPersistenceL
   let edited: ActorEditSpec[] | undefined;
   if (Object.hasOwn(input, "edited")) {
     if (!Array.isArray(input.edited)) fail("PROJECT_PERSISTENCE_EDIT_PLAN_INVALID", `${path}.edited must be an array.`);
-    edited = input.edited.map((item, index) => parseActorEdit(item, `${path}.edited[${index}]`, limits));
+    edited = input.edited.map((item, index) => parseActorEdit(item, `${path}.edited[${index}]`, limits, legacy));
     if (new Set(edited.map((item) => item.index)).size !== edited.length) {
       fail("PROJECT_PERSISTENCE_EDIT_PLAN_INVALID", `${path}.edited contains duplicate indices.`);
     }
@@ -744,7 +758,7 @@ function parseEditPlan(value: unknown, path: string, limits: ProjectPersistenceL
     if (!Array.isArray(input.added) || input.added.length > limits.maxActors) {
       fail("PROJECT_PERSISTENCE_EDIT_PLAN_INVALID", `${path}.added exceeds quota.`);
     }
-    added = input.added.map((item, index) => parseActorSpec(item, `${path}.added[${index}]`, limits));
+    added = input.added.map((item, index) => parseActorSpec(item, `${path}.added[${index}]`, limits, legacy));
   }
   let header: EditPlan["header"];
   if (Object.hasOwn(input, "header")) {
@@ -771,14 +785,14 @@ function parseEditPlan(value: unknown, path: string, limits: ProjectPersistenceL
   };
 }
 
-function parseEditPlanChain(value: unknown, path: string, limits: ProjectPersistenceLimits): EditPlan[] {
+function parseEditPlanChain(value: unknown, path: string, limits: ProjectPersistenceLimits, legacy = false): EditPlan[] {
   if (!Array.isArray(value)) {
     fail("PROJECT_PERSISTENCE_EDIT_PLAN_INVALID", `${path} must be an array.`);
   }
   if (value.length > limits.maxEditPlanChain) {
     fail("PROJECT_PERSISTENCE_EDIT_PLAN_INVALID", `${path} exceeds its plan-count quota.`);
   }
-  return value.map((plan, index) => parseEditPlan(plan, `${path}[${index}]`, limits));
+  return value.map((plan, index) => parseEditPlan(plan, `${path}[${index}]`, limits, legacy));
 }
 
 function parseSemver(value: unknown): { value: string; major: number; minor: number; patch: number } {
@@ -794,7 +808,7 @@ function compareSchema(left: ReturnType<typeof parseSemver>, right: ReturnType<t
   return left.major - right.major || left.minor - right.minor || left.patch - right.patch;
 }
 
-function parseProjectRoot(value: unknown, limits: ProjectPersistenceLimits): ProjectJsonV1 {
+function parseProjectRoot(value: unknown, limits: ProjectPersistenceLimits, legacy = false): ProjectJsonV1 {
   const input = object(value, "project/project.json");
   exactKeys(input, "project/project.json", [
     "format", "schemaVersion", "project", "nativeBaseline", "actors", "sceneObjects", "prefabInstances", "links",
@@ -808,7 +822,8 @@ function parseProjectRoot(value: unknown, limits: ProjectPersistenceLimits): Pro
       "project/project.json must contain exactly one of editPlanChain or legacy editPlan.",
     );
   }
-  if (input.format !== PROJECT_PERSISTENCE_FORMAT || input.schemaVersion !== PROJECT_PERSISTENCE_SCHEMA_VERSION) {
+  const schemaVersion = legacy ? LEGACY_CUGC_SCHEMA_VERSION : PROJECT_PERSISTENCE_SCHEMA_VERSION;
+  if (input.format !== PROJECT_PERSISTENCE_FORMAT || input.schemaVersion !== schemaVersion) {
     fail("PROJECT_PERSISTENCE_SCHEMA_UNSUPPORTED", "Project DTO format/schema is unsupported for editing.");
   }
   const actors = object(input.actors, "project/project.json.actors");
@@ -829,10 +844,14 @@ function parseProjectRoot(value: unknown, limits: ProjectPersistenceLimits): Pro
   if (!Array.isArray(input.sceneObjects) || !Array.isArray(input.prefabInstances)) {
     fail("PROJECT_PERSISTENCE_MALFORMED", "Project Object/Prefab instance arrays are malformed.");
   }
+  const project = parseProject(input.project, "project/project.json.project");
+  if (project.cugcSchemaVersion !== schemaVersion) {
+    fail("PROJECT_PERSISTENCE_SCHEMA_UNSUPPORTED", "Project metadata schema disagrees with its persistence DTO.");
+  }
   return {
     format: PROJECT_PERSISTENCE_FORMAT,
     schemaVersion: PROJECT_PERSISTENCE_SCHEMA_VERSION,
-    project: parseProject(input.project, "project/project.json.project"),
+    project: legacy ? { ...project, cugcSchemaVersion: PROJECT_PERSISTENCE_SCHEMA_VERSION } : project,
     nativeBaseline: parseNativeBaseline(input.nativeBaseline, "project/project.json.nativeBaseline"),
     actors: { actorCount: integer(actors.actorCount, "project/project.json.actors.actorCount"), chunks },
     sceneObjects: input.sceneObjects.map((item, index) => parseSceneObject(item, `project/project.json.sceneObjects[${index}]`)),
@@ -844,8 +863,8 @@ function parseProjectRoot(value: unknown, limits: ProjectPersistenceLimits): Pro
       definitionCount: integer(prefabs.definitionCount, "project/project.json.prefabDefinitions.definitionCount"),
     },
     editPlanChain: hasPlanChain
-      ? parseEditPlanChain(input.editPlanChain, "project/project.json.editPlanChain", limits)
-      : [parseEditPlan(input.editPlan, "project/project.json.editPlan", limits)],
+      ? parseEditPlanChain(input.editPlanChain, "project/project.json.editPlanChain", limits, legacy)
+      : [parseEditPlan(input.editPlan, "project/project.json.editPlan", limits, legacy)],
   };
 }
 
@@ -854,13 +873,14 @@ function parseActorChunk(
   index: number,
   limits: ProjectPersistenceLimits,
   maxActors = limits.maxActorsPerChunk,
+  version: 1 | 2 = ACTOR_CHUNK_BINARY_VERSION,
 ): readonly ActorRecord[] {
   try {
     const decoded = decodeActorChunk(bytes, index, {
       maxActors,
       maxBytes: limits.maxActorChunkBytes,
       maxParamsPerActor: limits.maxParamsPerActor,
-    });
+    }, version);
     // Keep persistence-layer field validation authoritative in addition to the byte grammar.
     return decoded.actors.map((actor, actorIndex) =>
       parseActor(actor, `actorChunks[${index}].actors[${actorIndex}]`, limits));
@@ -876,15 +896,15 @@ function parseActorChunk(
   }
 }
 
-function parsePrefabRoot(value: unknown, limits: ProjectPersistenceLimits): PrefabDefinitionsJsonV1 {
+function parsePrefabRoot(value: unknown, limits: ProjectPersistenceLimits, legacy = false): PrefabDefinitionsJsonV1 {
   const input = object(value, "prefabs/definitions.json");
   exactKeys(input, "prefabs/definitions.json", ["schemaVersion", "definitions"]);
-  if (input.schemaVersion !== PROJECT_PREFAB_SCHEMA_VERSION || !Array.isArray(input.definitions)) {
+  if (input.schemaVersion !== (legacy ? 1 : PROJECT_PREFAB_SCHEMA_VERSION) || !Array.isArray(input.definitions)) {
     fail("PROJECT_PERSISTENCE_MALFORMED", "Prefab definitions header is invalid.");
   }
   if (input.definitions.length > limits.maxPrefabDefinitions) fail("PROJECT_PERSISTENCE_ACTOR_QUOTA", "Prefab definition quota exceeded.");
   const definitions = input.definitions.map((definition, index) =>
-    parsePrefabDefinition(definition, `prefabs/definitions.json.definitions[${index}]`, limits));
+    parsePrefabDefinition(definition, `prefabs/definitions.json.definitions[${index}]`, limits, legacy));
   const prefabActors = definitions.reduce((count, definition) => count + definition.objectTemplate.actors.length, 0);
   if (prefabActors > limits.maxPrefabActors) fail("PROJECT_PERSISTENCE_ACTOR_QUOTA", "Prefab actor quota exceeded.");
   return { schemaVersion: PROJECT_PREFAB_SCHEMA_VERSION, definitions };
@@ -1177,11 +1197,15 @@ function* restoreProjectSteps(
   }
   const incoming = parseSemver(root.schemaVersion);
   const current = parseSemver(PROJECT_PERSISTENCE_SCHEMA_VERSION);
+  const legacy = incoming.value === LEGACY_CUGC_SCHEMA_VERSION;
   if (incoming.major > current.major) {
     fail("PROJECT_PERSISTENCE_FUTURE_MAJOR", `Future project schema major ${incoming.major} is unsafe to parse.`);
   }
-  if (incoming.major < current.major) {
+  if (incoming.major < current.major && !legacy) {
     fail("PROJECT_PERSISTENCE_SCHEMA_UNSUPPORTED", `Project schema major ${incoming.major} needs an explicit migration.`);
+  }
+  if (legacy !== (decoded.manifest.schemaVersion === LEGACY_CUGC_SCHEMA_VERSION)) {
+    fail("PROJECT_PERSISTENCE_SCHEMA_UNSUPPORTED", "CUGC container and project migration versions disagree.");
   }
   if (compareSchema(incoming, current) > 0) {
     return {
@@ -1197,13 +1221,17 @@ function* restoreProjectSteps(
       raw: rawAccess(decoded),
     };
   }
-  if (compareSchema(incoming, current) < 0) {
+  if (compareSchema(incoming, current) < 0 && !legacy) {
     fail("PROJECT_PERSISTENCE_SCHEMA_UNSUPPORTED", `Project schema ${incoming.value} needs an explicit migration.`);
   }
 
-  const projectDto = parseProjectRoot(root, limits);
+  const migration: ProjectSchemaMigration | undefined = legacy ? Object.freeze({
+    fromSchemaVersion: LEGACY_CUGC_SCHEMA_VERSION,
+    toSchemaVersion: CUGC_SCHEMA_VERSION,
+  }) : undefined;
+  const projectDto = parseProjectRoot(root, limits, legacy);
   if (!decoded.payload.prefabDefinitions) fail("PROJECT_PERSISTENCE_MALFORMED", "prefabs/definitions.json is required by Project DTO V1.");
-  const prefabDto = parsePrefabRoot(decoded.payload.prefabDefinitions, limits);
+  const prefabDto = parsePrefabRoot(decoded.payload.prefabDefinitions, limits, legacy);
   if (prefabDto.definitions.length !== projectDto.prefabDefinitions.definitionCount) {
     fail("PROJECT_PERSISTENCE_ACTOR_COUNT_MISMATCH", "Prefab definition count disagrees with project/project.json.");
   }
@@ -1225,6 +1253,7 @@ function* restoreProjectSteps(
       index,
       limits,
       Math.max(1, Math.min(limits.maxActorsPerChunk, remainingActorQuota)),
+      legacy ? 1 : ACTOR_CHUNK_BINARY_VERSION,
     );
     if (parsed.length !== declared.actorCount) {
       fail("PROJECT_PERSISTENCE_ACTOR_COUNT_MISMATCH", `Actor count disagrees for chunk ${index}.`);
@@ -1278,6 +1307,7 @@ function* restoreProjectSteps(
       editPlanChain: projectDto.editPlanChain,
       nativeBaseline: decoded.payload.nativeBaseline,
       raw: rawAccess(decoded),
+      ...(migration ? { migration } : {}),
     };
   }
   return {
@@ -1288,6 +1318,7 @@ function* restoreProjectSteps(
     editPlanChain: projectDto.editPlanChain,
     nativeBaseline: decoded.payload.nativeBaseline,
     raw: rawAccess(decoded),
+    ...(migration ? { migration } : {}),
   };
 }
 

@@ -146,8 +146,9 @@ describe("placement", () => {
     // Row 0 (red) lands on the higher Z.
     expect([...result.cells.slice(0, 3)]).toEqual([3, 5, 8]);
     expect([...result.cells.slice(3, 6)]).toEqual([3, 5, 7]);
-    expect(result.colors[0]).toBe(255);
-    expect(result.colors[3 + 2]).toBe(255);
+    expect(result.colors).toBeInstanceOf(Float32Array);
+    expect(result.colors[0]).toBe(1);
+    expect(result.colors[3 + 2]).toBe(1);
   });
 
   it("puts image columns on the orientation's own axis", () => {
@@ -168,7 +169,7 @@ describe("placement", () => {
     const result = plan(2, 1, pixels, { flipHorizontal: true });
     // The red pixel is column 0 of the image but lands on the right-hand cell.
     expect([...result.cells.slice(0, 3)]).toEqual([1, 0, 0]);
-    expect(result.colors[0]).toBe(255);
+    expect(result.colors[0]).toBe(1);
   });
 
   it("leaves transparent pixels empty and counts them", () => {
@@ -192,14 +193,14 @@ describe("placement", () => {
   });
 });
 
-/** A snow block: white, but only 48% dyeable, so it can never go dark. */
-const SNOW: PaintBlockSurface = { base: [255, 255, 255], mask: 0.48 };
+/** A representative emissive surface with a dye-independent brightness floor. */
+const SNOW: PaintBlockSurface = { base: [255, 255, 255], mask: 1, emissive: [0.3, 0.3, 0.3] };
 /** A wooden block: fully dyeable, but its own colour is warm. */
 const WOOD: PaintBlockSurface = { base: [176, 128, 84], mask: 1 };
 
 describe("automatic block choice", () => {
   it("takes the block that reproduces each pixel closest", () => {
-    // Black is unreachable on snow (floor 132.6) and easy on a full block.
+    // Independent emission prevents black on snow, not on the ordinary block.
     const pixels = image(2, 1, [0, 0, 0]);
     pixels.set([255, 255, 255, 255], 4);
     const result = plan(2, 1, pixels, {
@@ -228,14 +229,14 @@ describe("automatic block choice", () => {
     const mixed = plan(8, 8, pixels, {
       palette: [{ itemId: 0, surface: FULL }, { itemId: 1, surface: SNOW }, { itemId: 2, surface: WOOD }],
     });
-    expect(mixed.stats.meanError).toBeLessThanOrEqual(Math.min(...errors) + 1e-9);
+    expect(mixed.stats.meanError).toBeLessThanOrEqual(Math.min(...errors) + 1e-4);
   });
 
   it("reports the union of the palette's reachable bands", () => {
     const result = plan(1, 1, image(1, 1, [128, 128, 128]), {
       palette: [{ itemId: 121, surface: SNOW }, { itemId: 2, surface: WOOD }],
     });
-    // Wood's tightest channel bottoms out at 0; snow tops out at 255.
+    // HDR dye reaches white on wood; emission restricts only the snow's darks.
     expect(result.stats.reachable).toEqual([0, 255]);
   });
 
@@ -268,11 +269,11 @@ describe("statistics", () => {
   });
 
   it("reports every block as clipped when the picture is out of gamut", () => {
-    const snow = defaultSurfaceFor(121);
+    const snow = SNOW;
     const result = plan(4, 4, image(4, 4, [0, 0, 0]), { palette: [{ itemId: 121, surface: snow }] });
-    expect(snow.mask).toBeCloseTo(0.48, 6);
+    expect(defaultSurfaceFor(121).mask).toBe(1);
     expect(result.stats.clipped).toBe(16);
-    expect(result.stats.reachable[0]).toBeCloseTo(255 * 0.52, 4);
+    expect(result.stats.reachable[0]).toBeGreaterThan(140);
     expect(result.stats.maxError).toBeGreaterThan(100);
   });
 
@@ -282,6 +283,20 @@ describe("statistics", () => {
     expect(result.previewHeight).toBe(3);
     expect(result.preview.length).toBe(5 * 3 * 4);
     expect(result.preview[3]).toBe(255);
+  });
+
+  it("retains HDR and negative float32 dye in generated actor batches", () => {
+    const bright = plan(1, 1, image(1, 1, [255, 255, 255]), {
+      palette: [{ itemId: 1, surface: WOOD }],
+    });
+    expect(bright.colors).toBeInstanceOf(Float32Array);
+    expect([...bright.colors].every((value) => value > 1 && value === Math.fround(value))).toBe(true);
+    expect([...bright.preview.slice(0, 3)]).toEqual([255, 255, 255]);
+    const dark = plan(1, 1, image(1, 1, [0, 0, 0]), {
+      palette: [{ itemId: 1, surface: { base: [188, 195, 202], mask: 0.25 } }],
+    });
+    expect([...dark.colors]).toEqual([-3, -3, -3]);
+    expect(dark.stats.clipped).toBe(0);
   });
 });
 

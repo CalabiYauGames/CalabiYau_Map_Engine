@@ -159,6 +159,29 @@ describe("orientation", () => {
 });
 
 describe("planning a voxel model", () => {
+  it("keeps HDR and negative dye through compact, scaled and axis-aligned batches", () => {
+    const source: PlanSource = { kind: "voxels", voxels: voxelBlock([1, 1, 1]) };
+    for (const candidate of [WHITE_BLOCK, WHITE_PLATE, WHITE_AXIS_ALIGNED]) {
+      for (const height of candidate.transformMode === 1 ? [1] : [1, 2]) {
+        const plan = planModel(request(source, {
+          height, resolution: 1,
+          palette: [{ ...candidate, surface: { base: [111, 128, 84], mask: 1 } }],
+        }));
+        expect(plan.dyes).toBeInstanceOf(Float32Array);
+        expect([...plan.dyes].every((value) => value > 1)).toBe(true);
+        const batches = planBatches(plan);
+        expect(batches).toHaveLength(1);
+        expect(batches[0].colors).toBeInstanceOf(Float32Array);
+        expect([...batches[0].colors]).toEqual([...plan.dyes]);
+      }
+    }
+    const dark = planModel(request({ kind: "voxels", voxels: voxelBlock([1, 1, 1], [0, 0, 0]) }, {
+      height: 1, resolution: 1,
+      palette: [{ ...WHITE_BLOCK, surface: { base: [111, 128, 84], mask: 0.25 } }],
+    }));
+    expect([...planBatches(dark)[0].colors]).toEqual([-3, -3, -3]);
+  });
+
   it("keeps native voxel sources on the classic path in adaptive mode", () => {
     const plan = planModel(request({ kind: "voxels", voxels: voxelBlock([1, 1, 1]) }, {
       height: 1,

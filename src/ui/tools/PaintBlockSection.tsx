@@ -16,7 +16,7 @@ import { useCallback, useMemo, type ReactNode } from "react";
 import { RotateCcw } from "lucide-react";
 import type { ItemLookup } from "../../api/loadItemCatalog";
 import { usePaintBlockStore } from "../../state/paintBlockStore";
-import { fallbackNameFor, isMeasured, recommendedItemIds } from "../../tools/imageMap/paintBlocks";
+import { fallbackNameFor, recommendedItemIds } from "../../tools/imageMap/paintBlocks";
 import { clamp01, clampByte, type PaintBlockSurface, type PaintCandidate, type Rgb, type ToneMapping } from "../../tools/imageMap/paintFormula";
 
 export const TONE_LABELS: Record<ToneMapping, string> = {
@@ -75,13 +75,14 @@ export function usePaintPalette(itemId: number, picking: boolean, pool: readonly
     [itemId, picking, pool, surfaceOf],
   );
   const key = palette
-    .map((entry) => `${entry.itemId}:${entry.surface.base.join(",")}:${entry.surface.mask}`)
+    .map((entry) => `${entry.itemId}:${JSON.stringify(entry.surface)}`)
     .join("|");
   return { palette, key, surfaceOf };
 }
 
 /** Every paintable item, recommended ones first, named from the catalog. */
 export function usePaintableItems(itemCatalog: ItemLookup | null): { id: number; name: string; recommended: boolean; measured: boolean }[] {
+  const materials = usePaintBlockStore((state) => state.materialSurfaces);
   return useMemo(() => {
     const preferred = recommendedItemIds();
     const catalogIds = itemCatalog?.paintableItemIds ?? [];
@@ -90,9 +91,9 @@ export function usePaintableItems(itemCatalog: ItemLookup | null): { id: number;
       id,
       name: itemCatalog?.byId.get(id)?.name || fallbackNameFor(id),
       recommended: preferred.includes(id),
-      measured: isMeasured(id),
+      measured: materials[id] !== undefined,
     })).sort((a, b) => Number(b.recommended) - Number(a.recommended) || a.id - b.id);
-  }, [itemCatalog]);
+  }, [itemCatalog, materials]);
 }
 
 interface PaintBlockSectionProps {
@@ -135,7 +136,7 @@ export function PaintBlockSection(props: PaintBlockSectionProps) {
           id,
           name: props.itemCatalog?.byId.get(id)?.name || fallbackNameFor(id),
           recommended: false,
-          measured: isMeasured(id),
+          measured: baseSource(id) === "game",
         })),
     ]
     : allPaintableItems;
@@ -152,10 +153,6 @@ export function PaintBlockSection(props: PaintBlockSectionProps) {
 
   return <section className="settings-section">
     <h3>方块与色差</h3>
-    <p className="settings-note">
-      游戏里看到的是 <span className="mono">底色 × [(1−M) + M × (输入颜色/255)^½]</span>。
-      M 是材质遮罩，代表这种方块有多少比例能被染上色；工具按它反解出该填的染色值。
-    </p>
     {props.children}
     {fixedItem
       ? <div className="setting-row">
@@ -164,7 +161,7 @@ export function PaintBlockSection(props: PaintBlockSectionProps) {
       </div>
       : <>
         <div className="setting-row">
-          <div className="setting-copy"><label htmlFor={`${fieldId}-auto`}>自动选块</label><small>逐{props.unitName}挑选最还原原色彩的方块。单块方块只能染出「底色×(1−M) 到 底色」之间的颜色，多种方块合起来的色域是它们的并集。</small></div>
+          <div className="setting-copy"><label htmlFor={`${fieldId}-auto`}>自动选块</label></div>
           <div className="setting-control">
             <input id={`${fieldId}-auto`} className="setting-checkbox" type="checkbox" checked={props.autoBlock} disabled={noSelectableItem} onChange={(event) => props.onAutoBlock(event.target.checked)} />
           </div>
@@ -175,7 +172,7 @@ export function PaintBlockSection(props: PaintBlockSectionProps) {
               <label>候选方块（{props.pool.length}）</label>
               <small>{props.allowedItemIds
                 ? "勾选参与逐体素选色的构件，点名称可编辑底色与遮罩；同样能还原时优先靠前。模型工具只列出已验证外形与枢轴的方块和斜坡。"
-                : "勾选参与挑选的方块，点名称可编辑它的底色与遮罩。同样能还原时优先靠前的；★ 表示遮罩已经实测。"}</small>
+                : "候选材质"}</small>
             </div>
             <ul className="block-pool">
               {paintableItems.map((item) => {
@@ -201,7 +198,7 @@ export function PaintBlockSection(props: PaintBlockSectionProps) {
             </ul>
           </div>
           : <div className="setting-row">
-            <div className="setting-copy"><label htmlFor={`${fieldId}-item`}>方块</label><small>{isMeasured(itemId) ? "遮罩已实测" : "遮罩未实测，按完全可染处理，请自行校准"}</small></div>
+            <div className="setting-copy"><label htmlFor={`${fieldId}-item`}>方块</label></div>
             <div className="setting-control">
               <select id={`${fieldId}-item`} className="setting-select" value={noSelectableItem ? "" : itemId} disabled={noSelectableItem} onChange={(event) => props.onItemId(Number(event.target.value))}>
                 {noSelectableItem ? <option value="">没有目录确认可用的模型方块</option> : paintableItems.map((item) => <option key={item.id} value={item.id}>
@@ -223,8 +220,7 @@ export function PaintBlockSection(props: PaintBlockSectionProps) {
     </div>
     <div className="setting-row">
       <div className="setting-copy">
-        <label htmlFor={`${fieldId}-mask`}>材质遮罩 M{picking ? `（${blockName}）` : ""}</label>
-        <small>100% 为完全可染；雪块约 48%，即永远保留 52% 本色。</small>
+        <label htmlFor={`${fieldId}-mask`}>遮罩采样 M{picking ? `（${blockName}）` : ""}</label>
       </div>
       <div className="setting-control">
         <input id={`${fieldId}-mask`} type="range" min={0} max={100} step={0.5} value={surface.mask * 100} onChange={(event) => patchSurface({ mask: clamp01(event.target.valueAsNumber / 100) })} />

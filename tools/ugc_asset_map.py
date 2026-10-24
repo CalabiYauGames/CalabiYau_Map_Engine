@@ -38,6 +38,7 @@ try:  # imported as `tools.ugc_asset_map`
         mesh_materials,
         read_material,
         read_material_parameters,
+        read_ugc_base_material,
     )
     from .ue_package import Package, PackageResolver, UAssetError
     from .ue_particle_system import attach, read_particle_system
@@ -53,6 +54,7 @@ except ImportError:  # run directly, or with tools/ itself on sys.path
         mesh_materials,
         read_material,
         read_material_parameters,
+        read_ugc_base_material,
     )
     from ue_package import Package, PackageResolver, UAssetError  # type: ignore[no-redef]
     from ue_particle_system import attach, read_particle_system  # type: ignore[no-redef]
@@ -62,7 +64,7 @@ except ImportError:  # run directly, or with tools/ itself on sys.path
     from ugc_item_table import UGCItem, load_item_catalog  # type: ignore[no-redef]
 
 
-ASSET_MAP_SCHEMA_VERSION = 9
+ASSET_MAP_SCHEMA_VERSION = 10
 MAX_PARENT_CLASS_DEPTH = 8
 # A component tree deeper than this is a cycle in a package that should not
 # have one; the walk stops rather than following it.
@@ -188,6 +190,7 @@ class MeshPlacement:
     # material slot each, and the carved models use two or three; see
     # `_static_sections` for what reading only the first one looked like.
     section: int = WHOLE_MESH_SECTION
+    ugc_base: dict[str, Any] | None = None
 
     @property
     def asset_key(self) -> str:
@@ -215,6 +218,7 @@ class MeshPlacement:
             "ormPacking": self.orm_packing,
             "tint": list(self.tint),
             "unlit": self.unlit,
+            "ugcBase": self.ugc_base,
             "uvTiling": list(self.uv_tiling),
             "uvPan": list(self.uv_pan),
             "mask": self.mask,
@@ -898,6 +902,7 @@ def _with_surface(resolver: PackageResolver, placement: MeshPlacement) -> MeshPl
             own * material for own, material in zip(placement.tint, summary.tint, strict=True)
         ),
         unlit=summary.unlit,
+        ugc_base=read_ugc_base_material(resolver, placement.material, summary.blend_mode),
         uv_tiling=summary.uv_tiling,
         uv_pan=summary.uv_pan,
         mask=summary.mask,

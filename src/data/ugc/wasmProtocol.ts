@@ -27,7 +27,7 @@ import type {
 const FRAME_MAGIC = Uint8Array.of(0x55, 0x47, 0x43, 0x57); // "UGCW"
 // 中文：头部固定 12 字节：魔数 + 版本 + 帧类型 + flags + 负载长度。
 const FRAME_HEADER_SIZE = 12;
-const FRAME_VERSION = 3;
+const FRAME_VERSION = 4;
 const WRITER_PAGE_SIZE = 64 * 1024;
 
 export const WASM_PROTOCOL_VERSION = FRAME_VERSION;
@@ -458,7 +458,7 @@ function writeBatches(writer: BinaryWriter, batches: ActorBatches): void {
     if (batch.kind === "blocks") {
       writer.writeU8(BatchKind.Blocks);
       writer.writeU16Array(batch.cells);
-      writer.writeU8Array(batch.colors);
+      writeColors(writer, batch.colors);
       writer.writeU16Array(batch.itemIds);
       writer.writeF64(batch.rotation);
       continue;
@@ -466,7 +466,7 @@ function writeBatches(writer: BinaryWriter, batches: ActorBatches): void {
     if (batch.kind === "plates") {
       writer.writeU8(BatchKind.Plates);
       writer.writeF32Array(batch.positions);
-      writer.writeU8Array(batch.colors);
+      writeColors(writer, batch.colors);
       writer.writeU16Array(batch.itemIds);
       writeNumber3(writer, batch.scale);
       writeNumber3(writer, batch.rotation);
@@ -477,7 +477,7 @@ function writeBatches(writer: BinaryWriter, batches: ActorBatches): void {
       writer.writeF32Array(batch.positions);
       writer.writeF32Array(batch.scales);
       writer.writeF32Array(batch.rotations);
-      writer.writeU8Array(batch.colors);
+      writeColors(writer, batch.colors);
       writer.writeU16Array(batch.itemIds);
       continue;
     }
@@ -485,17 +485,34 @@ function writeBatches(writer: BinaryWriter, batches: ActorBatches): void {
       writer.writeU8(BatchKind.AxisAligned);
       writer.writeF32Array(batch.positions);
       writer.writeU8Array(batch.scales);
-      writer.writeU8Array(batch.colors);
+      writeColors(writer, batch.colors);
       writer.writeU16Array(batch.itemIds);
       continue;
     }
     writer.writeU8(BatchKind.Boxes);
     writer.writeF32Array(batch.positions);
     writer.writeF32Array(batch.scales);
-    writer.writeU8Array(batch.colors);
+    writeColors(writer, batch.colors);
     writer.writeU16Array(batch.itemIds);
     writeNumber3(writer, batch.rotation);
   }
+}
+
+function writeColors(writer: BinaryWriter, colors: Float32Array): void {
+  if (!(colors instanceof Float32Array)) throw new TypeError("batch colours must be Float32Array");
+  for (const value of colors) requireColorChannel(value);
+  writer.writeF32Array(colors);
+}
+
+function requireColorChannel(value: number): void {
+  if (!Number.isFinite(value) || !Number.isFinite(Math.fround(value))) {
+    throw new RangeError("linear colour must fit a finite float32");
+  }
+}
+
+function writeColor(writer: BinaryWriter, color: readonly [number, number, number]): void {
+  for (const value of color) requireColorChannel(value);
+  writeNumber3(writer, color);
 }
 
 function writeItemParams(writer: BinaryWriter, table: ItemParamTable | undefined): void {
@@ -526,7 +543,7 @@ function writeActor(writer: BinaryWriter, actor: ActorSpec): void {
     | (actor.rawParamBits !== undefined ? 8 : 0);
   writer.writeU8(mask);
   if (actor.actorId !== undefined) writer.writeF64(actor.actorId);
-  if (actor.color !== null) writeNumber3(writer, actor.color);
+  if (actor.color !== null) writeColor(writer, actor.color);
   if (actor.params !== undefined) writeNumberList(writer, actor.params);
   if (actor.rawParamBits !== undefined) writeU32List(writer, actor.rawParamBits);
 }
@@ -618,7 +635,7 @@ function writeActorEdits(writer: BinaryWriter, edits: readonly ActorEditSpec[]):
     if (edit.transform !== undefined) writeTransform(writer, edit.transform);
     if (edit.itemId !== undefined) writer.writeF64(edit.itemId);
     if (edit.actorId !== undefined) writer.writeF64(edit.actorId);
-    if (edit.color !== undefined) writeNumber3(writer, edit.color);
+    if (edit.color !== undefined) writeColor(writer, edit.color);
     if (edit.params !== undefined) writeNumberList(writer, edit.params);
     if (edit.rawParamBits !== undefined) writeU32List(writer, edit.rawParamBits);
   }
@@ -804,7 +821,7 @@ export function decodeCompileResponse(
     },
     actors: {
       url: "actors.bin",
-      format: "UGCA/2",
+      format: "UGCA/3",
       count: actorCount,
       stride: 60,
       byteLength: actorsBytes.byteLength,

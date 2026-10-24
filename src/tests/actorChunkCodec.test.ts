@@ -25,7 +25,7 @@ function fixtureActors(): ActorRecord[] {
       itemId: 65_535,
       actorId: 123_456_789,
       transform: { mode: 1, cell: [-12, 0, 99.5], rotationIndex: 255 },
-      color: [0, 128, 255],
+      color: [-2, Math.fround(0.1234567), 100],
       params: [0, 0, Math.PI],
       capabilities: { translate: true, rotateAxes: [false, true, false], scale: false },
     },
@@ -48,7 +48,7 @@ function fixtureActors(): ActorRecord[] {
       itemId: 63,
       actorId: 42,
       transform: { mode: 3, location: [100, 200, 300], scale: [2, 4, 8] },
-      color: [255, 255, 255],
+      color: [1, 1, 1],
       params: [Number.MIN_VALUE, Number.MAX_VALUE],
       capabilities: { translate: true, rotateAxes: [false, false, false], scale: true },
     },
@@ -84,7 +84,7 @@ describe("deterministic binary Actor chunk codec", () => {
     expect(header.getUint32(16, true)).toBe(actors.length);
 
     const decoded = decodeActorChunk(first, 17, LIMITS);
-    expect(decoded).toEqual({ version: 1, chunkIndex: 17, actors });
+    expect(decoded).toEqual({ version: 2, chunkIndex: 17, actors });
     // The wire canonicalizes negative zero just like canonical project JSON did.
     expect(Object.is(decoded.actors[0].params[1], -0)).toBe(false);
   });
@@ -98,7 +98,7 @@ describe("deterministic binary Actor chunk codec", () => {
     expectCodecError(() => decodeActorChunk(badMagic, 3, LIMITS), "malformed");
 
     const badVersion = copy(encoded);
-    new DataView(badVersion.buffer).setUint16(8, 2, true);
+    new DataView(badVersion.buffer).setUint16(8, 1, true);
     expectCodecError(() => decodeActorChunk(badVersion, 3, LIMITS), "malformed");
     expectCodecError(() => decodeActorChunk(encoded, 4, LIMITS), "malformed");
 
@@ -158,7 +158,7 @@ describe("deterministic binary Actor chunk codec", () => {
     const paramCountOffset = (() => {
       const idBytes = new TextEncoder().encode(actors[0].id).byteLength;
       // header + id prefix/content + flags/nativeId/itemId/actorId + mode/cell/rotation + color flags/RGB
-      return ACTOR_CHUNK_HEADER_BYTES + 2 + idBytes + 1 + 8 + 8 + 8 + 1 + 24 + 8 + 1 + 3;
+      return ACTOR_CHUNK_HEADER_BYTES + 2 + idBytes + 1 + 8 + 8 + 8 + 1 + 24 + 8 + 1 + 12;
     })();
     const oversizedParamCount = copy(encodeActorChunk(0, [actors[0]], LIMITS));
     new DataView(oversizedParamCount.buffer).setUint32(paramCountOffset, 9, true);
@@ -169,7 +169,9 @@ describe("deterministic binary Actor chunk codec", () => {
     const actor = fixtureActors()[0];
     expectCodecError(() => encodeActorChunk(0, [{ ...actor, id: "e\u0301" }], LIMITS), "malformed");
     expectCodecError(() => encodeActorChunk(0, [{ ...actor, itemId: -1 }], LIMITS), "malformed");
-    expectCodecError(() => encodeActorChunk(0, [{ ...actor, color: [0, 0.5, 255] }], LIMITS), "malformed");
+    for (const value of [Infinity, NaN, 3.5e38]) {
+      expectCodecError(() => encodeActorChunk(0, [{ ...actor, color: [0, value, 1] }], LIMITS), "malformed");
+    }
     expectCodecError(() => encodeActorChunk(0, [{ ...actor, params: [Number.POSITIVE_INFINITY] }], LIMITS), "malformed");
   });
 });

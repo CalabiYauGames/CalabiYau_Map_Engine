@@ -49,14 +49,26 @@ describe("UGCA reader", () => {
     expect(() => readActorRecord(fixture(0x02), 0)).toThrow("Unsupported UGCA record flags");
   });
 
-  it("rejects a colour outside the unit range", () => {
-    expect(() => readActorRecord(fixture(UGCA_FLAG_HAS_COLOR, [1.5, 0, 0]), 0)).toThrow("unit range");
+  it("preserves negative, fractional and HDR float32 dye", () => {
+    const record = readActorRecord(fixture(UGCA_FLAG_HAS_COLOR, [-2.5, 0.1, 1e20]), 0);
+    expect(record.color).toEqual([-2.5, Math.fround(0.1), Math.fround(1e20)]);
+    expect(record.hasColor).toBe(true);
+  });
+
+  it.each([NaN, Infinity, -Infinity])("rejects a non-finite colour %s", (value) => {
+    expect(() => readActorRecord(fixture(UGCA_FLAG_HAS_COLOR, [value, 0, 0]), 0)).toThrow("non-finite colour");
+  });
+
+  it("rejects old UGCA semantics instead of interpreting them as raw dye", () => {
+    const buffer = fixture();
+    new DataView(buffer).setUint16(4, 2, true);
+    expect(() => readActorHeader(buffer)).toThrow("Unsupported UGCA/3 header");
   });
 
   it("rejects a UGCA/1 stride", () => {
     const buffer = fixture();
     new DataView(buffer).setUint32(12, 48, true);
-    expect(() => readActorHeader(buffer)).toThrow("Unsupported UGCA/2 header");
+    expect(() => readActorHeader(buffer)).toThrow("Unsupported UGCA/3 header");
   });
 
   it("rejects incorrect byte lengths", () => {

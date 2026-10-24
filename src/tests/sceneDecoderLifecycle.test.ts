@@ -127,7 +127,7 @@ describe("scene decoder Worker ownership", () => {
     const { worker, factory } = harness();
     const expectedSource = [11, 22, 33, 44];
     const source = new Uint8Array(expectedSource).buffer;
-    const pending = decodeScene(source, 7, undefined, null, null, null, factory);
+    const pending = decodeScene(source, 7, undefined, null, null, factory);
 
     expect(source.byteLength).toBe(0);
     expect(worker.messages[0].transfer).toEqual([source]);
@@ -153,7 +153,7 @@ describe("scene decoder Worker ownership", () => {
     const { worker, factory } = harness();
     const expectedSource = [5, 6, 7];
     const source = new Uint8Array(expectedSource).buffer;
-    const pending = decodeScene(source, 8, undefined, null, null, null, factory);
+    const pending = decodeScene(source, 8, undefined, null, null, factory);
     const workerSource = worker.request().actorBuffer;
 
     expect(source.byteLength).toBe(0);
@@ -171,7 +171,7 @@ describe("scene decoder Worker ownership", () => {
     const { worker, factory } = harness();
     const abort = new AbortController();
     const source = new Uint8Array([1, 3, 5, 7]).buffer;
-    const pending = decodeScene(source, 9, abort.signal, null, null, null, factory);
+    const pending = decodeScene(source, 9, abort.signal, null, null, factory);
 
     expect(source.byteLength).toBe(0);
     abort.abort();
@@ -189,7 +189,7 @@ describe("scene decoder Worker ownership", () => {
     const source = new Uint8Array([2, 4, 6]).buffer;
     let workerCreated = false;
 
-    await expect(decodeScene(source, 10, abort.signal, null, null, null, () => {
+    await expect(decodeScene(source, 10, abort.signal, null, null, () => {
       workerCreated = true;
       return new FakeWorker();
     })).rejects.toMatchObject({ name: "AbortError" });

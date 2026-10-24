@@ -36,20 +36,13 @@ export interface DecodeResult {
   count: number;
 }
 
-// 中文：解码请求；白名单与染料掩码可为空。
+// 中文：解码请求；物品表与体素白名单可为空。
 export interface DecodeRequest {
   type: "decode";
   generation: number;
   actorBuffer: ArrayBuffer;
   /** Paintable ItemIDs from the cooked item table, or null when it is absent. */
   paintableItemIds: number[] | null;
-  /**
-   * `[ItemID, M]` for every block that keeps part of its own colour under dye.
-   *
-   * Only the exceptions travel: a block at M = 1 multiplies its material by the
-   * dye and needs no entry. See `instanceColor`.
-   */
-  dyeMasks: [number, number][] | null;
   /** Strict resource whitelist; records still have to pass transform checks. */
   eligibleItemIds: number[] | null;
 }

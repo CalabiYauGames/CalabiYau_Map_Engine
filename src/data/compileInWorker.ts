@@ -15,7 +15,7 @@ export interface CompiledMap {
 export interface BlockBatch {
   kind: "blocks";
   cells: Uint16Array;
-  colors: Uint8Array;
+  colors: Float32Array;
   itemIds: Uint16Array;
   /** Compact rotation index shared by the batch: 0-3 for yaw 0/90/180/270. */
   rotation: number;
@@ -31,7 +31,7 @@ export interface PlateBatch {
   kind: "plates";
   /** UE centimetre positions, three per plate. */
   positions: Float32Array;
-  colors: Uint8Array;
+  colors: Float32Array;
   itemIds: Uint16Array;
   /** UE scale applied to every plate. */
   scale: [number, number, number];
@@ -55,7 +55,7 @@ export interface BoxBatch {
   positions: Float32Array;
   /** UE scale, three per actor. */
   scales: Float32Array;
-  colors: Uint8Array;
+  colors: Float32Array;
   itemIds: Uint16Array;
   /** UE rotation in degrees applied to every actor: pitch, yaw, roll. */
   rotation: [number, number, number];
@@ -78,7 +78,7 @@ export interface OrientedBoxBatch {
   scales: Float32Array;
   /** UE rotation in degrees, three per actor: pitch, yaw, roll. */
   rotations: Float32Array;
-  colors: Uint8Array;
+  colors: Float32Array;
   itemIds: Uint16Array;
 }
 
@@ -89,7 +89,7 @@ export interface AxisAlignedBatch {
   positions: Float32Array;
   /** Three uint8 scale components per actor. */
   scales: Uint8Array;
-  colors: Uint8Array;
+  colors: Float32Array;
   itemIds: Uint16Array;
 }
 
@@ -121,7 +121,7 @@ export interface ActorSpec {
   transform: TransformSpec;
   itemId: number;
   actorId?: number;
-  /** Linear dye quantised to bytes, or null for an actor nobody has dyed (i.e. white). */
+  /** Raw linear float32 RGB, or null for undyed white [1, 1, 1]. */
   color: [number, number, number] | null;
   /** The item's custom-property floats, which follow the dye in the record. */
   params?: number[];
@@ -142,6 +142,7 @@ export interface ActorEditSpec {
   itemId?: number;
   /** A fresh `Ord` for a record that had none, so a link can name it. */
   actorId?: number;
+  /** Raw linear float32 RGB; omitted preserves the source words exactly. */
   color?: [number, number, number];
   /** Rewrites the item's custom properties, leaving the dye alone. */
   params?: number[];

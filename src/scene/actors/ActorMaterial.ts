@@ -10,9 +10,11 @@ import {
   ShaderChunk,
   Vector2,
   Vector3,
+  Vector4,
   type Texture,
 } from "three";
 import { isBlended, type AssetPart, type SurfaceAnimation } from "../../api/loadAssetMap";
+import type { PartUGCBase } from "../../api/contracts";
 import { applySurfaceFog, sceneFogUniforms } from "../heightFog";
 import { applySunShadow, sunShadowUniforms } from "../shadows/SunShadow";
 import { applyReflectionRange, reflectionRangeUniforms } from "../reflectionRange";
@@ -41,6 +43,7 @@ export type ActorSurface = Pick<
   | "ormPacking"
   | "tint"
   | "unlit"
+  | "ugcBase"
   | "characterSilhouette"
   | "uvTiling"
   | "uvPan"
@@ -380,6 +383,47 @@ const NORMAL_MAP_RECONSTRUCTED = /* glsl */ `vec3 mapN = vec3( texture2D( normal
 // 中文：重建 BC5 双通道法线图的 Z 分量。
 export function applyTwoChannelNormals(fragmentShader: string): string {
   return expandChunk(fragmentShader, "normal_fragment_maps").replace(NORMAL_MAP_ANCHOR, NORMAL_MAP_RECONSTRUCTED);
+}
+
+/** Keep the cooked UGC albedo clamp separate from its independent HDR emission. */
+function applyUGCBase(
+  shader: { fragmentShader: string },
+  surface: PartUGCBase,
+): void {
+  const emission = surface.emissive === null
+    ? "vec3 ugcEmission = ugcSelectionColor.rgb * ugcSelectionColor.a;"
+    : `vec3 ugcEmission = ugcDiffuseAlpha
+  * mix( vec3( 1.0 ), ugcUntintedBase, ugcEmissiveColor.a )
+  * ugcEmissiveIntensity * ugcEmissiveColor.rgb;
+ugcEmission = mix( ugcEmission, ugcSelectionColor.rgb, ugcSelectionColor.a );`;
+  shader.fragmentShader = shader.fragmentShader
+    .replace("void main() {", `uniform vec3 ugcDyeColor;
+uniform vec4 ugcSelectionColor;
+${surface.emissive === null ? "" : "uniform vec4 ugcEmissiveColor;\nuniform float ugcEmissiveIntensity;"}
+void main() {`)
+    .replace("#include <color_fragment>", /* glsl */ `
+vec3 ugcUntintedBase = diffuseColor.rgb;
+float ugcDiffuseAlpha = 1.0;
+#ifdef USE_MAP
+  ugcDiffuseAlpha = sampledDiffuseColor.a;
+#endif
+vec3 ugcRawDye = vec3( 1.0 );
+#if defined( USE_COLOR_ALPHA )
+  ugcRawDye = vColor.rgb;
+#elif defined( USE_COLOR )
+  ugcRawDye = vColor;
+#endif
+float ugcDyeMask = 1.0;
+#ifdef USE_ROUGHNESSMAP
+  ugcDyeMask = texture2D( roughnessMap, vRoughnessMapUv ).a;
+#endif
+diffuseColor.rgb = clamp(
+  ugcUntintedBase * ( vec3( 1.0 - ugcDyeMask ) + ugcDyeMask * ugcRawDye * ugcDyeColor ),
+  vec3( 0.0 ), vec3( 1.0 )
+);
+${emission}
+`)
+    .replace("#include <emissivemap_fragment>", "totalEmissiveRadiance = max( ugcEmission, vec3( 0.0 ) );");
 }
 
 /**
@@ -728,6 +772,7 @@ export function surfaceKeyForTiling(surface: ActorSurface, tileByInstanceScale: 
     surface.alphaTest.toFixed(3),
     surface.twoSided ? "2" : "1",
     surface.unlit ? "u" : "l",
+    surface.ugcBase ? JSON.stringify(surface.ugcBase) : "",
     surface.characterSilhouette ? "character-silhouette" : "surface",
     surface.blocksPlacement === false ? "effect" : "build-surface",
     surface.tint.map((channel) => channel.toFixed(3)).join(","),
@@ -821,6 +866,10 @@ export function createActorMaterial(
   const normalMap = textures.normalMap ?? null;
   const orm = textures.orm ?? null;
   const effectiveUnlit = surface.unlit || surface.characterSilhouette;
+  const ugcBase = !effectiveUnlit && surface.mode === "opaque"
+    && surface.flame === null && surface.water === null && surface.animation === null
+    ? surface.ugcBase ?? null
+    : null;
   const settings = {
     color: new Color().setRGB(surface.tint[0], surface.tint[1], surface.tint[2]),
     vertexColors: false,
@@ -899,6 +948,19 @@ export function createActorMaterial(
   const rangeFade = surface.rangeFade;
   const patches: string[] = [];
   const uniforms: Record<string, { value: unknown }> = {};
+  if (ugcBase) {
+    patches.push(ugcBase.emissive === null ? "ugc-base" : "ugc-base-alpha-emissive");
+    Object.assign(uniforms, {
+      ugcDyeColor: { value: new Vector3(...ugcBase.dyeColor) },
+      ugcSelectionColor: { value: new Vector4(...ugcBase.selectionColor) },
+    });
+    if (ugcBase.emissive !== null) {
+      Object.assign(uniforms, {
+        ugcEmissiveColor: { value: new Vector4(...ugcBase.emissive.color) },
+        ugcEmissiveIntensity: { value: ugcBase.emissive.intensity },
+      });
+    }
+  }
   // A flame skirt builds its own coordinate because its tiling is the size of
   // a tile rather than a repeat count. It still measures the instance scale so
   // stretched hazard volumes keep a stable noise density; its raw mesh UV is
@@ -975,6 +1037,7 @@ export function createActorMaterial(
       if (cellTiled) shader.vertexShader = applyCellTiling(shader.vertexShader, tileByInstanceScale);
       if (animation) applyParticleAnimation(shader);
       else if (silhouette) applySilhouetteAlpha(shader);
+      if (ugcBase) applyUGCBase(shader, ugcBase);
       // Order against the next two does not matter: the ramp is the only one of
       // the three that writes `diffuseColor.rgb`, and the mask and the fade
       // only scale its alpha, which commutes with the falloff this applies.

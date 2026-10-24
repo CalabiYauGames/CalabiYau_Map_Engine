@@ -56,9 +56,9 @@ describe("settings about versions", () => {
     expect(facts.get("版本")).toBe("0.0.3");
     expect(facts.get("地图")).toBe("V7");
     expect(facts.get("CUGC 容器")).toBe("V1");
-    expect(facts.get("CUGC Schema")).toBe("1.0.0");
-    expect(facts.get("UGCP")).toBe("V1");
-    expect(facts.get("WASM 协议")).toBe("V3");
+    expect(facts.get("CUGC Schema")).toBe("2.0.0");
+    expect(facts.get("UGCP")).toBe("V2");
+    expect(facts.get("WASM 协议")).toBe("V4");
     expect(facts.get("工作区存储")).toBe("V3");
     expect(facts.get("图形适配器")).toBe("live main viewport GPU");
     expect(holder.textContent).not.toContain("地图解析");

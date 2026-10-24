@@ -14,7 +14,7 @@ const GRID = { x: 128, y: 128, z: 128 };
 function grid(
   cell: Cell,
   itemId = 1,
-  color: [number, number, number] | null = [255, 255, 255],
+  color: [number, number, number] | null = [1, 1, 1],
 ): Omit<EditorActor, "id"> {
   return {
     itemId,

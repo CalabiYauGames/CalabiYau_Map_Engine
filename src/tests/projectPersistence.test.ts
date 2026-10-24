@@ -46,7 +46,7 @@ function actor(
     itemId: mode === 2 ? 7 : 63,
     actorId,
     transform,
-    color: [255, 128, 64],
+    color: [-2, Math.fround(0.1234567), 100],
     params: mode === 1 ? [100] : [],
     capabilities: {
       translate: true,
@@ -104,7 +104,7 @@ function snapshot(): ProjectSnapshot {
     project: {
       id: PROJECT_ID,
       name: "Persistence fixture",
-      cugcSchemaVersion: "1.0.0",
+      cugcSchemaVersion: "2.0.0",
       compatibilityIdentity: {
         profileId: NATIVE_V7_DEFAULT_PROFILE.profileId,
         profileRevision: NATIVE_V7_DEFAULT_PROFILE.profileRevision,
@@ -160,7 +160,7 @@ function editPlan(): EditPlan {
       transform: { mode: 3, location: [200, 0, 0], scale: [2, 1, 1] },
       itemId: 63,
       actorId: 102,
-      color: [255, 128, 64],
+      color: [-2, Math.fround(0.1234567), 100],
       params: [],
     }],
     header: {
@@ -254,7 +254,7 @@ describe("ProjectModel CUGC persistence adapter", () => {
     const root = payload.project as Record<string, unknown>;
     expect(root).toMatchObject({
       format: PROJECT_PERSISTENCE_FORMAT,
-      schemaVersion: "1.0.0",
+      schemaVersion: "2.0.0",
       actors: { actorCount: 3 },
       prefabDefinitions: { path: "prefabs/definitions.json", definitionCount: 1 },
       editPlanChain: [editPlan()],
@@ -267,9 +267,9 @@ describe("ProjectModel CUGC persistence adapter", () => {
       maxBytes: 64 * 1024 * 1024,
       maxParamsPerActor: 65_536,
     });
-    expect(firstChunk).toMatchObject({ version: 1, chunkIndex: 0 });
+    expect(firstChunk).toMatchObject({ version: 2, chunkIndex: 0 });
     expect(firstChunk.actors).toHaveLength(2);
-    expect(payload.prefabDefinitions).toMatchObject({ schemaVersion: 1 });
+    expect(payload.prefabDefinitions).toMatchObject({ schemaVersion: 2 });
 
     const restored = restoreProjectFromCugc(await decoded(payload), { idFactory: () => "future-id" });
     expect(restored.access).toBe("editable");
@@ -302,7 +302,7 @@ describe("ProjectModel CUGC persistence adapter", () => {
             exporter: {
               productVersion: "V0.0.3",
               packageVersion: "0.1.0",
-              ugcpSchemaVersion: 1,
+              ugcpSchemaVersion: 2,
               commit: "test",
             },
           },
@@ -553,7 +553,7 @@ describe("ProjectModel CUGC persistence adapter", () => {
   it("keeps higher minor project DTOs raw and read-only, but rejects an unknown major", async () => {
     const payload = buildPayload();
     const higherMinor = projectJson(payload);
-    higherMinor.schemaVersion = "1.1.0";
+    higherMinor.schemaVersion = "2.1.0";
     const readOnly = restoreProjectFromCugc(await decoded(withProject(payload, higherMinor)));
     expect(readOnly).toMatchObject({
       access: "read-only",
@@ -563,15 +563,21 @@ describe("ProjectModel CUGC persistence adapter", () => {
     });
     expect(readOnly.readOnlyReasons).toContainEqual({
       code: "PROJECT_PERSISTENCE_SCHEMA_HIGHER_MINOR",
-      schemaVersion: "1.1.0",
+      schemaVersion: "2.1.0",
     });
     expect(readOnly.raw.project).toBeDefined();
 
     const futureMajor = projectJson(payload);
-    futureMajor.schemaVersion = "2.0.0";
+    futureMajor.schemaVersion = "3.0.0";
     await expectCode(
       async () => restoreProjectFromCugc(await decoded(withProject(payload, futureMajor))),
       "PROJECT_PERSISTENCE_FUTURE_MAJOR",
+    );
+    const legacy = projectJson(payload);
+    legacy.schemaVersion = "1.0.0";
+    await expectCode(
+      async () => restoreProjectFromCugc(await decoded(withProject(payload, legacy))),
+      "PROJECT_PERSISTENCE_SCHEMA_UNSUPPORTED",
     );
   });
 

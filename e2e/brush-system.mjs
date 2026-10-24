@@ -148,11 +148,19 @@ async function main() {
       if (!(await waitForServer(90_000))) throw new Error(`dev server never answered on ${ORIGIN}`);
     }
 
-    browser = await chromium.launch({ args: ["--use-angle=d3d11"] });
+    browser = await chromium.launch({
+      channel: process.env.E2E_BROWSER_CHANNEL || undefined,
+      args: ["--use-angle=d3d11"],
+    });
     const page = await browser.newPage({ viewport: { width: 1360, height: 900 }, deviceScaleFactor: 1 });
     page.on("pageerror", (error) => failures.push(`page error: ${error.message}`));
     page.on("console", (message) => {
       if (message.type() === "error") failures.push(`console error: ${message.text()}`);
+    });
+    await page.addInitScript(() => {
+      localStorage.setItem("map-engine.settings.v2", JSON.stringify({
+        state: { settings: { selectionPanelTrigger: "context-menu" } }, version: 2,
+      }));
     });
     await page.goto(ORIGIN, { timeout: NAVIGATION_MS, waitUntil: "domcontentloaded" });
     await page.waitForSelector(".app-shell", { timeout: NAVIGATION_MS });
@@ -415,6 +423,26 @@ async function main() {
     await toolbarTool("\u6d82\u88c5").click();
     await openMenu();
     check(await menu.locator("h3:text-is('\u7b14\u5237')").count() === 1, "paint mode did not show brush settings");
+    const rawDye = [1e6, -3, Math.fround(0.1234567)];
+    for (let axis = 0; axis < 3; axis += 1) {
+      const input = menu.getByRole("textbox", { name: `线性 ${["R", "G", "B"][axis]}`, exact: true });
+      await input.fill(String(rawDye[axis]));
+      await input.press("Enter");
+    }
+    await closeMenu();
+    await openMenu();
+    const committedDye = await menu.locator('[role="group"][aria-label="线性 RGB"] input')
+      .evaluateAll((inputs) => inputs.map((input) => Number(input.value)));
+    check(committedDye.every((value, axis) => value === rawDye[axis]), `raw dye was clipped or quantized: ${committedDye}`);
+    const redInput = menu.getByRole("textbox", { name: "线性 R", exact: true });
+    await redInput.fill("1e999");
+    await redInput.press("Enter");
+    check(await redInput.getAttribute("aria-invalid") === "true", "overflowing dye was accepted by the numeric control");
+    await closeMenu();
+    await openMenu();
+    check(Number(await redInput.inputValue()) === 1e6, "invalid dye changed the committed value");
+    writeFileSync(resolve(SHOTS, "brush-linear-dye-desktop.png"), await page.screenshot());
+    await menu.getByRole("button", { name: "恢复涂装笔刷的默认颜色", exact: true }).click();
     check((await menuButton("\u5355\u70b9").getAttribute("aria-pressed")) === "true", "paint brush inherited place shape");
     check(await menuButton("\u8986\u76d6").count() === 0, "paint mode exposed placement policy");
     check(await brushSection.locator('input[type="range"]').nth(0).isDisabled(), "point paint left its unused size enabled");
@@ -616,6 +644,8 @@ async function main() {
     await page.waitForTimeout(500);
     check(canvasRange(await canvas.screenshot()) > 20, "mobile canvas rendered as a blank or flat image");
     await openMenu(true);
+    const mobileDye = menu.locator('[role="group"][aria-label="线性 RGB"] input');
+    check(await mobileDye.count() === 3, "mobile brush was missing raw linear dye controls");
     const layout = await menu.evaluate((element) => {
       const rect = element.getBoundingClientRect();
       const controls = [...element.querySelectorAll("button, input, output")].map((control) => {
@@ -644,6 +674,11 @@ async function main() {
       return;
     }
     console.log("brush system: unlimited commits, hollow footprints, spherical preview, spacing modes, limiters, and responsive canvases behaved");
+  } catch (error) {
+    const failedPage = browser?.contexts()[0]?.pages()[0];
+    await failedPage?.screenshot({ path: resolve(SHOTS, "brush-system-failure.png") }).catch(() => {});
+    console.error(failures.join("\n"));
+    throw error;
   } finally {
     await browser?.close();
     stopServer(server);

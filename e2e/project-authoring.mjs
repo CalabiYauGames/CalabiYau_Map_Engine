@@ -1,11 +1,11 @@
 /**
- * Exercise the V0.0.3 Project authoring spine in a real browser.
+ * Exercise Project authoring and raw linear dye persistence in a real browser.
  *
  * The run owns an origin-private directory and never touches user files. It
  * creates and verifies a blank .cugc through the real workspace UI, places and
- * selects one Actor, promotes it through Object -> Prefab -> instance, saves,
- * closes, and reopens the resulting project. The final assertions are made on
- * the reopened Project preview rather than on transient React state.
+ * selects one Actor, groups it as an Object, creates a Prefab, saves, closes,
+ * and reopens the resulting project. It verifies the durable scene tree,
+ * Prefab definition and exact float32 RGB through the current three-tab UI.
  *
  *   node e2e/project-authoring.mjs
  *   E2E_PORT=5173 node e2e/project-authoring.mjs
@@ -25,6 +25,8 @@ const NAVIGATION_MS = 120_000;
 const ROOT_NAME = "Project_Authoring_E2E";
 const PROJECT_NAME = "Project 主链";
 const PROJECT_FILE = `${PROJECT_NAME}.cugc`;
+const OBJECT_NAME = "HDR 对象";
+const PREFAB_NAME = "HDR 预制件";
 
 /** A real OPFS directory standing in for the otherwise unautomatable picker. */
 const SEED = () => {
@@ -78,7 +80,10 @@ async function main() {
       if (!(await waitForServer(90_000))) throw new Error(`dev server never answered on ${ORIGIN}`);
     }
 
-    browser = await chromium.launch({ args: ["--use-angle=d3d11"] });
+    browser = await chromium.launch({
+      channel: process.env.E2E_BROWSER_CHANNEL || undefined,
+      args: ["--use-angle=d3d11"],
+    });
     const page = await browser.newPage({ viewport: { width: 1440, height: 940 }, deviceScaleFactor: 1 });
     page.on("pageerror", (error) => failures.push(`page error: ${error.message}`));
     page.on("console", (message) => {
@@ -89,19 +94,27 @@ async function main() {
       void dialog.dismiss();
     });
     await page.addInitScript(SEED);
+    await page.addInitScript(() => {
+      localStorage.setItem("map-engine.settings.v2", JSON.stringify({
+        state: { settings: { selectionPanelTrigger: "context-menu" } }, version: 2,
+      }));
+    });
     await page.goto(ORIGIN, { timeout: NAVIGATION_MS, waitUntil: "domcontentloaded" });
     await page.waitForSelector(".app-shell", { timeout: NAVIGATION_MS });
 
     const tree = ".workspace-panel .workspace-tree";
     const row = (label) => page.locator(`${tree} .tree-row:has(.tree-label:text-is("${label}"))`);
-    const projectPreview = page.locator('.project-previews[aria-label="Object 与 Prefab 预览"]');
-    const objectGroup = projectPreview.locator('.project-preview-group:has(h3:text-is("Object 预览"))');
-    const prefabGroup = projectPreview.locator('.project-preview-group:has(h3:text-is("Prefab 预览"))');
-    const historySummary = page.locator(".editor-history-summary");
-    const historyCommandCount = async () => {
-      const match = ((await historySummary.textContent()) ?? "").match(/(\d+)\/(\d+)/);
-      return match ? Number(match[2]) : -1;
-    };
+    const projectPreview = page.locator('.project-previews[aria-label="世界编辑器"]');
+    const sceneTab = projectPreview.getByRole("tab", { name: /^场景结构/ });
+    const prefabTab = projectPreview.getByRole("tab", { name: /^预制件库/ });
+    const sceneTree = projectPreview.getByRole("tabpanel", { name: "场景结构", exact: true });
+    const prefabLibrary = projectPreview.getByRole("tabpanel", { name: "预制件库", exact: true });
+    const objectRow = () => sceneTree.locator(".map-structure-row--split").filter({
+      has: page.locator(`.map-structure-label:text-is("${OBJECT_NAME}")`),
+    });
+    const prefabCard = () => prefabLibrary.locator(".project-preview-card.is-prefab").filter({
+      has: page.locator(`strong:text-is("${PREFAB_NAME}")`),
+    });
     const statusText = async () => ((await page.locator(".status-edit").textContent()) ?? "")
       .replace(/\s+/g, " ").trim();
     const waitForPersistentActorCount = async (expected, timeout = 15_000) => page.waitForFunction(
@@ -143,18 +156,20 @@ async function main() {
       { timeout: NAVIGATION_MS },
     );
     await projectPreview.waitFor({ state: "visible", timeout: 30_000 });
-    check((await objectGroup.innerText()).includes("尚未创建 Object"), "new Project did not show the empty Object state");
-    check((await prefabGroup.innerText()).includes("尚未创建项目内 Prefab"), "new Project did not show the empty Prefab state");
+    await sceneTab.click();
+    check((await sceneTree.innerText()).includes("当前地图尚未创建对象"), "new Project did not show the empty Object state");
     check(
-      await objectGroup.getByRole("button", { name: "从选择创建 (0)", exact: true }).isDisabled(),
+      await projectPreview.getByRole("button", { name: "创建对象", exact: true }).isDisabled(),
       "Object creation was enabled with an empty selection",
     );
+    await prefabTab.click();
+    check((await prefabLibrary.innerText()).includes("预制件库为空"), "new Project did not show the empty Prefab state");
 
     // Place one ordinary Actor on the visible build plane.
-    const paletteRow = page.locator('.item-palette .palette-row:not(:has(.palette-row-flag[aria-label="套件：需要放置两次"]))').first();
+    await page.locator('.top-toolbar .tool-button[aria-label^="放置"]').click();
+    const paletteRow = page.locator('.item-palette .palette-row:has(.palette-row-flag[aria-label="可涂装"]):not(:has(.palette-row-flag[aria-label="套件：需要放置两次"]))').first();
     await paletteRow.waitFor({ state: "visible", timeout: 30_000 });
     await paletteRow.click();
-    await page.locator('.top-toolbar .tool-button[aria-label^="放置"]').click();
     const canvas = page.locator("canvas.scene-canvas");
     await canvas.waitFor({ state: "visible", timeout: 30_000 });
     const canvasBox = await canvas.boundingBox();
@@ -225,101 +240,52 @@ async function main() {
       throw new Error(`Project authoring blocker: Actor click selected nothing (status: ${await statusText() || "<empty>"})`);
     }
 
-    // Promote the selected Actor through the new domain commands.
-    const createObject = objectGroup.getByRole("button", { name: "从选择创建 (1)", exact: true });
-    await createObject.waitFor({ state: "visible", timeout: 10_000 });
-    check(await createObject.isEnabled(), "Object creation stayed disabled after selecting one Actor");
-    const historyBeforeObject = await historyCommandCount();
-    await createObject.click();
-    const objectItem = objectGroup.locator(".project-preview-item").filter({ hasText: "Object 1" }).first();
-    await objectItem.waitFor({ state: "visible", timeout: 15_000 });
-    await page.waitForFunction(
-      (before) => {
-        const match = document.querySelector(".editor-history-summary")?.textContent?.match(/(\d+)\/(\d+)/);
-        return match?.[2] !== undefined && Number(match[2]) === before + 1;
-      },
-      historyBeforeObject,
-      { timeout: 15_000 },
-    );
-    check((await historySummary.textContent())?.includes("创建对象"), "Project command did not become the current history row");
-    await historySummary.click();
-    check(
-      (await page.locator(".editor-history-list .is-current").innerText()).includes("项目变更"),
-      "Project command history row was not identified as a Project change",
-    );
-    await historySummary.click();
-    await objectItem.getByRole("button", { name: "创建 Prefab", exact: true }).click();
-    const prefabItem = prefabGroup.locator(".project-preview-item").filter({ hasText: "Object 1" }).first();
-    await prefabItem.waitFor({ state: "visible", timeout: 15_000 });
-    check((await prefabItem.innerText()).includes("0 个实例 · r1"), "new Prefab Definition did not start at revision 1");
-    await prefabItem.getByRole("button", { name: "创建实例", exact: true }).click();
-    await page.waitForFunction(
-      () => [...document.querySelectorAll('.project-preview-group[aria-labelledby="prefab-preview-heading"] .project-preview-item')]
-        .some((item) => item.textContent?.includes("1 个实例 · r1")),
-      undefined,
-      { timeout: 15_000 },
-    );
-    // Remove the durable source Object temporarily.  The only remaining
-    // geometry is then the derived Prefab projection, which makes this a real
-    // canvas/picking assertion rather than accidentally finding the template.
-    await objectItem.getByRole("button", { name: "删除 Object Object 1", exact: true }).click();
-    await page.waitForSelector(".confirm-dialog", { timeout: 15_000 });
-    await page.locator('.confirm-dialog .primary-command:text-is("删除 Object")').click();
-    await page.waitForSelector(".confirm-dialog", { state: "detached", timeout: 15_000 });
-    await page.waitForFunction(
-      () => document.querySelector('.project-preview-group[aria-labelledby="object-preview-heading"]')
-        ?.textContent?.includes("尚未创建 Object"),
-      undefined,
-      { timeout: 15_000 },
-    );
-    check(
-      (await page.locator('.editor-counts > div:has(dt:text-is("持久 Actor")) dd').textContent())?.trim() === "0",
-      "deleting the source Object left a persistent Actor behind",
-    );
-    const projectedCell = [sourceCell[0] + 1, sourceCell[1], sourceCell[2]];
-    const projectedHit = await findActorPoint(projectedCell);
-    if (!projectedHit.point) {
-      throw new Error(`Project authoring blocker: projected Prefab child was not visible/pickable at ${projectedCell.join(",")} (last status: ${projectedHit.status || "<empty>"})`);
+    const rawDye = [1e6, -3, Math.fround(0.1234567)];
+    const editMenu = page.locator(".edit-menu");
+    await page.mouse.click(actorPoint.x, actorPoint.y, { button: "right" });
+    await editMenu.waitFor({ state: "visible", timeout: 5_000 });
+    for (let axis = 0; axis < 3; axis += 1) {
+      const input = editMenu.getByRole("textbox", { name: `线性 ${["R", "G", "B"][axis]}`, exact: true });
+      await input.fill(String(rawDye[axis]));
+      await input.press("Enter");
     }
-    await page.mouse.click(projectedHit.point.x, projectedHit.point.y);
-    await page.waitForFunction(
-      () => document.querySelector(".status-edit")?.textContent?.includes("选中 1"),
-      undefined,
-      { timeout: 10_000 },
-    );
-    check(
-      await objectGroup.getByRole("button", { name: "从选择创建 (0)", exact: true }).isDisabled(),
-      "derived Prefab selection was allowed to create a durable Object",
-    );
-    check(
-      (await page.locator('.editor-counts > div:has(dt:text-is("持久 Actor")) dd').textContent())?.trim() === "0",
-      "derived Prefab projection leaked into persistent Editor Actor counts",
-    );
-    // Restore the source Object through the combined Project/Editor history so
-    // the saved/reopened project still covers both authoring entity kinds.
-    await page.locator('.top-toolbar .tool-button[aria-label^="撤销"]').click();
-    await objectGroup.locator(".project-preview-item").filter({ hasText: "Object 1" }).first()
-      .waitFor({ state: "visible", timeout: 15_000 });
-    await page.waitForFunction(
-      () => document.querySelector('.editor-counts > div:has(dt:nth-child(1))') !== null
-        && [...document.querySelectorAll('.editor-counts > div')]
-          .some((row) => row.querySelector("dt")?.textContent === "持久 Actor" && row.querySelector("dd")?.textContent?.trim() === "1"),
-      undefined,
-      { timeout: 15_000 },
-    );
+    await page.keyboard.press("Escape");
+    await editMenu.waitFor({ state: "hidden", timeout: 5_000 });
+
+    // Create both authoring entities through the current scene-tab commands.
+    await sceneTab.click();
+    const createObject = projectPreview.getByRole("button", { name: "创建对象", exact: true });
+    check(await createObject.isEnabled(), "Object creation stayed disabled after selecting one Actor");
+    await createObject.click();
+    const objectDialog = page.getByRole("dialog", { name: "创建对象", exact: true });
+    await objectDialog.getByRole("textbox", { name: "对象名称", exact: true }).fill(OBJECT_NAME);
+    await objectDialog.getByRole("button", { name: "创建对象", exact: true }).click();
+    await objectDialog.waitFor({ state: "detached", timeout: 15_000 });
+    await objectRow().waitFor({ state: "visible", timeout: 15_000 });
+    check((await objectRow().innerText()).includes("1 结构"), "new Object lost its selected member");
+    await objectRow().locator(".map-structure-entity").click();
+    const createPrefab = projectPreview.getByRole("button", { name: "创建预制件", exact: true });
+    check(await createPrefab.isEnabled(), "complete Object selection could not create a Prefab");
+    await createPrefab.click();
+    const prefabDialog = page.getByRole("dialog", { name: "创建预制件", exact: true });
+    await prefabDialog.getByRole("textbox", { name: "预制件名称", exact: true }).fill(PREFAB_NAME);
+    await prefabDialog.getByRole("button", { name: "创建预制件", exact: true }).click();
+    await prefabDialog.waitFor({ state: "detached", timeout: 15_000 });
+    await prefabTab.click();
+    await prefabCard().waitFor({ state: "visible", timeout: 15_000 });
+    check((await prefabCard().innerText()).includes("1 个对象 + 0 个结构体 · 0 个实例 · 版本 1"),
+      "new Prefab did not preserve the Object hierarchy or revision");
+    await waitForPersistentActorCount(1);
 
     // Save the .cugc, close its tab, and reopen the file from the real tree.
-    const save = page.locator('.top-toolbar .tool-button[aria-label^="保存 .cugc 项目"]');
-    await save.waitFor({ state: "visible", timeout: 10_000 });
-    check(await save.isEnabled(), "Project changes did not arm the .cugc save command");
-    await save.click();
+    check(await page.locator(".map-tab.is-active.is-dirty").count() === 1,
+      "Project changes did not mark the .cugc as unsaved");
+    await page.keyboard.press("Control+s");
     await page.waitForFunction(
-      () => {
-        const button = [...document.querySelectorAll(".top-toolbar .tool-button")]
-          .find((candidate) => candidate.getAttribute("aria-label")?.startsWith("保存 .cugc 项目"));
-        return button instanceof HTMLButtonElement && button.disabled;
-      },
-      undefined,
+      (name) => [...document.querySelectorAll(".map-tab")].some((tab) =>
+        tab.classList.contains("is-active") && !tab.classList.contains("is-dirty")
+          && tab.querySelector(".map-tab-name")?.textContent?.trim() === name),
+      PROJECT_NAME,
       { timeout: NAVIGATION_MS },
     );
     const diskFiles = await page.evaluate(async (rootName) => {
@@ -377,83 +343,74 @@ async function main() {
     }
     await page.locator('.top-toolbar .tool-button[aria-label^="选择"]').click();
     await projectPreview.waitFor({ state: "visible", timeout: 30_000 });
-    const reopenedObject = objectGroup.locator(".project-preview-item").filter({ hasText: "Object 1" }).first();
-    const reopenedPrefab = prefabGroup.locator(".project-preview-item").filter({ hasText: "Object 1" }).first();
-    await reopenedObject.waitFor({ state: "visible", timeout: 30_000 });
-    await reopenedPrefab.waitFor({ state: "visible", timeout: 30_000 });
-    check((await reopenedObject.innerText()).includes("1 个成员"), "reopened Object lost its member Actor");
-    check((await reopenedPrefab.innerText()).includes("1 个实例 · r1"), "reopened Prefab lost its instance or revision");
-    const reopenedProjectedHit = await findActorPoint(projectedCell);
-    if (!reopenedProjectedHit.point) {
-      throw new Error(`Project reopen blocker: Prefab projection was not rebuilt at ${projectedCell.join(",")} (last status: ${reopenedProjectedHit.status || "<empty>"})`);
-    }
-    await page.mouse.click(reopenedProjectedHit.point.x, reopenedProjectedHit.point.y);
-    await page.waitForFunction(
-      () => document.querySelector(".status-edit")?.textContent?.includes("选中 1"),
-      undefined,
-      { timeout: 10_000 },
-    );
-    check(
-      (await page.locator('.editor-counts > div:has(dt:text-is("持久 Actor")) dd').textContent())?.trim() === "1",
-      "reopened Prefab projection was materialized as a second persistent Actor",
-    );
+    await sceneTab.click();
+    await objectRow().waitFor({ state: "visible", timeout: 30_000 });
+    check((await objectRow().innerText()).includes("1 结构"), "reopened Object lost its member Actor");
+    await waitForPersistentActorCount(1);
+    await prefabTab.click();
+    await prefabCard().waitFor({ state: "visible", timeout: 30_000 });
+    check((await prefabCard().innerText()).includes("1 个对象 + 0 个结构体 · 0 个实例 · 版本 1"),
+      "reopened Prefab lost its Object hierarchy or revision");
+    writeFileSync(resolve(SHOTS, "project-authoring-prefabs-reopened.png"), await page.screenshot());
+    await sceneTab.click();
 
-    // A save-triggered Editor -> Project synchronization is derived history,
-    // not a user command. Deleting the Object's durable Actor through the
-    // ordinary editor, saving, then traversing history must move both models
-    // together and preserve Object membership on the restored side.
-    await reopenedPrefab.getByRole("button", { name: "删除 Prefab 实例 1", exact: true }).click();
-    await page.waitForFunction(
-      () => [...document.querySelectorAll('.project-preview-group[aria-labelledby="prefab-preview-heading"] .project-preview-item')]
-        .some((item) => item.textContent?.includes("0 个实例 · r1")),
-      undefined,
-      { timeout: 15_000 },
-    );
-    const reopenedSourceHit = await findActorPoint();
+    const reopenedSourceHit = await findActorPoint(sourceCell);
     if (!reopenedSourceHit.point) {
       throw new Error(
-        "Project history blocker: reopened Object Actor was not pickable after Prefab removal "
+        "Project reopen blocker: reopened Object Actor was not pickable "
         + `(last status: ${reopenedSourceHit.status || "<empty>"})`,
       );
     }
+    // Temporarily dissolve the reopened group to expose the member's RGB.
+    // Undo below restores the Object without saving this inspection change.
     await page.mouse.click(reopenedSourceHit.point.x, reopenedSourceHit.point.y);
-    await page.keyboard.press("Delete");
-    await waitForPersistentActorCount(0);
-    check(await save.isEnabled(), "ordinary Actor deletion did not arm Project save");
-    await save.click();
-    await page.waitForFunction(
-      () => document.querySelector('.project-preview-group[aria-labelledby="object-preview-heading"]')
-        ?.textContent?.includes("尚未创建 Object"),
-      undefined,
-      { timeout: NAVIGATION_MS },
-    );
-    await page.waitForFunction(
-      () => [...document.querySelectorAll(".top-toolbar .tool-button")]
-        .some((button) => button.getAttribute("aria-label")?.startsWith("撤销")
-          && button instanceof HTMLButtonElement && !button.disabled),
-      undefined,
-      { timeout: NAVIGATION_MS },
-    );
-
+    await page.mouse.click(reopenedSourceHit.point.x, reopenedSourceHit.point.y, { button: "right" });
+    await editMenu.waitFor({ state: "visible", timeout: 5_000 });
+    await editMenu.getByRole("button", { name: "解散对象", exact: true }).click();
+    await editMenu.getByRole("textbox", { name: "线性 R", exact: true })
+      .waitFor({ state: "visible", timeout: 10_000 });
+    const restoredDye = await editMenu.locator('[role="group"][aria-label="线性 RGB"] input')
+      .evaluateAll((inputs) => inputs.map((input) => Number(input.value)));
+    check(restoredDye.length === 3 && restoredDye.every((value, axis) => value === rawDye[axis]),
+      `CUGC save/reopen changed raw float dye: ${restoredDye}`);
+    await page.waitForFunction(() => {
+      const menu = document.querySelector(".edit-menu");
+      if (!(menu instanceof HTMLElement)) return false;
+      const rect = menu.getBoundingClientRect();
+      return rect.left >= 3 && rect.top >= 3
+        && rect.right <= innerWidth - 3 && rect.bottom <= innerHeight - 3
+        && menu.scrollWidth <= menu.clientWidth + 1;
+    }, undefined, { timeout: 5_000 });
+    const restoredMenuBounds = await editMenu.evaluate((menu) => {
+      const rect = menu.getBoundingClientRect();
+      return {
+        left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom,
+        viewportWidth: innerWidth, viewportHeight: innerHeight,
+        scrollWidth: menu.scrollWidth, clientWidth: menu.clientWidth,
+      };
+    });
+    check(restoredMenuBounds.left >= 3 && restoredMenuBounds.top >= 3
+      && restoredMenuBounds.right <= restoredMenuBounds.viewportWidth - 3
+      && restoredMenuBounds.bottom <= restoredMenuBounds.viewportHeight - 3,
+      `resized selection menu escaped the viewport: ${JSON.stringify(restoredMenuBounds)}`);
+    check(restoredMenuBounds.scrollWidth <= restoredMenuBounds.clientWidth + 1,
+      `resized selection menu overflowed horizontally: ${JSON.stringify(restoredMenuBounds)}`);
+    writeFileSync(resolve(SHOTS, "project-linear-dye-reopened.png"), await page.screenshot());
+    await page.keyboard.press("Escape");
+    await editMenu.waitFor({ state: "hidden", timeout: 5_000 });
     await page.locator('.top-toolbar .tool-button[aria-label^="撤销"]').click();
-    await objectGroup.locator(".project-preview-item").filter({ hasText: "Object 1" }).first()
-      .waitFor({ state: "visible", timeout: 15_000 });
-    await waitForPersistentActorCount(1);
-
-    await page.locator('.top-toolbar .tool-button[aria-label^="重做"]').click();
-    await page.waitForFunction(
-      () => document.querySelector('.project-preview-group[aria-labelledby="object-preview-heading"]')
-        ?.textContent?.includes("尚未创建 Object"),
-      undefined,
-      { timeout: 15_000 },
-    );
-    await waitForPersistentActorCount(0);
-
-    await page.locator('.top-toolbar .tool-button[aria-label^="撤销"]').click();
-    await objectGroup.locator(".project-preview-item").filter({ hasText: "Object 1" }).first()
-      .waitFor({ state: "visible", timeout: 15_000 });
+    await objectRow().waitFor({ state: "visible", timeout: 15_000 });
     await waitForPersistentActorCount(1);
     writeFileSync(resolve(SHOTS, "project-authoring-reopened.png"), await page.screenshot());
+    writeFileSync(resolve(SHOTS, "project-authoring-linear-dye.json"), JSON.stringify({
+      expectedDye: rawDye,
+      restoredDye,
+      object: OBJECT_NAME,
+      prefab: PREFAB_NAME,
+      projectFile: PROJECT_FILE,
+      diskFiles,
+      restoredMenuBounds,
+    }, null, 2));
 
     if (failures.length) {
       console.error(`\n${failures.length} failure(s):`);
@@ -461,7 +418,12 @@ async function main() {
       process.exitCode = 1;
       return;
     }
-    console.log("project authoring: Object -> Prefab -> instance survived .cugc save and reopen");
+    console.log(`project authoring: Object and Prefab survived .cugc save/reopen; raw RGB=${restoredDye.join(",")}`);
+  } catch (error) {
+    const failedPage = browser?.contexts()[0]?.pages()[0];
+    await failedPage?.screenshot({ path: resolve(SHOTS, "project-authoring-failure.png") }).catch(() => {});
+    console.error(failures.join("\n"));
+    throw error;
   } finally {
     await browser?.close();
     stopServer(server);

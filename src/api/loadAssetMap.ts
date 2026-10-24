@@ -1,7 +1,7 @@
 // 中文：加载 assets-v1.json，把烘焙的材质/网格描述整理成可渲染的表面参数。
 import { requestJson } from "./client";
 import { failureFrom, invalid, isAbort, loaded, REVALIDATE, versionMismatch, type ArtifactResult } from "./artifact";
-import type { AssetMap, MeshPlacement, PartAnimation, PartFlame, PartWater } from "./contracts";
+import type { AssetMap, MeshPlacement, PartAnimation, PartFlame, PartUGCBase, PartWater } from "./contracts";
 
 export const ASSET_MAP_URL = "/artifacts/assets-v1.json";
 
@@ -62,6 +62,8 @@ export interface AssetPart {
   tint: [number, number, number];
   /** Whether the surface is unlit and outputs its colour directly. */
   unlit: boolean;
+  /** Missing only on renderer-synthesized surfaces such as placeholder cages. */
+  ugcBase?: PartUGCBase | null;
   /** Whether this character mesh is drawn as a flat, solid-colour silhouette. */
   characterSilhouette: boolean;
   uvTiling: [number, number];
@@ -432,6 +434,29 @@ function waterOf(water: PartWater | null | undefined): SurfaceWater | null {
   };
 }
 
+function ugcBaseOf(value: PartUGCBase | null): PartUGCBase | null {
+  if (value === null) return null;
+  const validVector = (vector: unknown, size: number): vector is number[] =>
+    Array.isArray(vector) && vector.length === size && vector.every(Number.isFinite);
+  if (!value || value.dyeMask !== "orm-alpha"
+    || !validVector(value.dyeColor, 3)
+    || !validVector(value.selectionColor, 4)
+    || (value.emissive !== null && (!value.emissive
+      || !validVector(value.emissive.color, 4)
+      || !Number.isFinite(value.emissive.intensity)))) {
+    throw new Error("Invalid M_UGCBase material metadata");
+  }
+  return {
+    dyeColor: [...value.dyeColor],
+    dyeMask: "orm-alpha",
+    selectionColor: [...value.selectionColor],
+    emissive: value.emissive === null ? null : {
+      color: [...value.emissive.color],
+      intensity: value.emissive.intensity,
+    },
+  };
+}
+
 // 中文：把一个烘焙网格放置条目转换成渲染用的表面部件。
 function surfaceOf(part: MeshPlacement, itemId: number): AssetPart {
   const mode = SURFACE_MODES[part.blendMode] ?? "opaque";
@@ -474,6 +499,7 @@ function surfaceOf(part: MeshPlacement, itemId: number): AssetPart {
     ormPacking: part.ormPacking === "RMO" ? "RMO" : "ORM",
     tint: tintOf(part, unlit),
     unlit,
+    ugcBase: ugcBaseOf(part.ugcBase),
     characterSilhouette,
     uvTiling: pair(part.uvTiling, [1, 1]),
     uvPan: pair(part.uvPan, [0, 0]),
@@ -499,6 +525,9 @@ function surfaceOf(part: MeshPlacement, itemId: number): AssetPart {
 
 // 中文：按 ItemID 汇总所有可绘制部件，忽略占位键。
 export function buildAssetLookup(map: AssetMap): AssetLookup {
+  if (map?.schemaVersion !== 10) {
+    throw new Error("Unsupported asset map schema: expected schemaVersion 10");
+  }
   const partsByItemId = new Map<number, AssetPart[]>();
   for (const item of map.items) {
     if (!Number.isInteger(item.id)) continue;
@@ -528,7 +557,7 @@ export function buildAssetLookup(map: AssetMap): AssetLookup {
 export async function loadAssetMap(signal?: AbortSignal): Promise<ArtifactResult<AssetLookup>> {
   try {
     const map = await requestJson<AssetMap>(ASSET_MAP_URL, REVALIDATE, signal);
-    if (map?.schemaVersion !== 9) return invalid(versionMismatch("资源映射", map, 9, "assets"));
+    if (map?.schemaVersion !== 10) return invalid(versionMismatch("资源映射", map, 10, "assets"));
     if (!Array.isArray(map.items)) {
       return invalid("资源映射缺少 items 字段，请重新运行 python -m tools.map_baker assets");
     }

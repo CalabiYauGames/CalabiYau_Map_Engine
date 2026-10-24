@@ -21,7 +21,7 @@ describe("independent version registry", () => {
         schemaVersion: CUGC_SCHEMA_VERSION,
       },
       ugcp: { enabled: true, schemaVersion: UGCP_SCHEMA_VERSION },
-      wasmProtocolVersion: 3,
+      wasmProtocolVersion: 4,
       workspaceStoreVersion: WORKSPACE_STORE_VERSION,
       nativeProfile: { dataFileVersion: 7 },
     });

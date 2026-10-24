@@ -11,7 +11,6 @@ import {
   defaultAutoBlockItemIds,
   fallbackNameFor,
   gridForMapSize,
-  isMeasured,
   MAP_SIZE_CELLS,
   mapSizeLabel,
   recommendedItemIds,
@@ -149,6 +148,7 @@ export function ImageToMapDialog(props: ImageToMapDialogProps) {
   // Subscribed to rather than read once: it is what every solve below is
   // multiplying, so the plan has to be re-solved when it lands.
   const baseColors = usePaintBlockStore((state) => state.baseColors);
+  const materialSurfaces = usePaintBlockStore((state) => state.materialSurfaces);
   const defaultFor = usePaintBlockStore((state) => state.defaultFor);
   const baseSource = usePaintBlockStore((state) => state.baseSource);
   const setSurfaceOverride = usePaintBlockStore((state) => state.setSurface);
@@ -166,11 +166,7 @@ export function ImageToMapDialog(props: ImageToMapDialogProps) {
   const [origin, setOrigin] = useState(DEFAULT_ORIGIN);
   const [orientation, setOrientation] = useState<Orientation>("wall-xz");
   const [flipHorizontal, setFlipHorizontal] = useState(false);
-  // A real block's base colour is a mid grey, so most of a photo sits above
-  // what any dye can reach; clipping would flatten all of it to the block's own
-  // colour. Compressing keeps the picture and loses only the absolute level,
-  // which the map's lighting was going to decide anyway.
-  const [mapping, setMapping] = useState<ToneMapping>("fit");
+  const [mapping, setMapping] = useState<ToneMapping>("clip");
   const [skipTransparent, setSkipTransparent] = useState(true);
   const [target, setTarget] = useState<BuildTarget>("blank");
   const blankMapSize = props.blankMapSize;
@@ -210,7 +206,7 @@ export function ImageToMapDialog(props: ImageToMapDialogProps) {
   );
   // A stable dependency for the solve effect: the array itself is new each render.
   const paletteKey = palette
-    .map((entry) => `${entry.itemId}:${entry.surface.base.join(",")}:${entry.surface.mask}`)
+    .map((entry) => `${entry.itemId}:${JSON.stringify(entry.surface)}`)
     .join("|");
 
   // An append is bounded by the open map's own grid; a blank map by the size
@@ -232,9 +228,9 @@ export function ImageToMapDialog(props: ImageToMapDialogProps) {
       id,
       name: props.itemCatalog?.byId.get(id)?.name || fallbackNameFor(id),
       recommended: preferred.includes(id),
-      measured: isMeasured(id),
+      measured: materialSurfaces[id] !== undefined,
     })).sort((a, b) => Number(b.recommended) - Number(a.recommended) || a.id - b.id);
-  }, [props.itemCatalog]);
+  }, [props.itemCatalog, materialSurfaces]);
 
   const plateName = props.itemCatalog?.byId.get(PLATE_ITEM_ID)?.name || fallbackNameFor(PLATE_ITEM_ID);
   const nameOf = useCallback(
@@ -539,12 +535,6 @@ export function ImageToMapDialog(props: ImageToMapDialogProps) {
 
           <section className="settings-section">
             <h3>方块与色差</h3>
-            <p className="settings-note">
-              染色是在方块本色上叠加，不是覆盖：游戏里看到的是 <span className="mono">底色 × [(1−M) + M × (输入颜色/255)^½]</span>。
-              底色取自方块自己的贴图（游戏烘焙好的 1×1 最小级，即整张图的平均色），M 是材质遮罩，
-              代表这种方块有多少比例能被染上色；工具按它反解出该填的染色值。
-              预览只算方块本色，没有算游戏里的光照，实际摆进地图会更亮。
-            </p>
             {full
               ? <div className="setting-row">
                 <div className="setting-copy"><label>方块</label><small>全尺寸模式固定使用{plateName}（{PLATE_ITEM_ID}）——摆放算法用的就是它的板状外形。</small></div>
@@ -552,7 +542,7 @@ export function ImageToMapDialog(props: ImageToMapDialogProps) {
               </div>
               : <>
                 <div className="setting-row">
-                  <div className="setting-copy"><label htmlFor={`${fieldId}-auto`}>自动选块</label><small>逐像素挑选最还原原色彩的方块。单块方块只能染出「底色×(1−M) 到 底色」之间的颜色，多种方块合起来的色域是它们的并集。</small></div>
+                  <div className="setting-copy"><label htmlFor={`${fieldId}-auto`}>自动选块</label></div>
                   <div className="setting-control">
                     <input id={`${fieldId}-auto`} className="setting-checkbox" type="checkbox" checked={autoBlock} onChange={(event) => setAutoBlock(event.target.checked)} />
                   </div>
@@ -561,7 +551,6 @@ export function ImageToMapDialog(props: ImageToMapDialogProps) {
                   ? <div className="setting-row setting-row--stacked">
                     <div className="setting-copy">
                       <label>候选方块（{pool.length}）</label>
-                      <small>勾选参与挑选的方块，点名称可编辑它的底色与遮罩。同样能还原时优先靠前的。★ 为已实测且确为整格方块；其余多为异形件，拿来铺画面会走形。</small>
                     </div>
                     <ul className="block-pool">
                       {paintableItems.map((item) => {
@@ -587,7 +576,7 @@ export function ImageToMapDialog(props: ImageToMapDialogProps) {
                     </ul>
                   </div>
                   : <div className="setting-row">
-                    <div className="setting-copy"><label htmlFor={`${fieldId}-item`}>方块</label><small>{isMeasured(itemId) ? "遮罩 M 已实测" : "遮罩 M 未实测，按完全可染处理，请自行校准"}</small></div>
+                    <div className="setting-copy"><label htmlFor={`${fieldId}-item`}>方块</label></div>
                     <div className="setting-control">
                       <select id={`${fieldId}-item`} className="setting-select" value={blockItemId} onChange={(event) => setBlockItemId(Number(event.target.value))}>
                         {paintableItems.map((item) => <option key={item.id} value={item.id}>
@@ -610,7 +599,6 @@ export function ImageToMapDialog(props: ImageToMapDialogProps) {
             <div className="setting-row">
               <div className="setting-copy">
                 <label htmlFor={`${fieldId}-mask`}>材质遮罩 M{picking ? `（${blockName}）` : ""}</label>
-                <small>100% 为完全可染；雪块约 48%，即永远保留 52% 本色。</small>
               </div>
               <div className="setting-control">
                 <input id={`${fieldId}-mask`} type="range" min={0} max={100} step={0.5} value={surface.mask * 100} onChange={(event) => patchSurface({ mask: clamp01(event.target.valueAsNumber / 100) })} />

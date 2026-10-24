@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://calabiyau-map-engine.invalid/schema/cugc-manifest-1.0.0.json",
+  "$id": "https://calabiyau-map-engine.invalid/schema/cugc-manifest-2.0.0.json",
   "title": "CUGC container manifest",
   "type": "object",
   "additionalProperties": true,
@@ -19,7 +19,7 @@
   "properties": {
     "format": { "const": "cugc" },
     "containerVersion": { "const": 1 },
-    "schemaVersion": { "const": "1.0.0" },
+    "schemaVersion": { "const": "2.0.0" },
     "projectId": { "$ref": "#/$defs/uuid" },
     "persistedRevision": { "type": "integer", "minimum": 0 },
     "commitId": { "$ref": "#/$defs/uuid" },

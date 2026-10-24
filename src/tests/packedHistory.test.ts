@@ -69,7 +69,7 @@ describe("packed edit commands", () => {
       id: 2,
       itemId: 63,
       actorId: 19,
-      color: [255, 128, 0],
+      color: [100, Math.fround(0.1234567), -2],
       params: [],
       transform: { mode: 3, location: [40, 50, 60], scale: [2, 7, 255] },
     };

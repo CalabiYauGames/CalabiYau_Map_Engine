@@ -6,12 +6,11 @@ import type { DecodeFailure, DecodeRequest, DecodeResponse } from "./sceneDecode
 
 self.onmessage = (event: MessageEvent<DecodeRequest>) => {
   // 中文：无论成功或失败，都把源缓冲区所有权原样交回主线程。
-  const { generation, actorBuffer, paintableItemIds, dyeMasks, eligibleItemIds } = event.data;
+  const { generation, actorBuffer, paintableItemIds, eligibleItemIds } = event.data;
   try {
     const decoded = decodeActorScene(
       actorBuffer,
       paintableItemIds ?? null,
-      dyeMasks ?? null,
       eligibleItemIds ?? null,
     );
     const response: DecodeResponse = {

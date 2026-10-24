@@ -5,6 +5,7 @@ import type { ItemLookup } from "../../api/loadItemCatalog";
 import type { MeshLibrary } from "../../api/loadMeshLibrary";
 import type { TextureLibrary } from "../../api/loadTextureLibrary";
 import type { EditorActor } from "../../editor/actors";
+import { exactVoxelColorByte } from "../../workers/decodeActors";
 import { createActorMaterial } from "../actors/ActorMaterial";
 import { buildVoxelEligibleItemIds } from "./voxelEligibility";
 import type { VoxelSurfaceRef, VoxelSurfaceResolver } from "./voxelChunkWorld";
@@ -19,7 +20,6 @@ export interface VoxelRenderRegistryResources {
   readonly library: MeshLibrary | null;
   readonly textures: TextureLibrary | null;
   readonly catalog: ItemLookup | null;
-  readonly dyeMasks?: readonly (readonly [number, number])[] | null;
 }
 
 /** Strict voxel eligibility plus render-style/material resolution. */
@@ -29,24 +29,21 @@ export class VoxelRenderRegistry implements VoxelSurfaceResolver {
   private readonly eligible: ReadonlySet<number>;
   private readonly partByItemId = new Map<number, AssetPart>();
   private readonly specs = new Map<string, MaterialSpec>();
-  private readonly dyeMasks: ReadonlyMap<number, number>;
 
   constructor(private readonly resources: VoxelRenderRegistryResources) {
     this.eligibleItemIds = buildVoxelEligibleItemIds(resources.assets, resources.library, resources.catalog);
     this.eligible = new Set(this.eligibleItemIds);
-    this.dyeMasks = new Map(resources.dyeMasks ?? []);
     for (const itemId of this.eligibleItemIds) {
       const part = resources.assets?.partsByItemId.get(itemId)?.[0];
       if (part) this.partByItemId.set(itemId, part);
     }
   }
 
-  colorForActor(actor: EditorActor): [number, number, number] {
+  colorForActor(actor: EditorActor): [number, number, number] | null {
     const item = this.resources.catalog?.byId.get(actor.itemId);
     if (actor.color === null || (this.resources.catalog !== null && item?.colorable !== true)) return [255, 255, 255];
-    const mask = Math.max(0, Math.min(1, this.dyeMasks.get(actor.itemId) ?? 1));
-    const kept = 255 * (1 - mask);
-    return actor.color.map((channel) => Math.round(kept + mask * channel)) as [number, number, number];
+    const color = actor.color.map(exactVoxelColorByte) as [number, number, number];
+    return color.some((channel) => channel < 0) ? null : color;
   }
 
   // 中文：染色作为实例颜色，不进入材质 key，保证大量颜色仍合批。

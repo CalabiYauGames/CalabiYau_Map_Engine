@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
-const APP_SOURCE = readFileSync(resolve(process.cwd(), "src/App.tsx"), "utf8");
+const APP_SOURCE = readFileSync(resolve(process.cwd(), "src/App.tsx"), "utf8").replace(/\r\n?/g, "\n");
 
 describe("scene replacement flow", () => {
   it("settles guarded generator cancellations after entering the busy phase", () => {

@@ -142,6 +142,22 @@ describe("pasting it somewhere", () => {
 });
 
 describe("keeping a stamp between sessions", () => {
+  it("preserves float32 linear RGB through copy, storage, rotation and placement", () => {
+    const color: [number, number, number] = [-2, Math.fround(0.1234567), 100];
+    const copied = stampFrom([{ ...actor(0, [0, 0, 0]), color }], [], "linear", 0)!;
+    const restored = sanitizeStamp(JSON.parse(JSON.stringify(copied)))!;
+    expect(restored.actors[0].color).toEqual(color);
+    expect(rotateStamp(restored, 1).actors[0].color).toEqual(color);
+    expect(stampPlacements(restored, [10, 10, 0])[0].color).toEqual(color);
+  });
+
+  it("rejects stored non-finite or overflowing float32 RGB", () => {
+    for (const channel of [NaN, Infinity, 3.5e38]) {
+      expect(sanitizeStamp({
+        actors: [{ itemId: 1, color: [0, channel, 1], transform: { mode: 1, cell: [0, 0, 0], rotationIndex: 0 } }],
+      })).toBeNull();
+    }
+  });
   it("survives a round trip through storage", () => {
     const stamp = ell([7, 7, 7]);
     const restored = sanitizeStamp(JSON.parse(JSON.stringify(stamp)));

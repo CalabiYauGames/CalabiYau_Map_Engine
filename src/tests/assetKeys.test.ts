@@ -20,6 +20,7 @@ function part(assetKey: string, blendMode = "BLEND_Opaque", diffuse = "", overri
     ormPacking: "ORM",
     tint: [1, 1, 1, 1],
     unlit: false,
+    ugcBase: null,
     uvTiling: [1, 1],
     uvPan: [0, 0],
     mask: "",
@@ -59,6 +60,7 @@ function surface(assetKey: string, overrides: Partial<AssetPart> = {}): AssetPar
     ormPacking: "ORM",
     tint: [1, 1, 1],
     unlit: false,
+    ugcBase: null,
     characterSilhouette: false,
     uvTiling: [1, 1],
     uvPan: [0, 0],
@@ -84,7 +86,7 @@ function entry(id: number, parts: MeshPlacement[], incomplete = ""): AssetMapEnt
 
 function map(items: AssetMapEntry[]): AssetMap {
   return {
-    schemaVersion: 9,
+    schemaVersion: 10,
     itemCount: items.length,
     assetCount: new Set(items.flatMap((item) => (item.parts ?? []).map((p) => p.assetKey))).size,
     translucentAssetKeys: [],
@@ -96,6 +98,32 @@ function map(items: AssetMapEntry[]): AssetMap {
 }
 
 describe("asset lookup", () => {
+  it("rejects an older artifact even when called without the HTTP loader", () => {
+    const old = { ...map([]), schemaVersion: 9 } as unknown as AssetMap;
+    expect(() => buildAssetLookup(old)).toThrow("schemaVersion 10");
+  });
+
+  it("preserves verified UGC shader metadata without clamping HDR emission", () => {
+    const ugcBase = {
+      dyeColor: [1, 0.5, 2] as [number, number, number],
+      dyeMask: "orm-alpha" as const,
+      emissive: { color: [4, 2, 1, 1] as [number, number, number, number], intensity: 10 },
+      selectionColor: [0, 0, 0, 0] as [number, number, number, number],
+    };
+    const lookup = buildAssetLookup(map([entry(121, [part("snow", "BLEND_Opaque", "", { ugcBase })])]));
+    expect(lookup.partsByItemId.get(121)?.[0].ugcBase).toEqual(ugcBase);
+  });
+
+  it("rejects absent or malformed UGC metadata in the new artifact contract", () => {
+    const absent = { ...part("snow"), ugcBase: undefined } as unknown as MeshPlacement;
+    expect(() => buildAssetLookup(map([entry(121, [absent])]))).toThrow("M_UGCBase");
+    const invalid = {
+      ...part("snow"),
+      ugcBase: { dyeColor: [1, 1, 1], dyeMask: "diffuse-red", emissive: null, selectionColor: [0, 0, 0, 0] },
+    } as unknown as MeshPlacement;
+    expect(() => buildAssetLookup(map([entry(121, [invalid])]))).toThrow("M_UGCBase");
+  });
+
   it("indexes an item's parts by ItemID", () => {
     const lookup = buildAssetLookup(map([entry(4, [part("a")]), entry(7, [part("b")])]));
     expect(lookup.partsByItemId.get(4)).toEqual([surface("a")]);

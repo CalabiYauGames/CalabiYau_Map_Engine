@@ -16,7 +16,7 @@ import {
   type NativeCompatibilityProfileRegistry,
   type ProjectSettingsOverlay,
 } from "./nativeBaseline";
-import { CUGC_CONTAINER_VERSION, CUGC_SCHEMA_VERSION } from "./versionRegistry";
+import { CUGC_CONTAINER_VERSION, CUGC_SCHEMA_VERSION, LEGACY_CUGC_SCHEMA_VERSION } from "./versionRegistry";
 import { canUseCugcWorker, cugcWorker, ownedDecoded, wirePayload } from "./cugcWorker";
 
 export type CugcJsonPrimitive = string | number | boolean | null;
@@ -861,7 +861,7 @@ function parseManifest(value: unknown, limits: CugcLimits, knownFeatures: Readon
   if (incoming.major > current.major) {
     fail("CUGC_SCHEMA_FUTURE_MAJOR", `Future CUGC schema major ${incoming.major} is unsafe to parse.`);
   }
-  if (incoming.major < current.major) {
+  if (incoming.major < current.major && value.schemaVersion !== LEGACY_CUGC_SCHEMA_VERSION) {
     fail("CUGC_SCHEMA_UNSUPPORTED", `CUGC schema major ${incoming.major} requires an explicit migration.`);
   }
   if (!validUuid(value.projectId) || !validUuid(value.commitId) || !nonNegativeInteger(value.persistedRevision)) {

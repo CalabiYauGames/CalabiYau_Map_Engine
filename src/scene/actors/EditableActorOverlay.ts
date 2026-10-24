@@ -63,8 +63,6 @@ export interface EditableActorOverlayResources {
   library: MeshLibrary | null;
   textures: TextureLibrary | null;
   catalog: ItemLookup | null;
-  /** `[ItemID, M]` for surfaces that retain part of their base colour under dye. */
-  dyeMasks?: readonly (readonly [number, number])[] | null;
 }
 
 export interface EditableActorOverlayOptions {
@@ -142,7 +140,6 @@ export class EditableActorOverlay {
   private readonly localBounds = new Map<string, Box3>();
   private readonly markerParts = new Map<number, readonly AssetPart[]>();
   private readonly scaleRules = new Map<number, PartScaleRule | null>();
-  private readonly dyeMasks: ReadonlyMap<number, number>;
   private readonly categoryByItemId: ReadonlyMap<number, string> | null;
   private readonly groups = new Map<string, PageGroup>();
   private readonly materialByKey = new Map<string, ActorMaterial>();
@@ -169,7 +166,6 @@ export class EditableActorOverlay {
     this.chunkSize = Number.isFinite(options.chunkSize) && (options.chunkSize ?? 0) > 0
       ? Number(options.chunkSize)
       : ACTOR_CHUNK_CELL_SIZE;
-    this.dyeMasks = new Map(resources.dyeMasks ?? []);
     this.categoryByItemId = resources.catalog
       ? new Map([...resources.catalog.byId].map(([id, item]) => [id, item.category]))
       : null;
@@ -213,10 +209,7 @@ export class EditableActorOverlay {
   private actorColor(actor: EditorActor): Color {
     const item = this.resources.catalog?.byId.get(actor.itemId);
     if (actor.color === null || (this.resources.catalog !== null && item?.colorable !== true)) return white;
-    const dye = actor.color.map((channel) => Math.max(0, Math.min(1, channel / 255)));
-    const mask = Math.max(0, Math.min(1, this.dyeMasks.get(actor.itemId) ?? 1));
-    const kept = 1 - mask;
-    return new Color(kept + mask * dye[0], kept + mask * dye[1], kept + mask * dye[2]);
+    return new Color().setRGB(actor.color[0], actor.color[1], actor.color[2]);
   }
 
   private resolve(actor: EditorActor): ResolvedPart[] {

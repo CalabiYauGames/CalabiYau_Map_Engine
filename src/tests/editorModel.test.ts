@@ -25,20 +25,20 @@ beforeAll(async () => {
 /** The plan always carries a link set, even when nothing is connected. */
 const NO_LINKS = { pairs: [], groups: [] };
 
-function block(cell: Cell, itemId = 1, color: [number, number, number] | null = [255, 255, 255]): ActorSpec {
+function block(cell: Cell, itemId = 1, color: [number, number, number] | null = [1, 1, 1]): ActorSpec {
   return { transform: { mode: 1, cell, rotationIndex: 0 }, itemId, color };
 }
 
 /**
  * A model over actors described directly, without a file.
  *
- * The overlay encoder writes the same `UGCA/2` the compiler does, so it doubles
+ * The overlay encoder writes the same `UGCA/3` the compiler does, so it doubles
  * as the fixture builder here -- which keeps most of these cases from paying
  * for an AES round trip they are not testing.
  */
 function modelOf(actors: Omit<EditorActor, "id">[], paintableItemIds: readonly number[] | null = null): EditorModel {
   const { buffer } = encodeOverlay(actors.map((actor, id) => ({ ...actor, id })));
-  // `UGCA/2` has no room for the custom tail, so it goes in the way the real
+  // `UGCA/3` has no room for the custom tail, so it goes in the way the real
   // manifest carries it rather than being silently dropped by the fixture.
   const customParams = actors
     .map((actor, index) => ({ index, values: [...actor.params] }))
@@ -48,9 +48,34 @@ function modelOf(actors: Omit<EditorActor, "id">[], paintableItemIds: readonly n
 
 const NATIVE_MODES = new Map<number, 1 | 2 | 3>([[1, 1], [5, 3], [7, 2], [63, 3], [121, 1]]);
 
-function grid(cell: Cell, itemId = 1, color: [number, number, number] | null = [255, 255, 255]): Omit<EditorActor, "id"> {
+function grid(cell: Cell, itemId = 1, color: [number, number, number] | null = [1, 1, 1]): Omit<EditorActor, "id"> {
   return { itemId, actorId: 0, color, params: [], transform: { mode: 1, cell, rotationIndex: 0 } };
 }
+
+describe("raw linear dye edits", () => {
+  it("preserves float32 precision, negative values and values over one through undo and redo", () => {
+    const original: [number, number, number] = [-2, Math.fround(0.1234567), 100];
+    const model = modelOf([grid([0, 0, 0], 1, original)]);
+    const next: [number, number, number] = [1e6, -0.1, 0.02];
+    const stored = next.map(Math.fround);
+    expect(model.paint([0], next)).toBe(true);
+    expect(model.actor(0)?.color).toEqual(stored);
+    expect(model.plan().edited).toEqual([{ index: 0, color: stored }]);
+    model.undo();
+    expect(model.actor(0)?.color).toEqual(original);
+    model.redo();
+    expect(model.actor(0)?.color).toEqual(stored);
+  });
+
+  it("rejects overflowing and non-finite paint before creating history", () => {
+    const model = modelOf([grid([0, 0, 0])]);
+    for (const value of [Infinity, NaN, 3.5e38]) {
+      expect(() => model.paint([0], [value, 0, 1])).toThrow("finite float32");
+    }
+    expect(model.dirty).toBe(false);
+    expect(model.actor(0)?.color).toEqual([1, 1, 1]);
+  });
+});
 
 describe("reading the open map", () => {
   const model = modelOf([grid([0, 0, 0]), grid([1, 0, 0], 121, [10, 20, 30]), grid([2, 0, 0])]);
@@ -198,7 +223,7 @@ describe("editing", () => {
   });
 
   it("names only what changed when it edits a source actor", () => {
-    const model = modelOf([grid([0, 0, 0], 1, [255, 255, 255]), grid([1, 0, 0])]);
+    const model = modelOf([grid([0, 0, 0], 1, [1, 1, 1]), grid([1, 0, 0])]);
     model.paint([0], [10, 20, 30]);
     expect(model.plan().edited).toEqual([{ index: 0, color: [10, 20, 30] }]);
     model.move([0], [0, 0, 1]);
@@ -216,7 +241,7 @@ describe("editing", () => {
       id: 0,
       itemId: 7,
       actorId: 0,
-      color: [255, 255, 255] as [number, number, number],
+      color: [1, 1, 1] as [number, number, number],
       params: [100],
       transform: {
         mode: 2 as const,
@@ -240,13 +265,13 @@ describe("editing", () => {
 
   it("paints only items the cooked catalog marks as colorable", () => {
     const model = modelOf([
-      grid([0, 0, 0], 1, [255, 255, 255]),
-      grid([1, 0, 0], 10, [255, 255, 255]),
+      grid([0, 0, 0], 1, [1, 1, 1]),
+      grid([1, 0, 0], 10, [1, 1, 1]),
     ], [1]);
 
     expect(model.paint([0, 1], [55, 12, 255])).toBe(true);
     expect(model.actor(0)?.color).toEqual([55, 12, 255]);
-    expect(model.actor(1)?.color).toEqual([255, 255, 255]);
+    expect(model.actor(1)?.color).toEqual([1, 1, 1]);
     expect(model.plan().edited).toEqual([{ index: 0, color: [55, 12, 255] }]);
   });
 
@@ -617,7 +642,7 @@ describe("undo", () => {
   });
 
   it("takes back each kind of change exactly", () => {
-    const model = modelOf([grid([0, 0, 0], 1, [255, 255, 255])]);
+    const model = modelOf([grid([0, 0, 0], 1, [1, 1, 1])]);
     const before = model.actor(0) as EditorActor;
 
     model.place({ cell: [1, 1, 1], itemId: 121, rotationIndex: 0, color: [1, 2, 3] });
@@ -646,7 +671,7 @@ describe("undo", () => {
     model.redo();
     expect(model.actor(0)?.transform).toEqual({ mode: 1, cell: [1, 0, 0], rotationIndex: 0 });
     model.undo();
-    model.paint([0], [1, 1, 1]);
+    model.paint([0], [0.5, 0.5, 0.5]);
     expect(model.canRedo).toBe(false);
   });
 
@@ -939,7 +964,7 @@ describe("saving what the model shows", () => {
     expect(model.source.count).toBe(4);
 
     model.erase([0]);
-    model.paint([1], [200, 100, 50]);
+    model.paint([1], [1e6, -0.1, 0.02]);
     model.move([2], [3, 4, 5]);
     model.place({ cell: [20, 21, 22], itemId: 121, rotationIndex: 3, color: [7, 8, 9] });
     const expected = model.savedActors();
@@ -975,6 +1000,31 @@ describe("saving what the model shows", () => {
     model.move([0], [1, 0, 0]);
     model.undo();
     expect(pack.build({ target: "edit", sourceBytes: source, plan: model.plan() }).bytes).toEqual(source);
+  });
+
+  it("preserves native non-finite parameter tails through editor movement and undo", () => {
+    const actor: ActorSpec = {
+      ...block([0, 0, 0], 1, null),
+      rawParamBits: [0x8000_0000, 0x3eaa_aaab, 0x4b80_0001, 0x8000_0000, 0x7fc0_1234, 0xff80_0000],
+    };
+    const source = pack.build({ target: "blank", actors: [actor] }).bytes;
+    const compiled = pack.compile(source, "native parameter tail");
+    const manifest = compiled.loadedScene.manifest;
+    const model = new EditorModel(compiled.loadedScene.actors, GRID, manifest.links, manifest.customParams);
+    const transform = { mode: 1 as const, cell: [1, 2, 3] as Cell, rotationIndex: 0 };
+
+    expect(model.move([0], [1, 2, 3])).toBe(true);
+    const written = pack.build({ target: "edit", sourceBytes: source, plan: model.plan() });
+    expect(model.plan().edited).toEqual([{ index: 0, transform }]);
+    const expected = pack.build({ target: "blank", actors: [{ ...actor, transform }] });
+    expect(written.bytes).toEqual(expected.bytes);
+
+    model.undo();
+    expect(model.dirty).toBe(false);
+    expect(model.plan().edited).toEqual([]);
+    expect(pack.build({ target: "edit", sourceBytes: source, plan: model.plan() }).bytes).toEqual(source);
+    model.redo();
+    expect(pack.build({ target: "edit", sourceBytes: source, plan: model.plan() }).bytes).toEqual(expected.bytes);
   });
 
   it("round-trips edited mode-2 and mode-3 transform fields", () => {

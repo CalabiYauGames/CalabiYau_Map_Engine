@@ -11,7 +11,9 @@ const resolver: VoxelSurfaceResolver = {
   surfaceFor: (itemId, color) => itemId === 1
     ? { assetKey: "cube", materialKey: `${itemId}:${color.join(",")}` }
     : null,
-  colorForActor: (actor) => actor.color ?? [255, 255, 255],
+  colorForActor: (actor) => actor.color === null
+    ? [255, 255, 255]
+    : actor.color.map((channel) => Math.round(channel * 255)) as [number, number, number],
 };
 
 function source(entries: readonly { id: number; cell: [number, number, number]; color?: [number, number, number] }[]): VoxelSourceBatch {
@@ -64,6 +66,22 @@ function mesh(world: VoxelChunkWorld, key: string, requestId = 1) {
 }
 
 describe("VoxelChunkWorld", () => {
+  it("releases a compact voxel when edited dye requires an ordinary float instance", () => {
+    const floatAwareResolver: VoxelSurfaceResolver = {
+      ...resolver,
+      colorForActor: (value) => value.color === null ? [255, 255, 255] : null,
+    };
+    const world = new VoxelChunkWorld(GRID, floatAwareResolver, source([{ id: 10, cell: [1, 0, 0] }]));
+    const original = actor(10, [1, 0, 0]);
+    const fractional = { ...original, color: [0.25, 1000000, -2] as [number, number, number] };
+    expect(world.applyChanges([actorRenderChange(10, original, fractional)!])).toEqual(["0:0:0"]);
+    expect(world.cellOf(10)).toBeNull();
+    expect(world.occupancy.get([1, 0, 0])).toBeNull();
+    expect(world.actorCount).toBe(0);
+    world.applyChanges([actorRenderChange(10, fractional, original)!]);
+    expect(world.cellOf(10)).toEqual([1, 0, 0]);
+  });
+
   it("builds chunk halos that cull faces across a chunk boundary", () => {
     const world = new VoxelChunkWorld(GRID, resolver, source([
       { id: 10, cell: [15, 0, 0] },
@@ -99,7 +117,10 @@ describe("VoxelChunkWorld", () => {
     ]));
     const homeBefore = mesh(world, "0:0:0", 1);
     const neighbourBefore = mesh(world, "1:0:0", 2);
-    const painted = { ...actor(10, [15, 0, 0]), color: [10, 20, 30] as [number, number, number] };
+    const painted = {
+      ...actor(10, [15, 0, 0]),
+      color: [10, 20, 30].map((channel) => Math.fround(channel / 255)) as [number, number, number],
+    };
 
     expect(world.applyChanges([actorRenderChange(10, undefined, painted)!])).toEqual(["0:0:0"]);
     expect(world.correlationIsCurrent(homeBefore)).toBe(false);
@@ -247,7 +268,10 @@ describe("VoxelChunkWorld", () => {
 
   it("does not register a new descriptor when destination validation fails", () => {
     const first = actor(0, [0, 0, 0]);
-    const blocked = { ...actor(0, [1, 0, 0]), color: [10, 20, 30] as [number, number, number] };
+    const blocked = {
+      ...actor(0, [1, 0, 0]),
+      color: [10, 20, 30].map((channel) => Math.fround(channel / 255)) as [number, number, number],
+    };
     const world = new VoxelChunkWorld(GRID, resolver, source([
       { id: 0, cell: [0, 0, 0] },
       { id: 1, cell: [1, 0, 0] },

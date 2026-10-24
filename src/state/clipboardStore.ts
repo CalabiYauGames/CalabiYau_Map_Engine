@@ -61,7 +61,7 @@ export const useClipboardStore = create<ClipboardState>()(
     }),
     {
       name: "map-engine.clipboard.v1",
-      version: 1,
+      version: 2,
       partialize: (state) => ({
         stamp: state.stamp && state.stamp.actors.length <= PERSIST_ACTOR_LIMIT ? state.stamp : null,
       }),

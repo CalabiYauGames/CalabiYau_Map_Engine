@@ -1,29 +1,11 @@
 /**
- * What a block's own colour is, read off the game's own textures.
- *
- * Paint in this game multiplies rather than replaces: a dyed block is its own
- * material seen through the dye, so the block's untinted colour is half of
- * every prediction the solver makes. Assuming white -- which is what this app
- * did until the base colours could be measured -- is assuming the dye *is* the
- * result, and the error is the block's own albedo: the structural block is
- * `(111, 111, 107)`, so a picture painted on it under that assumption comes out
- * at well under half the value it was solved for, and a picture on the brown
- * Ksmt wall comes out brown whatever it was solved for.
- *
- * The number itself is the 1x1 mip of the part's diffuse, decoded by the
- * texture baker: the cooker already averaged the whole image down to one texel,
- * and it lands in the same 0-255 display space the in-game colour picker and
- * the paint formula use.
- *
- * It is the block's *albedo*, not its appearance in a lit map -- the game will
- * light it, and this app cannot know by how much. So it carries the hue and the
- * relative brightness exactly and the absolute level only up to that unknown
- * factor, which is why the tone mapping is what decides how a picture is fitted
- * into it.
+ * Representative material samples from cooked texture averages and UGCBase
+ * parameters. Diffuse samples are sRGB bytes; tint and emission are linear.
+ * These authoring estimates do not include scene lighting or exposure.
  */
 
 import type { AssetLookup, AssetPart } from "../../api/loadAssetMap";
-import { clampByte, type Rgb } from "./paintFormula";
+import { clampByte, linearToSrgbByte, srgbByteToLinear, type PaintBlockSurface, type Rgb } from "./paintFormula";
 
 // 中文：从烘焙贴图推导每个方块自身的基色，供涂装求解使用。
 
@@ -58,20 +40,13 @@ export function representativePart(
   return best;
 }
 
-/**
- * One part's colour: its texture's average, through its own tint.
- *
- * The tint is white on every lit material -- `loadAssetMap` refuses to read a
- * lit part's colour parameter, because in the game's graph it is not a base
- * colour -- so this only ever does anything for the unlit parts, where the
- * parameter is the output and the diffuse is what it scales.
- */
+/** Apply a part's linear tint to its sRGB texture sample. */
 // 中文：单部件基色 = 贴图均色 × 自身色调。
 export function partBaseColor(part: AssetPart, average: Rgb): Rgb {
   return [
-    clampByte(average[0] * part.tint[0]),
-    clampByte(average[1] * part.tint[1]),
-    clampByte(average[2] * part.tint[2]),
+    clampByte(linearToSrgbByte(srgbByteToLinear(average[0]) * part.tint[0])),
+    clampByte(linearToSrgbByte(srgbByteToLinear(average[1]) * part.tint[1])),
+    clampByte(linearToSrgbByte(srgbByteToLinear(average[2]) * part.tint[2])),
   ];
 }
 
@@ -94,4 +69,42 @@ export function blockBaseColors(
     bases.set(itemId, partBaseColor(part, averageByPath.get(part.diffuse)!));
   }
   return bases;
+}
+
+/** Representative material samples for the image/model authoring solve. */
+export function blockMaterialSurfaces(
+  assets: AssetLookup | null,
+  averageByPath: ReadonlyMap<string, Rgb> | null,
+  averageAlphaByPath: ReadonlyMap<string, number> = new Map(),
+): Map<number, PaintBlockSurface> {
+  const surfaces = new Map<number, PaintBlockSurface>();
+  if (!assets || !averageByPath) return surfaces;
+  for (const [itemId, parts] of assets.partsByItemId) {
+    const part = representativePart(parts, averageByPath);
+    if (!part) continue;
+    const average = averageByPath.get(part.diffuse)!;
+    const ugc = part.ugcBase;
+    if (!ugc) {
+      surfaces.set(itemId, { base: partBaseColor(part, average), mask: 1 });
+      continue;
+    }
+    const alpha = averageAlphaByPath.get(part.diffuse) ?? 1;
+    const selection = ugc.selectionColor;
+    const emissive = [0, 1, 2].map((channel) => {
+      const emission = ugc.emissive
+        ? alpha * (1 + ugc.emissive.color[3] * (srgbByteToLinear(average[channel]) - 1))
+          * ugc.emissive.intensity * ugc.emissive.color[channel]
+        : 0;
+      return Math.max(0, ugc.emissive
+        ? emission + selection[3] * (selection[channel] - emission)
+        : selection[channel] * selection[3]);
+    }) as Rgb;
+    surfaces.set(itemId, {
+      base: [...average] as Rgb,
+      mask: averageAlphaByPath.get(part.orm) ?? 1,
+      tint: [...ugc.dyeColor] as Rgb,
+      emissive,
+    });
+  }
+  return surfaces;
 }

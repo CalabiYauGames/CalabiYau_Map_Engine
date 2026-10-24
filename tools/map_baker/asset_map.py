@@ -27,7 +27,7 @@ from .parser_adapter import (
 
 
 ASSET_MAP_FILENAME = "assets-v1.json"
-ASSET_MAP_SCHEMA_VERSION = 9
+ASSET_MAP_SCHEMA_VERSION = 10
 
 
 class AssetMapError(RuntimeError):

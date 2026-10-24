@@ -9,8 +9,9 @@ export const CURRENT_PRODUCT_RELEASE: ProductRelease = "V0.0.3";
 
 /** Independently versioned persistence/protocol axes. */
 export const CUGC_CONTAINER_VERSION = 1 as const;
-export const CUGC_SCHEMA_VERSION = "1.0.0" as const;
-export const UGCP_SCHEMA_VERSION = 1 as const;
+export const CUGC_SCHEMA_VERSION = "2.0.0" as const;
+export const LEGACY_CUGC_SCHEMA_VERSION = "1.0.0" as const;
+export const UGCP_SCHEMA_VERSION = 2 as const;
 export const WORKSPACE_STORE_VERSION = 3 as const;
 export const NATIVE_PROFILE = Object.freeze({
   profileId: "native-v7-default",

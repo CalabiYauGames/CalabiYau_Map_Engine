@@ -42,7 +42,6 @@ export function decodeScene(
   generation: number,
   signal?: AbortSignal,
   paintableItemIds: number[] | null = null,
-  dyeMasks: [number, number][] | null = null,
   eligibleItemIds: number[] | null = null,
   workerFactory: SceneDecoderWorkerFactory = createWorker,
 ): Promise<DecodeSceneOutcome> {
@@ -87,7 +86,7 @@ export function decodeScene(
     signal?.addEventListener("abort", abort, { once: true });
     try {
       worker.postMessage(
-        { type: "decode", generation, actorBuffer, paintableItemIds, dyeMasks, eligibleItemIds },
+        { type: "decode", generation, actorBuffer, paintableItemIds, eligibleItemIds },
         [actorBuffer],
       );
     } catch (error) {

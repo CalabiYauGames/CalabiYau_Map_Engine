@@ -15,6 +15,8 @@ import {
   type Vector3,
 } from "../editor/transform";
 import { isBase64Bytes } from "./base64";
+import { isLinearRgb, linearRgb } from "../editor/linearColor";
+import { CUGC_SCHEMA_VERSION } from "./versionRegistry";
 import type { NativeBaselineDescriptor } from "./nativeBaseline";
 import {
   UGCP_SCHEMA_VERSION,
@@ -434,7 +436,10 @@ function normalizeActor(input: NewActorRecord | ActorRecord, id: string): ActorR
     itemId: input.itemId,
     actorId: input.actorId ?? 0,
     transform,
-    color: input.color === undefined || input.color === null ? null : [...input.color],
+    color: input.color === undefined || input.color === null ? null : (
+      isLinearRgb(input.color) ? linearRgb(input.color)
+        : domainError("PROJECT_INVALID_INPUT", "actor color must contain three finite float32 values", { actorId: id })
+    ),
     params: [...(input.params ?? [])],
     capabilities,
   };
@@ -449,9 +454,8 @@ function validateActor(actor: ActorRecord): void {
     || (actor.nativeId !== undefined && !Number.isSafeInteger(actor.nativeId))) {
     domainError("PROJECT_INVALID_INPUT", "actor native identifiers must be safe integers", { actorId: actor.id });
   }
-  if (actor.color !== null && (actor.color.length !== 3
-    || actor.color.some((value) => !Number.isFinite(value) || value < 0 || value > 255))) {
-    domainError("PROJECT_INVALID_INPUT", "actor color must contain three byte values", { actorId: actor.id });
+  if (actor.color !== null && !isLinearRgb(actor.color)) {
+    domainError("PROJECT_INVALID_INPUT", "actor color must contain three finite float32 values", { actorId: actor.id });
   }
   if (actor.params.some((value) => !Number.isFinite(value))) {
     domainError("PROJECT_INVALID_INPUT", "actor params must be finite", { actorId: actor.id });
@@ -780,7 +784,7 @@ function validateUgcpProvenance(provenance: UgcpProvenance, field: string): void
     || provenance.exporter.productVersion.length === 0
     || typeof provenance.exporter.packageVersion !== "string"
     || provenance.exporter.packageVersion.length === 0
-    || provenance.exporter.ugcpSchemaVersion !== UGCP_SCHEMA_VERSION
+    || (provenance.exporter.ugcpSchemaVersion !== 1 && provenance.exporter.ugcpSchemaVersion !== UGCP_SCHEMA_VERSION)
     || (provenance.exporter.commit !== undefined && !PORTABLE_UGCP_ID.test(provenance.exporter.commit))) {
     domainError("PROJECT_INVALID_INPUT", `${field} provenance is invalid`);
   }
@@ -1324,7 +1328,7 @@ export class ProjectModel {
       project: {
         id: projectId,
         name: input.name,
-        cugcSchemaVersion: input.cugcSchemaVersion ?? "1.0.0",
+        cugcSchemaVersion: input.cugcSchemaVersion ?? CUGC_SCHEMA_VERSION,
         compatibilityIdentity: {
           profileId: input.nativeBaseline.profileId,
           profileRevision: input.nativeBaseline.profileRevision,

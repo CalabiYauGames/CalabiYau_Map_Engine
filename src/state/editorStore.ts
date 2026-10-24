@@ -5,6 +5,7 @@ import type { ActorCustomParams, MapLinks } from "../api/contracts";
 import { DEFAULT_PAINT_ITEM_ID } from "../tools/imageMap/paintBlocks";
 import type { Cell, CellBox } from "../editor/cells";
 import { DEFAULT_DYE_COLOR, MOSA_SETTINGS_ITEM_ID, type PersistentTransformMode } from "../editor/actors";
+import { isLinearRgb, linearRgb } from "../editor/linearColor";
 import {
   DEFAULT_PLACE_BRUSH_POLICY,
   defaultBrushSettings,
@@ -516,7 +517,7 @@ export const useEditorStore = create<EditorState>()(
         const nextItemId = placeableItemId(itemId);
         return { itemId: nextItemId, recentItemIds: withRecent(state.recentItemIds, nextItemId) };
       }),
-      setColor: (color) => set({ color }),
+      setColor: (color) => set({ color: linearRgb(color) }),
       setRotationIndex: (rotationIndex) => set({ rotationIndex: ((rotationIndex % 4) + 4) % 4 }),
       rotatePlacement: (quarterTurns) => set((state) => ({ rotationIndex: ((state.rotationIndex + quarterTurns) % 4 + 4) % 4 })),
       setBuildHeight: (buildHeight) => set({ buildHeight: normalizeBuildPlaneValue(buildHeight) }),
@@ -579,7 +580,7 @@ export const useEditorStore = create<EditorState>()(
     },
     {
       name: EDITOR_STORAGE_KEY,
-      version: 1,
+      version: 2,
       // 中文：只持久化工具偏好，渲染相关的会话字段永不出盘。
       partialize: (state) => ({
         tool: state.tool,
@@ -609,6 +610,7 @@ export const useEditorStore = create<EditorState>()(
         return {
           ...current,
           ...saved,
+          color: isLinearRgb(saved.color) ? linearRgb(saved.color) : [...DEFAULT_DYE_COLOR],
           itemId: placeableItemId(saved.itemId),
           recentItemIds: placeableRecentItemIds(saved.recentItemIds),
           buildHeight: normalizeBuildPlaneValue(saved.buildHeight),

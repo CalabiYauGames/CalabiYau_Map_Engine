@@ -231,8 +231,9 @@ describe("planning a full-size picture", () => {
     const result = plan({ width: 1, height: 2, size: { width: 1, height: 2 }, pixels, origin: { x: 3, y: 5, z: 7 } });
     // Row 0 is red and lands on the higher Z.
     expect(result.positions[2]).toBeGreaterThan(result.positions[5]);
-    expect(result.colors[0]).toBe(255);
-    expect(result.colors[5]).toBe(255);
+    expect(result.colors).toBeInstanceOf(Float32Array);
+    expect(result.colors[0]).toBe(1);
+    expect(result.colors[5]).toBe(1);
   });
 
   it("carries one shared scale and rotation", () => {

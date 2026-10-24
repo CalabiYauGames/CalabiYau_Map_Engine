@@ -11,7 +11,7 @@ import type { RegionAction, RegionFace } from "../../editor/region";
 import type { Stamp } from "../../editor/stamp";
 import type { BuildPlaneAxis } from "../../editor/buildPlane";
 import { FILL_MODES, type EditTool } from "../../state/editorStore";
-import { bytesOf, hexOf } from "./hex";
+import { LinearColorInput } from "./LinearColorInput";
 import { BrushSettingsSection } from "./BrushSettingsSection";
 import { IntegerRangeInput } from "./IntegerRangeInput";
 import { PaintPreview } from "./PaintPreview";
@@ -126,12 +126,19 @@ export function EditMenu(props: EditMenuProps) {
     if (docked) return;
     const menu = menuRef.current;
     if (!menu) return;
-    const { width, height } = menu.getBoundingClientRect();
-    setPlacement({
-      left: Math.max(4, Math.min(props.x ?? 0, window.innerWidth - width - 4)),
-      top: Math.max(4, Math.min(props.y ?? 0, window.innerHeight - height - 4)),
-    });
+    const position = (): void => {
+      const { width, height } = menu.getBoundingClientRect();
+      const next = {
+        left: Math.max(4, Math.min(props.x ?? 0, window.innerWidth - width - 4)),
+        top: Math.max(4, Math.min(props.y ?? 0, window.innerHeight - height - 4)),
+      };
+      setPlacement((previous) => previous.left === next.left && previous.top === next.top ? previous : next);
+    };
+    position();
     menu.focus({ preventScroll: true });
+    const observer = typeof ResizeObserver === "function" ? new ResizeObserver(position) : null;
+    observer?.observe(menu);
+    return () => observer?.disconnect();
   }, [docked, props.x, props.y]);
 
   useEffect(() => {
@@ -261,21 +268,7 @@ export function EditMenu(props: EditMenuProps) {
         <div className="editor-field">
           <label htmlFor="edit-menu-color">颜色</label>
           <div className="editor-field-control">
-            <input
-              id="edit-menu-color"
-              className="setting-color"
-              type="color"
-              value={hexOf(props.color)}
-              onChange={(event) => props.onColor(bytesOf(event.target.value))}
-            />
-            <input
-              className="setting-number editor-hex"
-              type="text"
-              value={hexOf(props.color)}
-              spellCheck={false}
-              aria-label="颜色十六进制"
-              onChange={(event) => props.onColor(bytesOf(event.target.value))}
-            />
+            <LinearColorInput id="edit-menu-color" color={props.color} onChange={props.onColor} />
             <button
               type="button"
               className="icon-button"
