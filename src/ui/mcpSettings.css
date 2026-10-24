@@ -1,0 +1,23 @@
+.mcp-setting-input {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  border: 1px solid #3b494f;
+  border-radius: 4px;
+  padding: 8px 10px;
+  color: #dce5e7;
+  background: #141d22;
+  font: inherit;
+}
+
+.mcp-connection-facts {
+  padding: 12px 0;
+}
+
+.mcp-connection-facts dd {
+  overflow-wrap: anywhere;
+}
+
+.mcp-connection-actions {
+  flex-wrap: wrap;
+}

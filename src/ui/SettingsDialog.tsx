@@ -1,10 +1,11 @@
-// 中文：设置弹窗：相机、显示、画质、编辑、文件目录与关于六个分页。
+// 中文：设置弹窗：相机、显示、画质、编辑、文件目录、MCP 与关于分页。
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import {
   FolderPlus,
   Gauge,
   HardDrive,
   Info,
+  Link,
   Monitor,
   RefreshCw,
   RotateCcw,
@@ -37,8 +38,9 @@ import { keyboardLockSupported } from "./keyboardGuards";
 import { isPrimaryButton } from "./pointerGuards";
 import { useInputInterfaceMode } from "./inputInterface";
 import { useMapFileAccessMode } from "./mapFileAccessMode";
+import { McpSettingsPane } from "./McpSettingsPane";
 
-type SettingsSection = "camera" | "display" | "quality" | "editing" | "roots" | "about";
+type SettingsSection = "camera" | "display" | "quality" | "editing" | "roots" | "mcp" | "about";
 
 /** The game's own names for its 整体图像质量 tiers, in its own order. */
 const IMAGE_QUALITY_LABELS: Record<ImageQuality, string> = {
@@ -104,6 +106,7 @@ const SECTIONS: { id: SettingsSection; label: string; icon: React.ReactNode }[] 
   { id: "quality", label: "画质", icon: <Sparkles size={15} /> },
   { id: "editing", label: "编辑与保存", icon: <Save size={15} /> },
   { id: "roots", label: "文件目录", icon: <HardDrive size={15} /> },
+  { id: "mcp", label: "MCP", icon: <Link size={15} /> },
   { id: "about", label: "关于", icon: <Info size={15} /> },
 ];
 
@@ -762,6 +765,7 @@ export function SettingsDialog(props: SettingsDialogProps) {
             {section === "quality" ? <QualityPane settings={props.settings} activeGpu={props.activeGpu} onPatch={props.onPatch} /> : null}
             {section === "editing" ? <EditingPane settings={props.settings} onPatch={props.onPatch} /> : null}
             {section === "roots" && fileAccessMode === "directory" ? <RootsPane busy={props.busy} fileSystemSupported={props.fileSystemSupported} onRootsChanged={props.onRootsChanged} /> : null}
+            {section === "mcp" ? <McpSettingsPane /> : null}
             {section === "about" ? <AboutPane settings={props.settings} activeGpu={props.activeGpu} fileSystemSupported={props.fileSystemSupported} librariesMissing={props.librariesMissing} /> : null}
           </div>
         </div>

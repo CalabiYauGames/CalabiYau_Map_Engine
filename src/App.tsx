@@ -9,6 +9,8 @@ import { loadItemCatalog, type ItemLookup } from "./api/loadItemCatalog";
 import { loadMeshLibrary, type MeshLibrary } from "./api/loadMeshLibrary";
 import { loadTextureLibrary, type TextureLibrary } from "./api/loadTextureLibrary";
 import { sha256Hex } from "./api/sha256";
+import { createMapEngineAdapter, MapEngineAdapterError } from "./mcp/adapter";
+import { useMapEngineMcpBridge } from "./mcp/useMapEngineMcpBridge";
 import type { ImportedMap, ItemCatalogEntry, MapLinks, MapSource, SourceListResponse } from "./api/contracts";
 import {
   buildMapFile,
@@ -348,6 +350,67 @@ interface ProjectHistoryBridge {
 }
 
 const PROJECT_PROJECTION_HISTORY_LABEL = "Synchronize editor projection";
+
+function combinedHistoryState(
+  session: AuthoringProjectSession | null,
+  editor: EditorModel | null,
+  prefabActive: boolean,
+  bridge: ProjectHistoryBridge,
+) {
+  const domain = session?.model ?? null;
+  const undoEntry = bridge.undo.at(-1);
+  const redoEntry = bridge.redo.at(-1);
+  const undoPending = Boolean(undoEntry && undoEntry.session === session
+    && undoEntry.editor === editor && domain
+    && (!undoEntry.projectionCoverage || (editor?.hasHistoryState(
+      projectionCoverageTarget(undoEntry, "undo"),
+    ) ?? false)));
+  const redoPending = Boolean(redoEntry && redoEntry.session === session
+    && redoEntry.editor === editor && domain
+    && (!redoEntry.projectionCoverage || (editor?.hasHistoryState(
+      projectionCoverageTarget(redoEntry, "redo"),
+    ) ?? false)));
+  const undoReady = Boolean(undoEntry && undoEntry.session === session
+    && undoEntry.editor === editor && domain
+    && editor?.historyStateToken === undoEntry.editorStateAfter
+    && editor.contentRevision === undoEntry.editorContentRevisionAfter
+    && (!undoEntry.projectionCoverage || editor.hasHistoryState(
+      projectionCoverageTarget(undoEntry, "undo"),
+    ))
+    && (undoEntry.projectionCoverage || (domain.undoDepth === undoEntry.domainUndoDepthAfter
+      && (!undoEntry.domainChanged || domain.undoLabel === undoEntry.label))
+      || (domain.undoDepth > undoEntry.domainUndoDepthAfter
+        && domain.undoLabel === PROJECT_PROJECTION_HISTORY_LABEL)));
+  const redoReady = Boolean(redoEntry && redoEntry.session === session
+    && redoEntry.editor === editor && domain
+    && editor?.historyStateToken === redoEntry.editorStateBefore
+    && editor.contentRevision === redoEntry.editorContentRevisionBefore
+    && (!redoEntry.projectionCoverage || editor.hasHistoryState(
+      projectionCoverageTarget(redoEntry, "redo"),
+    ))
+    && (redoEntry.projectionCoverage || (domain.undoDepth === redoEntry.domainUndoDepthBefore
+      && (!redoEntry.domainChanged || domain.redoLabel === redoEntry.label))));
+  const domainUndoLabel = domain?.undoLabel === PROJECT_PROJECTION_HISTORY_LABEL ? null : domain?.undoLabel ?? null;
+  const domainRedoLabel = domain?.redoLabel === PROJECT_PROJECTION_HISTORY_LABEL ? null : domain?.redoLabel ?? null;
+  return {
+    canUndo: prefabActive
+      ? editor?.canUndo === true
+      : undoReady || editor?.canUndo === true || (!undoPending && domainUndoLabel !== null),
+    canRedo: prefabActive
+      ? editor?.canRedo === true
+      : redoReady || editor?.canRedo === true || (!redoPending && domainRedoLabel !== null),
+    undoLabel: prefabActive
+      ? editor?.undoLabel ?? null
+      : undoReady
+        ? undoEntry?.label ?? null
+        : editor?.canUndo ? editor.undoLabel : undoPending ? null : domainUndoLabel,
+    redoLabel: prefabActive
+      ? editor?.redoLabel ?? null
+      : redoReady
+        ? redoEntry?.label ?? null
+        : editor?.canRedo ? editor.redoLabel : redoPending ? null : domainRedoLabel,
+  };
+}
 
 function isNewDirectoryCugcSaveTarget(
   target: SaveTarget,
@@ -1954,62 +2017,13 @@ export function App() {
   const unsavedWork = projectDirty || generatedUnsaved;
   const busy = projectExchangeBusy || editJobActive
     || ["listing-sources", "importing", "saving-project", "exporting-data"].includes(phase);
-  const projectDomain = projectSession?.model ?? null;
   const projectHistoryBridge = projectHistoryBridgeRef.current;
-  const bridgeUndoEntry = projectHistoryBridge.undo.at(-1);
-  const bridgeRedoEntry = projectHistoryBridge.redo.at(-1);
-  const bridgeUndoPending = Boolean(bridgeUndoEntry && bridgeUndoEntry.session === projectSession
-    && bridgeUndoEntry.editor === editModel && projectDomain
-    && (!bridgeUndoEntry.projectionCoverage || (editModel?.hasHistoryState(
-      projectionCoverageTarget(bridgeUndoEntry, "undo"),
-    ) ?? false)));
-  const bridgeRedoPending = Boolean(bridgeRedoEntry && bridgeRedoEntry.session === projectSession
-    && bridgeRedoEntry.editor === editModel && projectDomain
-    && (!bridgeRedoEntry.projectionCoverage || (editModel?.hasHistoryState(
-      projectionCoverageTarget(bridgeRedoEntry, "redo"),
-    ) ?? false)));
-  const bridgeUndoReady = Boolean(bridgeUndoEntry && bridgeUndoEntry.session === projectSession
-    && bridgeUndoEntry.editor === editModel && projectDomain
-    && editModel?.historyStateToken === bridgeUndoEntry.editorStateAfter
-    && editModel.contentRevision === bridgeUndoEntry.editorContentRevisionAfter
-    && (!bridgeUndoEntry.projectionCoverage || editModel.hasHistoryState(
-      projectionCoverageTarget(bridgeUndoEntry, "undo"),
-    ))
-    && (bridgeUndoEntry.projectionCoverage || (projectDomain.undoDepth === bridgeUndoEntry.domainUndoDepthAfter
-      && (!bridgeUndoEntry.domainChanged || projectDomain.undoLabel === bridgeUndoEntry.label))
-      || (projectDomain.undoDepth > bridgeUndoEntry.domainUndoDepthAfter
-        && projectDomain.undoLabel === PROJECT_PROJECTION_HISTORY_LABEL)));
-  const bridgeRedoReady = Boolean(bridgeRedoEntry && bridgeRedoEntry.session === projectSession
-    && bridgeRedoEntry.editor === editModel && projectDomain
-    && editModel?.historyStateToken === bridgeRedoEntry.editorStateBefore
-    && editModel.contentRevision === bridgeRedoEntry.editorContentRevisionBefore
-    && (!bridgeRedoEntry.projectionCoverage || editModel.hasHistoryState(
-      projectionCoverageTarget(bridgeRedoEntry, "redo"),
-    ))
-    && (bridgeRedoEntry.projectionCoverage || (projectDomain.undoDepth === bridgeRedoEntry.domainUndoDepthBefore
-      && (!bridgeRedoEntry.domainChanged || projectDomain.redoLabel === bridgeRedoEntry.label))));
-  const projectUndoLabel = projectDomain?.undoLabel === PROJECT_PROJECTION_HISTORY_LABEL
-    ? null
-    : projectDomain?.undoLabel ?? null;
-  const projectRedoLabel = projectDomain?.redoLabel === PROJECT_PROJECTION_HISTORY_LABEL
-    ? null
-    : projectDomain?.redoLabel ?? null;
-  const combinedCanUndo = prefabEditSession
-    ? editModel?.canUndo === true
-    : bridgeUndoReady || editModel?.canUndo === true || (!bridgeUndoPending && projectUndoLabel !== null);
-  const combinedCanRedo = prefabEditSession
-    ? editModel?.canRedo === true
-    : bridgeRedoReady || editModel?.canRedo === true || (!bridgeRedoPending && projectRedoLabel !== null);
-  const combinedUndoLabel = prefabEditSession
-    ? editModel?.undoLabel ?? null
-    : bridgeUndoReady
-      ? bridgeUndoEntry?.label ?? null
-      : editModel?.canUndo ? editModel.undoLabel : bridgeUndoPending ? null : projectUndoLabel;
-  const combinedRedoLabel = prefabEditSession
-    ? editModel?.redoLabel ?? null
-    : bridgeRedoReady
-      ? bridgeRedoEntry?.label ?? null
-      : editModel?.canRedo ? editModel.redoLabel : bridgeRedoPending ? null : projectRedoLabel;
+  const {
+    canUndo: combinedCanUndo,
+    canRedo: combinedCanRedo,
+    undoLabel: combinedUndoLabel,
+    redoLabel: combinedRedoLabel,
+  } = combinedHistoryState(projectSession, editModel, prefabEditSession !== null, projectHistoryBridge);
   const visibleHistory = useMemo(() => {
     if (!editModel) {
       return { timeline: [], cursor: 0, requiresCoordinatedTraversal: false };
@@ -6602,6 +6616,49 @@ export function App() {
       setActiveSaveRevision(null);
     }
   }, [adoptOrigin, openWorkspaceMap, pendingSaveJournal, publishProjectSession, setError, setPhase]);
+
+  const mcpAdapter = useMemo(() => createMapEngineAdapter({
+    getState: () => {
+      const editor = useEditorStore.getState();
+      const viewer = useViewerStore.getState();
+      const session = projectSessionRef.current;
+      const prefabActive = prefabEditSessionRef.current !== null;
+      const history = combinedHistoryState(session, editor.model, prefabActive, projectHistoryBridgeRef.current);
+      return {
+        model: editor.model,
+        currentMap: viewer.currentMap,
+        itemCatalog: viewer.itemCatalog,
+        projectRevision: session?.model?.currentRevision ?? 0,
+        phase: viewer.phase,
+        editing: editor.enabled,
+        tool: editor.tool,
+        busy: editor.editJobActive || editor.drag !== null || saveInFlightRef.current
+          || projectExchangeBusyRef.current || editor.pendingPair !== null
+          || editor.connecting !== null || useClipboardStore.getState().pasting
+          || pendingPrefabPlacementRef.current !== null,
+        readOnly: Boolean(session?.readOnlyReason),
+        readOnlyReason: session?.readOnlyReason ?? null,
+        preview: generatedUnsavedRef.current || prefabActive,
+        dirty: (session?.coordinator.dirty ?? editor.model?.dirty ?? false) || generatedUnsavedRef.current,
+        ...history,
+      };
+    },
+    mutate: (run) => useEditorStore.getState().mutate(run),
+    runHistory: (direction) => {
+      let historyError: string | null = null;
+      const unsubscribe = useViewerStore.subscribe((state) => {
+        if (state.error !== null) historyError = state.error;
+      });
+      try {
+        runHistory(direction);
+      } finally {
+        unsubscribe();
+      }
+      if (historyError) throw new MapEngineAdapterError("HISTORY_FAILED", historyError);
+    },
+    clearSelectionPreview: () => setPrefabObjectPreviewTarget(null),
+  }), [runHistory]);
+  useMapEngineMcpBridge(mcpAdapter);
 
   /** Materialize the current authoring snapshot as a game `.data` export only. */
   // 中文：只导出游戏原生 .data，不改动当前工程文件。

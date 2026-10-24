@@ -151,6 +151,12 @@ describe("authoring Actor projection", () => {
 
   it("blocks timeline jumps and moves the Editor side before composite Project history", () => {
     const app = readFileSync(new URL("../App.tsx", import.meta.url), "utf8");
+    const historyStateStart = app.indexOf("function combinedHistoryState(");
+    const historyStateEnd = app.indexOf("function isNewDirectoryCugcSaveTarget(", historyStateStart);
+    const historyState = app.slice(historyStateStart, historyStateEnd);
+    const adapterStart = app.indexOf("const mcpAdapter = useMemo");
+    const adapterEnd = app.indexOf("useMapEngineMcpBridge(mcpAdapter)", adapterStart);
+    const adapter = app.slice(adapterStart, adapterEnd);
     const runStart = app.indexOf("const runHistory = useCallback");
     const jumpStart = app.indexOf("const jumpHistory = useCallback", runStart);
     const actionStart = app.indexOf("const runProjectAction = useCallback", jumpStart);
@@ -188,8 +194,22 @@ describe("authoring Actor projection", () => {
     expect(runHistory).toContain("const projectionRestored = restoreProjectionHistory(projectionUndoCount)");
     expect(runHistory).toContain("if (projectHistoryAttempted) publishProjectSession(session)");
     expect(runHistory).toContain("已停止以避免状态分叉");
-    expect(app).toContain("projectDomain.undoLabel === bridgeUndoEntry.label");
-    expect(app).toContain("projectDomain.redoLabel === bridgeRedoEntry.label");
+    expect(historyStateStart).toBeGreaterThanOrEqual(0);
+    expect(historyStateEnd).toBeGreaterThan(historyStateStart);
+    expect(historyState).toContain("domain.undoLabel === undoEntry.label");
+    expect(historyState).toContain("domain.redoLabel === redoEntry.label");
+    expect(historyState).toContain("editor?.historyStateToken === undoEntry.editorStateAfter");
+    expect(historyState).toContain("editor?.historyStateToken === redoEntry.editorStateBefore");
+    expect(app).toContain(
+      "} = combinedHistoryState(projectSession, editModel, prefabEditSession !== null, projectHistoryBridge);",
+    );
+    expect(adapterStart).toBeGreaterThan(actionStart);
+    expect(adapterEnd).toBeGreaterThan(adapterStart);
+    expect(adapter).toContain(
+      "const history = combinedHistoryState(session, editor.model, prefabActive, projectHistoryBridgeRef.current);",
+    );
+    expect(adapter).toContain("...history,");
+    expect(adapter).toContain("runHistory(direction);");
   });
 
   it("rolls failed composite actions back by opaque state and only then discards redo", () => {
