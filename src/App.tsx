@@ -141,7 +141,6 @@ import { MobileFullscreenGuide } from "./ui/MobileFullscreenGuide";
 import { OpenMapDialog } from "./ui/OpenMapDialog";
 import { SceneViewport } from "./ui/SceneViewport";
 import { SettingsDialog } from "./ui/SettingsDialog";
-import { McpStatusIndicator } from "./ui/McpStatusIndicator";
 import { contextualShortcuts, shortcutSections, shouldOpenShortcutHelp } from "./ui/shortcuts";
 import { StatusBar } from "./ui/StatusBar";
 import { Toast, type ToastNotice } from "./ui/Toast";
@@ -7586,10 +7585,6 @@ export function App() {
         counts={editCounts}
         onJump={jumpHistory}
       /> : null}
-      <McpStatusIndicator onClick={() => {
-        setSettingsInitialSection("mcp");
-        setSettingsOpen(true);
-      }} />
     </StatusBar>
     <KeyboardHelpDialog open={shortcutHelpOpen} sections={shortcutReference} onClose={closeShortcutHelp} />
     {createProjectOpen ? <CreateProjectDialog
