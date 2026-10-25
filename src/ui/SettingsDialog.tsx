@@ -93,6 +93,8 @@ interface SettingsDialogProps {
   fileSystemSupported: boolean | null;
   /** Baked libraries that failed to load; `null` until boot has checked. */
   librariesMissing: string[] | null;
+  /** Initial section to show when opening the dialog. */
+  initialSection?: SettingsSection;
   onPatch(values: Partial<ViewerSettings>): void;
   onReset(): void;
   onClose(): void;
@@ -720,10 +722,10 @@ function AboutPane({ settings, activeGpu, fileSystemSupported, librariesMissing 
  * shows its effect on the scene straight away.
  */
 export function SettingsDialog(props: SettingsDialogProps) {
-  const [section, setSection] = useState<SettingsSection>("camera");
+  const [section, setSection] = useState<SettingsSection>(props.initialSection ?? "camera");
   const [confirmingReset, setConfirmingReset] = useState(false);
   const fileAccessMode = useMapFileAccessMode();
-  const { open, onClose } = props;
+  const { open, onClose, initialSection } = props;
 
   useEffect(() => {
     if (!open) {
@@ -734,6 +736,12 @@ export function SettingsDialog(props: SettingsDialogProps) {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [open, onClose]);
+
+  useEffect(() => {
+    if (open && initialSection) {
+      setSection(initialSection);
+    }
+  }, [open, initialSection]);
 
   useEffect(() => {
     if (fileAccessMode === "picker" && section === "roots") setSection("editing");

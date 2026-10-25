@@ -141,6 +141,7 @@ import { MobileFullscreenGuide } from "./ui/MobileFullscreenGuide";
 import { OpenMapDialog } from "./ui/OpenMapDialog";
 import { SceneViewport } from "./ui/SceneViewport";
 import { SettingsDialog } from "./ui/SettingsDialog";
+import { McpStatusIndicator } from "./ui/McpStatusIndicator";
 import { contextualShortcuts, shortcutSections, shouldOpenShortcutHelp } from "./ui/shortcuts";
 import { StatusBar } from "./ui/StatusBar";
 import { Toast, type ToastNotice } from "./ui/Toast";
@@ -1387,6 +1388,7 @@ export function App() {
   const [dialogOpen, setDialogOpen] = useState(false);
   const [createProjectOpen, setCreateProjectOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsInitialSection, setSettingsInitialSection] = useState<"camera" | "display" | "quality" | "editing" | "roots" | "mcp" | "about">();
   const [activeGpu, setActiveGpu] = useState<{ report: GpuReport; accelerated: boolean } | null>(null);
   const [shortcutHelpOpen, setShortcutHelpOpen] = useState(false);
   const openShortcutHelp = useCallback(() => setShortcutHelpOpen(true), []);
@@ -6657,6 +6659,7 @@ export function App() {
       if (historyError) throw new MapEngineAdapterError("HISTORY_FAILED", historyError);
     },
     clearSelectionPreview: () => setPrefabObjectPreviewTarget(null),
+    enableEditMode: () => useEditorStore.getState().setEnabled(true),
   }), [runHistory]);
   useMapEngineMcpBridge(mcpAdapter);
 
@@ -7583,6 +7586,10 @@ export function App() {
         counts={editCounts}
         onJump={jumpHistory}
       /> : null}
+      <McpStatusIndicator onClick={() => {
+        setSettingsInitialSection("mcp");
+        setSettingsOpen(true);
+      }} />
     </StatusBar>
     <KeyboardHelpDialog open={shortcutHelpOpen} sections={shortcutReference} onClose={closeShortcutHelp} />
     {createProjectOpen ? <CreateProjectDialog
@@ -7638,6 +7645,7 @@ export function App() {
       busy={busy}
       fileSystemSupported={config === null ? null : config.available}
       librariesMissing={librariesMissing}
+      initialSection={settingsInitialSection}
       onPatch={patchSettings}
       onReset={resetSettings}
       onClose={() => setSettingsOpen(false)}
