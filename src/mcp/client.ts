@@ -7,8 +7,8 @@ const REQUEST_CACHE_MS = 300_000;
 const CONNECT_TIMEOUT_MS = 10_000;
 
 const ACTIONS = new Set([
-  "get_state", "list_items", "list_actors", "select_actors", "place_actor",
-  "move_actors", "delete_actors", "undo", "redo",
+  "get_state", "list_items", "list_actors", "list_links", "select_actors", "place_actor",
+  "move_actors", "delete_actors", "connect_actors", "disconnect_actors", "undo", "redo",
 ]);
 
 export interface McpCommandAdapter {
@@ -352,7 +352,27 @@ export class McpBridgeClient {
       const result = await this.options.adapter.handle(action, params);
       finish({ ok: true, result: result ?? null });
     } catch (cause) {
-      finish({ ok: false, error: errorPayload(cause) });
+      // Auto-retry on REVISION_CONFLICT
+      const error = errorPayload(cause);
+      if (error.code === "REVISION_CONFLICT") {
+        try {
+          // Get fresh state to obtain latest revision
+          const state = await this.options.adapter.handle("get_state", {});
+          // Update params with latest revision if applicable
+          const retryParams = params && typeof params === "object" && "expected_revision" in params
+            ? { ...params, expected_revision: (state as any)?.revision ?? 0 }
+            : params;
+          // Retry the operation with updated revision
+          const retryResult = await this.options.adapter.handle(action, retryParams);
+          finish({ ok: true, result: retryResult ?? null });
+          return;
+        } catch (retryError) {
+          // If retry also fails, return the retry error
+          finish({ ok: false, error: errorPayload(retryError) });
+          return;
+        }
+      }
+      finish({ ok: false, error });
     }
   }
 

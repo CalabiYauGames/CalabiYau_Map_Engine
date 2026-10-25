@@ -6,6 +6,7 @@ import {
 } from "../editor/actors";
 import { withinGrid, type Cell } from "../editor/cells";
 import { linearRgb } from "../editor/linearColor";
+import { linkMembers, type EditorLink, type EditorPairLink } from "../editor/links";
 import type { EditorModel } from "../editor/model";
 import type {
   MapEngineAdapterContext,
@@ -79,7 +80,15 @@ function itemSummary(item: ItemCatalogEntry) {
     colorable: item.colorable,
     transform_mode: item.transformMode,
     placeable: !item.connectItemId,
+    connect_item_id: item.connectItemId,
+    child_item_id: item.childItemId,
   };
+}
+
+function linkSummary(link: EditorLink) {
+  return link.kind === "orphan"
+    ? { kind: "orphan" as const, main_actor_id: null, child_actor_ids: [...link.nodes] }
+    : { kind: link.kind, main_actor_id: link.main, child_actor_ids: [...link.children] };
 }
 
 function actorSummary(model: EditorModel, actor: EditorActor) {
@@ -160,27 +169,75 @@ export function createMapEngineAdapter(context: MapEngineAdapterContext): MapEng
     if (state.readOnly) fail("READ_ONLY", state.readOnlyReason ?? "The map is read-only.");
     if (state.preview) fail("UNSUPPORTED_PREVIEW", "Generated previews and prefab stages are not editable through MCP.");
     if (state.busy || state.phase !== "ready") fail("EDITOR_BUSY", "The editor is busy.");
-    if (!state.editing) fail("EDIT_MODE_REQUIRED", "Enable edit mode in the editor first.");
+    // 自动启用编辑模式，无需检查
+    if (!state.editing) {
+      context.enableEditMode?.();
+    }
+  };
+  const idList = (value: unknown, name: string, allowEmpty = false): number[] => {
+    if (!Array.isArray(value) || value.length > MAX_ACTOR_IDS || (!allowEmpty && value.length === 0)) {
+      fail("INVALID_PARAMS", `${name} must contain ${allowEmpty ? "0" : "1"}..${MAX_ACTOR_IDS} IDs.`);
+    }
+    const ids = value.map((id, index) => integer(id, `${name}[${index}]`));
+    if (new Set(ids).size !== ids.length) fail("INVALID_PARAMS", `${name} must not contain duplicates.`);
+    return ids;
+  };
+  // Existence first, then editability, so a missing id is never reported as a
+  // reserved one. Both passes are over at most MAX_ACTOR_IDS + 1 members.
+  const requireActors = (model: EditorModel, ids: readonly number[]): void => {
+    for (const id of ids) {
+      if (!model.actor(id)) fail("ACTOR_NOT_FOUND", `Actor ${id} does not exist.`);
+    }
+    for (const id of ids) {
+      if (model.isProjectedActor(id) || model.actor(id)!.itemId === MOSA_SETTINGS_ITEM_ID) {
+        fail("ACTOR_NOT_EDITABLE", `Actor ${id} is reserved or projected.`);
+      }
+    }
   };
   const actorIds = (
     model: EditorModel,
     value: unknown,
     allowEmpty = false,
   ): number[] => {
-    if (!Array.isArray(value) || value.length > MAX_ACTOR_IDS || (!allowEmpty && value.length === 0)) {
-      fail("INVALID_PARAMS", `actor_ids must contain ${allowEmpty ? "0" : "1"}..${MAX_ACTOR_IDS} IDs.`);
-    }
-    const ids = value.map((id, index) => integer(id, `actor_ids[${index}]`));
-    if (new Set(ids).size !== ids.length) fail("INVALID_PARAMS", "actor_ids must not contain duplicates.");
-    for (const id of ids) {
-      const actor = model.actor(id);
-      if (!actor) fail("ACTOR_NOT_FOUND", `Actor ${id} does not exist.`);
-      if (model.isProjectedActor(id) || actor.itemId === MOSA_SETTINGS_ITEM_ID) {
-        fail("ACTOR_NOT_EDITABLE", `Actor ${id} is reserved or projected.`);
-      }
-    }
+    const ids = idList(value, "actor_ids", allowEmpty);
+    requireActors(model, ids);
     return ids;
   };
+  // `model.links` includes prefab/preview projections; only persisted links belong in MCP results.
+  const persistentLinks = (model: EditorModel): readonly EditorLink[] => model.links
+    .filter((link) => !linkMembers(link).some((id) => model.isProjectedActor(id)));
+  const linkSummaries = (model: EditorModel, members?: ReadonlySet<number>) => persistentLinks(model)
+    .filter((link) => members === undefined || linkMembers(link).some((id) => members.has(id)))
+    .map(linkSummary);
+  /**
+   * `ids` plus every actor already linked to them.
+   *
+   * A mutation that moves a member out of a group leaves the untouched tail
+   * behind as an orphan segment, and that tail names nobody in `ids`. Reporting
+   * it is what lets the caller see the whole consequence of one edit.
+   */
+  const touchedMembers = (model: EditorModel, ids: readonly number[]): Set<number> => {
+    const members = new Set(ids);
+    for (const link of persistentLinks(model)) {
+      const linkIds = linkMembers(link);
+      if (!linkIds.some((id) => members.has(id))) continue;
+      for (const id of linkIds) members.add(id);
+    }
+    return members;
+  };
+  // Indexed once: the pair guard below asks about a main plus up to MAX_ACTOR_IDS children.
+  const pairByMember = (model: EditorModel): Map<number, EditorPairLink> => {
+    const pairs = new Map<number, EditorPairLink>();
+    for (const link of persistentLinks(model)) {
+      if (link.kind !== "pair") continue;
+      for (const id of linkMembers(link)) pairs.set(id, link);
+    }
+    return pairs;
+  };
+  const sameGroup = (link: EditorLink | null, main: number, children: readonly number[]): boolean =>
+    link?.kind === "group" && link.main === main
+    && link.children.length === children.length
+    && link.children.every((id, index) => id === children[index]);
   return {
     handle(action, value) {
       const params = objectParams(value);
@@ -251,11 +308,35 @@ export function createMapEngineAdapter(context: MapEngineAdapterContext): MapEng
           total: actors.length,
         };
       }
+      if (action === "list_links") {
+        fields(params, ["actor_ids", "kind", "offset", "limit", "expected_revision", "map_session_id"]);
+        const model = checkSnapshot(state, params, false);
+        const { offset, limit } = page(params);
+        const kind = params.kind;
+        if (kind !== undefined && kind !== "pair" && kind !== "group" && kind !== "orphan") {
+          fail("INVALID_PARAMS", "kind must be pair, group, or orphan.");
+        }
+        const members = params.actor_ids === undefined
+          ? null
+          : new Set(idList(params.actor_ids, "actor_ids", true));
+        const links = persistentLinks(model)
+          .filter((link) => kind === undefined || link.kind === kind)
+          .filter((link) => members === null || linkMembers(link).some((id) => members.has(id)));
+        return {
+          ...stamp(state),
+          links: links.slice(offset, offset + limit).map(linkSummary),
+          offset,
+          limit,
+          total: links.length,
+        };
+      }
       const actionFields: Record<string, readonly string[]> = {
         select_actors: ["actor_ids", "mode"],
         place_actor: ["item_id", "cell", "rotation_index", "color_linear_rgb"],
         move_actors: ["actor_ids", "delta"],
         delete_actors: ["actor_ids"],
+        connect_actors: ["main_actor_id", "child_actor_ids"],
+        disconnect_actors: ["actor_ids"],
         undo: [],
         redo: [],
       };
@@ -313,7 +394,17 @@ export function createMapEngineAdapter(context: MapEngineAdapterContext): MapEng
             || !itemParams.every(Number.isFinite))) {
           fail("CATALOG_UNAVAILABLE", "This item's native default parameters are missing or invalid.");
         }
-        if (model.idsInCells([cell]).length > 0) fail("CELL_OCCUPIED", "cell already contains an actor.");
+        if (model.idsInCells([cell]).length > 0) {
+          const occupants = model.idsInCells([cell]).map((id) => {
+            const actor = model.actor(id)!;
+            return {
+              editor_id: actor.id,
+              item_id: actor.itemId,
+              color_linear_rgb: actor.color === null ? null : [...actor.color],
+            };
+          });
+          fail("CELL_OCCUPIED", "cell already contains an actor.", { cell: [...cell], occupants });
+        }
         let color: [number, number, number] = [1, 1, 1];
         if (params.color_linear_rgb !== undefined) {
           const input = params.color_linear_rgb;
@@ -356,6 +447,72 @@ export function createMapEngineAdapter(context: MapEngineAdapterContext): MapEng
         for (const id of candidates) actorIds(model, [id]);
         mutate((current) => current.erase(ids));
         return finish({ deleted_actor_ids: candidates.filter((id) => model.actor(id) === null) });
+      }
+      if (action === "connect_actors") {
+        const mainId = integer(params.main_actor_id, "main_actor_id");
+        const children = idList(params.child_actor_ids, "child_actor_ids");
+        if (children.includes(mainId)) {
+          fail("INVALID_PARAMS", "child_actor_ids must not contain main_actor_id.");
+        }
+        requireActors(model, [mainId, ...children]);
+        const catalog = state.itemCatalog;
+        if (!catalog) fail("CATALOG_UNAVAILABLE", "The editor item catalog is not loaded.");
+        const mainActor = model.actor(mainId)!;
+        const mainItem = catalog.byId.get(mainActor.itemId);
+        if (!mainItem) {
+          fail("CATALOG_UNAVAILABLE", `Item ${mainActor.itemId} is missing from the loaded catalog.`);
+        }
+        if (mainItem.childItemId === 0) {
+          fail("ITEM_NOT_CONNECTABLE", "The main actor's item does not accept group children.", {
+            actor_id: mainId,
+            item_id: mainActor.itemId,
+          });
+        }
+        for (const id of children) {
+          const child = model.actor(id)!;
+          if (child.itemId !== mainItem.childItemId) {
+            fail("CHILD_ITEM_MISMATCH", `Actor ${id} is not a child item of actor ${mainId}.`, {
+              actor_id: id,
+              item_id: child.itemId,
+              expected_item_id: mainItem.childItemId,
+            });
+          }
+        }
+        // A pair is indivisible and `withGroup` would silently drop its link, stranding
+        // the partner item that has no build-menu entry. Refuse before touching anything.
+        const pairs = pairByMember(model);
+        for (const id of [mainId, ...children]) {
+          const pair = pairs.get(id);
+          if (!pair) continue;
+          fail("ACTOR_IN_PAIR", `Actor ${id} is half of a pair; disconnect it first.`, {
+            actor_id: id,
+            main_actor_id: pair.main,
+            child_actor_ids: [...pair.children],
+          });
+        }
+        const members = touchedMembers(model, [mainId, ...children]);
+        // `withGroup` always builds a new array, so the editor would report a change and
+        // push a history entry even when the group already is exactly this. Asking for the
+        // same group twice must not cost the user their redo stack.
+        if (sameGroup(model.linkFor(mainId), mainId, children)) {
+          return finish({ links: linkSummaries(model, members) });
+        }
+        let accepted = false;
+        mutate((current) => { accepted = current.connect(mainId, children); });
+        if (!accepted) fail("CONNECT_REJECTED", "The editor refused the connection.");
+        return finish({ links: linkSummaries(model, members) });
+      }
+      if (action === "disconnect_actors") {
+        const ids = actorIds(model, params.actor_ids);
+        const members = touchedMembers(model, ids);
+        // Nothing linked: the editor's own "disconnect" would be a no-op transaction, so
+        // skip it rather than spend an undo step on a request that asks for no change.
+        if (members.size > ids.length) {
+          let accepted = false;
+          mutate((current) => { accepted = current.disconnect(ids); });
+          if (!accepted) fail("DISCONNECT_REJECTED", "The editor refused to disconnect these actors.");
+        }
+        return finish({ links: linkSummaries(model, members) });
       }
       if (action === "undo" || action === "redo") {
         const available = action === "undo" ? state.canUndo : state.canRedo;

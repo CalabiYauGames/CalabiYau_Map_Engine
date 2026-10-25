@@ -30,4 +30,5 @@ export interface MapEngineAdapterContext {
   mutate(run: (model: EditorModel) => unknown): void;
   runHistory(direction: "undo" | "redo"): void;
   clearSelectionPreview(): void;
+  enableEditMode?(): void;
 }

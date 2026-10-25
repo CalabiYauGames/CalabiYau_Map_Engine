@@ -181,6 +181,18 @@ describe("MCP WebSocket bridge", () => {
     expect(h.adapter.handle).not.toHaveBeenCalled();
   });
 
+  it("forwards the link actions to the adapter", async () => {
+    const h = setup();
+    h.client.start(true);
+    await settle();
+    welcome(h.sockets[0]);
+    for (const action of ["list_links", "connect_actors", "disconnect_actors"]) {
+      request(h.sockets[0], `link-${action}`, action, {});
+      await settle();
+      expect(h.adapter.handle).toHaveBeenCalledWith(action, {});
+    }
+  });
+
   it("deduplicates pending and completed writes while preserving domain errors", async () => {
     const h = setup();
     let resolve!: (value: unknown) => void;

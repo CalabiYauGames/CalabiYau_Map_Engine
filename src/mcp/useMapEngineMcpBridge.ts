@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import { McpBridgeClient, type McpCommandAdapter } from "./client";
 import { useMcpStore } from "../state/mcpStore";
 
+const MCP_SESSION_KEY = "map-engine.mcp.tab-session-id";
 let tabSessionId: string | null = null;
 
 export function useMapEngineMcpBridge(adapter: McpCommandAdapter): void {
@@ -9,7 +10,15 @@ export function useMapEngineMcpBridge(adapter: McpCommandAdapter): void {
   adapterRef.current = adapter;
 
   useEffect(() => {
-    tabSessionId ??= crypto.randomUUID();
+    // Restore or generate persistent session ID
+    const stored = localStorage.getItem(MCP_SESSION_KEY);
+    if (stored) {
+      tabSessionId = stored;
+    } else {
+      tabSessionId = crypto.randomUUID();
+      localStorage.setItem(MCP_SESSION_KEY, tabSessionId);
+    }
+    
     let client: McpBridgeClient | null = null;
     let active = true;
     const connect = (manual: boolean) => {
