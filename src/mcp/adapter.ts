@@ -169,10 +169,7 @@ export function createMapEngineAdapter(context: MapEngineAdapterContext): MapEng
     if (state.readOnly) fail("READ_ONLY", state.readOnlyReason ?? "The map is read-only.");
     if (state.preview) fail("UNSUPPORTED_PREVIEW", "Generated previews and prefab stages are not editable through MCP.");
     if (state.busy || state.phase !== "ready") fail("EDITOR_BUSY", "The editor is busy.");
-    // 自动启用编辑模式，无需检查
-    if (!state.editing) {
-      context.enableEditMode?.();
-    }
+    if (!state.editing) fail("EDIT_MODE_REQUIRED", "当前状态为只读，需要用户手动开启编辑模式。");
   };
   const idList = (value: unknown, name: string, allowEmpty = false): number[] => {
     if (!Array.isArray(value) || value.length > MAX_ACTOR_IDS || (!allowEmpty && value.length === 0)) {
