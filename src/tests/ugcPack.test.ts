@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { createHash } from "node:crypto";
-import { readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { beforeAll, describe, expect, it } from "vitest";
@@ -220,7 +220,9 @@ describe("protected UGC WASM pack", () => {
     expect(() => pack.openArchive("cugc", tampered)).toThrow(/code 6/);
   });
 
-  it("compiles the real sample to its fixed scene summary and valid artifacts", () => {
+  // The real game map is a local fixture outside this repository. Clean CI
+  // checkouts still exercise the synthetic WASM round trips below.
+  it.skipIf(!existsSync(TEST_MAPS))("compiles the real sample to its fixed scene summary and valid artifacts", () => {
     const { name, bytes } = sampleData();
     const compiled = pack.compile(bytes, name);
     const manifest = compiled.loadedScene.manifest;
