@@ -435,11 +435,34 @@ function configuredRenderer(request: RendererRequest): ConfiguredRenderer {
   return { renderer, accelerated, report };
 }
 
+/** What an MCP caller can ask a captured frame to look like. */
+export interface CaptureViewOptions {
+  width?: number;
+  height?: number;
+  format?: "jpeg" | "png";
+  quality?: number;
+}
+
+/** One captured frame, base64-encoded so it can cross the MCP bridge as JSON. */
+export interface CapturedView {
+  data_url: string;
+  mime_type: string;
+  width: number;
+  height: number;
+}
+
+function captureFailure(message: string): Error {
+  return Object.assign(new Error(message), { code: "CAPTURE_FAILED" });
+}
+
 // 中文：视口主控制器：持有渲染器/相机/各图层，并编排每帧命令。
 export class SceneController {
   private renderer: WebGLRenderer;
   private readonly scene = new Scene();
   private readonly camera = new PerspectiveCamera(58, 1, 0.01, 2500);
+  private readonly cameraTarget = new Vector3();
+  private readonly cameraTargetPosition = new Vector3();
+  private cameraTargetSet = false;
   private post: ScenePost;
   /** The opaque scene's depth, for the surfaces that fade against it. */
   private readonly depth = new SceneDepth();
@@ -3294,11 +3317,17 @@ export class SceneController {
 
   /** Where the camera stands now, in the form `restoreCamera` takes it back. */
   cameraPose(): CameraPose {
-    const ahead = this.camera.getWorldDirection(new Vector3());
-    // A point on the view ray rather than the direction itself: `placeAt` looks
-    // at a place. Any distance reproduces the same heading; ten units is far
-    // enough that the two points do not round together.
-    const target = ahead.multiplyScalar(10).add(this.camera.position);
+    const ahead = this.camera.getWorldDirection(this.cameraTargetPosition);
+    // The stored target only answers while the camera still looks at it. An FPS
+    // controller keeps no target of its own: one step or one turn leaves the point
+    // behind, and reporting it would describe a view nobody is looking at.
+    const toTarget = new Vector3().subVectors(this.cameraTarget, this.camera.position);
+    const aimed = this.cameraTargetSet
+      && toTarget.lengthSq() > 0
+      && ahead.dot(toTarget.normalize()) > 0.9999;
+    const target = aimed
+      ? this.cameraTarget
+      : ahead.multiplyScalar(10).add(this.camera.position);
     return { position: this.camera.position.toArray(), target: target.toArray() };
   }
 
@@ -3313,6 +3342,59 @@ export class SceneController {
     this.placeCamera(pose.position, pose.target);
     const bounds = this.drawnBounds();
     if (bounds) fitClipPlanes(this.camera, bounds);
+  }
+
+  /**
+   * Draw the current view and read it back as an image.
+   *
+   * The read happens in the same task as the draw on purpose: the viewport
+   * renderer runs without `preserveDrawingBuffer`, so the browser may clear the
+   * buffer once the frame is composited and a deferred read comes back blank.
+   * The camera aspect is temporarily matched to the requested image, so a
+   * square request does not stretch the view, and is restored before returning.
+   */
+  // 中文：同步绘制一帧并导出为 JPEG/PNG，供 MCP 截图使用。
+  captureView(options: CaptureViewOptions = {}): CapturedView {
+    const source = this.renderer.domElement;
+    const width = Math.max(64, Math.round(options.width ?? 960));
+    const height = Math.max(64, Math.round(options.height ?? 540));
+    const previousAspect = this.camera.aspect;
+    this.camera.aspect = width / height;
+    this.camera.updateProjectionMatrix();
+    // Everything below runs on a temporarily reshaped camera, so the restore is in
+    // a `finally`: one throw from the render chain would otherwise leave the whole
+    // viewport stretched, with nothing pointing at the cause.
+    try {
+      this.camera.updateMatrixWorld();
+      this.camera.matrixWorldInverse.copy(this.camera.matrixWorld).invert();
+      // The offscreen depth/shadow passes are cached against a camera revision, so a capture
+      // taken right after a move has to publish that move before it asks for them.
+      this.trackCameraChanges();
+      this.actors.updateCulling(this.camera);
+      this.overlay?.updateCulling(this.camera);
+      this.gizmos.faceCamera(this.camera, this.viewportHeight);
+      this.preview.follow(this.camera);
+      this.drawSunShadows();
+      this.drawSceneDepth();
+      this.post.render();
+
+      const target = document.createElement("canvas");
+      target.width = width;
+      target.height = height;
+      const context = target.getContext("2d");
+      if (!context) throw captureFailure("浏览器无法创建 2D 画布。");
+      context.drawImage(source, 0, 0, width, height);
+
+      const format = options.format === "png" ? "png" : "jpeg";
+      const mimeType = `image/${format}`;
+      const quality = Math.min(Math.max(options.quality ?? 0.72, 0.1), 1);
+      return { data_url: target.toDataURL(mimeType, quality), mime_type: mimeType, width, height };
+    } finally {
+      this.camera.aspect = previousAspect;
+      this.camera.updateProjectionMatrix();
+      // Leave the caches knowing the viewport aspect is back, so the next frame is not stale.
+      this.trackCameraChanges();
+    }
   }
 
   // 中文：把相机聚焦到当前选中的 actor。
@@ -3336,7 +3418,9 @@ export class SceneController {
    * hunted by flying around until it reappears.
    */
   placeCamera(position: [number, number, number], target: [number, number, number]): void {
-    this.controls.placeAt(new Vector3(...position), new Vector3(...target));
+    this.cameraTarget.set(...target);
+    this.cameraTargetSet = true;
+    this.controls.placeAt(new Vector3(...position), this.cameraTarget);
   }
 
   // 中文：射线拾取 actor：体素与自由 actor 取更近者并高亮选中框。
