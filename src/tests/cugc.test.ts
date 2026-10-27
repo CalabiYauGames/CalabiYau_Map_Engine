@@ -396,6 +396,30 @@ describe("CUGC containerVersion 1", () => {
     );
   });
 
+  it("keeps the JSON key quota proportional to the Actor quota", async () => {
+    // Regression: the quota was a flat 250_000, which at ~7 keys per ActorSpec
+    // only survived about 35k Actors. A panel-built character pushes a map past
+    // that in one sitting, so an ordinary save died with
+    // CUGC_JSON_LIMIT_EXCEEDED ("JSON key quota exceeded in project/project.json").
+    const source = await payload();
+    const actors = 36_000;
+    const added = Array.from({ length: actors }, (_, index) => ({
+      itemId: 7,
+      color: [1, 1, 1],
+      params: [0, 0, 0, 0],
+      transform: { mode: 2, location: [index, 0, 0], rotation: [0, 0, 0], scale: [0.001, 0.01, 0.01] },
+    }));
+    const encoded = await encodeCugc({
+      ...source,
+      project: { ...source.project, editPlanChain: [{ added }] } as CugcJsonObject,
+    });
+    const decoded = await decodeCugc(encoded);
+    const chain = (decoded.payload.project as Record<string, unknown>).editPlanChain as {
+      added: unknown[];
+    }[];
+    expect(chain[0].added).toHaveLength(actors);
+  });
+
   it("rejects undeclared ZIP content and NativeBaseline descriptor/index mismatch", async () => {
     const encoded = await encodeCugc(await payload());
     const files = unzipSync(await openArchiveEnvelope("cugc", encoded));

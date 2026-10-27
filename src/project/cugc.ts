@@ -120,6 +120,30 @@ export interface CugcLimits {
   readonly maxActors: number;
 }
 
+/**
+ * JSON keys one `ActorSpec` costs inside `project/project.json`.
+ *
+ * `transform` contributes `mode`, `location`, `rotation`/`scale` (4 keys), plus
+ * `itemId`, `color` and `params` on the Actor itself. Round up for headroom.
+ */
+const ACTOR_JSON_KEYS = 8;
+
+/** Keys the project envelope, manifest mirror and per-plan wrappers add. */
+const JSON_KEY_OVERHEAD = 4_096;
+
+/**
+ * Hard ceiling on JSON keys, independent of `maxActors`.
+ *
+ * The key quota guards parsing cost, not payload size: every key becomes a live
+ * JS property, so a 32 MiB blob of `{"a":0,"b":0,...}` explodes into millions of
+ * properties long before the byte quota notices. Deriving the number purely from
+ * `maxActors` put it at 16M, which no input can reach -- the byte quota alone
+ * admits roughly 5.5M keys at six bytes each -- so it stopped guarding anything.
+ * This ceiling is low enough to fire on that payload and still far above any map
+ * that fits in `maxJsonEntryBytes`.
+ */
+const JSON_KEY_CEILING = 4_000_000;
+
 export const DEFAULT_CUGC_LIMITS: CugcLimits = Object.freeze({
   maxInputBytes: 512 * MIB,
   maxEntries: 4_096,
@@ -129,7 +153,12 @@ export const DEFAULT_CUGC_LIMITS: CugcLimits = Object.freeze({
   maxManifestBytes: 1 * MIB,
   maxJsonEntryBytes: 32 * MIB,
   maxJsonDepth: 96,
-  maxJsonKeys: 250_000,
+  // The edit-plan chain in project.json holds one ActorSpec per placed Actor, so
+  // this quota has to scale with `maxActors`. It used to be a flat 250_000,
+  // which at ~7 keys per Actor only survived about 35k Actors -- an order of
+  // magnitude below what the editor builds in one sitting, so a large but
+  // perfectly ordinary map failed to save with CUGC_JSON_LIMIT_EXCEEDED.
+  maxJsonKeys: Math.min(2_000_000 * ACTOR_JSON_KEYS + JSON_KEY_OVERHEAD, JSON_KEY_CEILING),
   // UGCP canonical bytes can exceed 8 MiB after base64 expansion.
   maxJsonStringLength: 16 * MIB,
   maxPathBytes: 512,
