@@ -17,3 +17,6 @@ e2e/
 
 # Bytecode written while running the offline asset bakers.
 tools/**/__pycache__/
+
+# Local agent workspace: session memory, backups and scratch files.
+.workbuddy-ai/
