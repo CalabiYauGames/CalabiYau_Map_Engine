@@ -62,6 +62,8 @@ function fixture(actors: EditorActor[] = []) {
     item(5, { name: "Solid", transformMode: 3, colorable: false }),
     item(112, { name: "Portal", connectItemId: 113 }),
     item(113, { name: "" }),
+    item(200, { name: "Scoreboard", childItemId: 201 }),
+    item(201, { name: "Score zone" }),
     item(999),
   ];
   const catalog: ItemLookup = {
@@ -124,6 +126,15 @@ function expectError(code: string, operation: () => unknown): void {
   }
 }
 
+function errorOf(operation: () => unknown): MapEngineAdapterError {
+  try {
+    operation();
+  } catch (error) {
+    return error as MapEngineAdapterError;
+  }
+  throw new Error("Expected the operation to fail");
+}
+
 afterEach(() => useEditorStore.getState().endSession());
 
 describe("MCP map adapter queries", () => {
@@ -143,10 +154,14 @@ describe("MCP map adapter queries", () => {
   it("lists only palette items, with search and bounded pagination", () => {
     const { adapter } = fixture();
     expect(adapter.handle("list_items", { limit: 1 })).toMatchObject({
-      total: 4,
+      total: 6,
       offset: 0,
       limit: 1,
-      items: [{ item_id: 1, placeable: true }],
+      items: [{ item_id: 1, placeable: true, connect_item_id: 0, child_item_id: 0 }],
+    });
+    expect(adapter.handle("list_items", { query: "scoreboard" })).toMatchObject({
+      total: 1,
+      items: [{ item_id: 200, placeable: true, child_item_id: 201 }],
     });
     expect(adapter.handle("list_items", { query: "portal" })).toMatchObject({
       total: 1,
@@ -441,5 +456,282 @@ describe("MCP map adapter guards", () => {
     expectError("INVALID_PARAMS", () => adapter.handle("get_state", { arbitrary_script: "x" }));
     expectError("INVALID_PARAMS", () => mutate("select_actors", { actor_ids: [0, 0] }));
     expectError("INVALID_PARAMS", () => mutate("select_actors", { actor_ids: Array(257).fill(0) }));
+  });
+});
+
+// item 200 accepts item 201 as a group child; item 1 accepts none.
+const linkScene = () => [
+  actor(0, [0, 0, 0], 200),
+  actor(1, [1, 0, 0], 201),
+  actor(2, [2, 0, 0], 201),
+  actor(3, [3, 0, 0], 201),
+  actor(4, [4, 0, 0], 200),
+  actor(5, [5, 0, 0], 201),
+];
+
+function pairLink() {
+  const link = useEditorStore.getState().model!.links.find((entry) => entry.kind === "pair");
+  if (link?.kind !== "pair") throw new Error("Expected a pair link");
+  return link;
+}
+
+describe("MCP link adapter queries", () => {
+  it("lists pair, group, and orphan links in editor order with filters and paging", () => {
+    const { adapter } = fixture(linkScene());
+    const editor = useEditorStore.getState();
+    editor.mutate((model) => model.placePair({
+      main: { itemId: 112, cell: [8, 8, 0], rotationIndex: 0, color: null },
+      partner: { itemId: 113, cell: [9, 8, 0], rotationIndex: 0, color: null },
+    }));
+    editor.mutate((model) => model.connect(0, [1, 2]));
+    editor.mutate((model) => model.connect(4, [3, 5]));
+    editor.mutate((model) => model.disconnect([3]));
+
+    expect(adapter.handle("list_links", {})).toMatchObject({
+      total: 3,
+      offset: 0,
+      limit: 100,
+      links: [
+        { kind: "pair", main_actor_id: -1, child_actor_ids: [-2] },
+        { kind: "group", main_actor_id: 0, child_actor_ids: [1, 2] },
+        { kind: "orphan", main_actor_id: null, child_actor_ids: [3, 5] },
+      ],
+    });
+    expect(adapter.handle("list_links", { kind: "group" })).toMatchObject({
+      total: 1,
+      links: [{ kind: "group", main_actor_id: 0, child_actor_ids: [1, 2] }],
+    });
+    expect(adapter.handle("list_links", { actor_ids: [2, 4096] })).toMatchObject({
+      total: 1,
+      links: [{ kind: "group", main_actor_id: 0, child_actor_ids: [1, 2] }],
+    });
+    expect(adapter.handle("list_links", { actor_ids: [5] })).toMatchObject({
+      total: 1,
+      links: [{ kind: "orphan", main_actor_id: null, child_actor_ids: [3, 5] }],
+    });
+    expect(adapter.handle("list_links", { actor_ids: [] })).toMatchObject({ total: 0, links: [] });
+    expect(adapter.handle("list_links", { offset: 1, limit: 1 })).toMatchObject({
+      total: 3,
+      offset: 1,
+      limit: 1,
+      links: [{ kind: "group", main_actor_id: 0 }],
+    });
+  });
+
+  it("returns no links for an empty map and hides projected links", () => {
+    const empty = fixture();
+    expect(empty.adapter.handle("list_links", {})).toMatchObject({ links: [], total: 0 });
+
+    const { adapter } = fixture(linkScene());
+    useEditorStore.getState().mutate((model) => {
+      model.connect(0, [1]);
+      model.reconcileProjectedActors([
+        { stableKey: "prefab:a", ownerId: "prefab", actor: actor(20, [10, 10, 0], 112) },
+        { stableKey: "prefab:b", ownerId: "prefab", actor: actor(21, [11, 10, 0], 113) },
+      ], [{ kind: "pair", mainStableKey: "prefab:a", childStableKeys: ["prefab:b"] }]);
+    });
+    expect(useEditorStore.getState().model!.links).toHaveLength(2);
+    expect(adapter.handle("list_links", {})).toMatchObject({
+      total: 1,
+      links: [{ kind: "group", main_actor_id: 0, child_actor_ids: [1] }],
+    });
+  });
+
+  it("rejects malformed link queries and reports a missing map", () => {
+    const { adapter, overrides } = fixture(linkScene());
+    expectError("INVALID_PARAMS", () => adapter.handle("list_links", { kind: "orphaned" }));
+    expectError("INVALID_PARAMS", () => adapter.handle("list_links", { actor_ids: [1, 1] }));
+    expectError("INVALID_PARAMS", () => adapter.handle("list_links", { actor_ids: Array(257).fill(0) }));
+    expectError("INVALID_PARAMS", () => adapter.handle("list_links", { actor_ids: "1" }));
+    expectError("INVALID_PARAMS", () => adapter.handle("list_links", { links: [] }));
+    overrides.model = null;
+    overrides.currentMap = null;
+    expectError("NO_MAP", () => adapter.handle("list_links", {}));
+  });
+});
+
+describe("MCP link adapter mutations", () => {
+  it("connects children in the requested order and replaces existing groups", () => {
+    const { mutate } = fixture(linkScene());
+    expect(mutate("connect_actors", { main_actor_id: 0, child_actor_ids: [2, 1] })).toMatchObject({
+      changed: true,
+      links: [{ kind: "group", main_actor_id: 0, child_actor_ids: [2, 1] }],
+    });
+    expect(useEditorStore.getState().model!.linkFor(1)).toMatchObject({
+      kind: "group", main: 0, children: [2, 1],
+    });
+    // Stealing a child leaves the old group truncated, and the reply names both.
+    expect(mutate("connect_actors", { main_actor_id: 4, child_actor_ids: [1] })).toMatchObject({
+      changed: true,
+      links: [
+        { kind: "group", main_actor_id: 0, child_actor_ids: [2] },
+        { kind: "group", main_actor_id: 4, child_actor_ids: [1] },
+      ],
+    });
+    expect(useEditorStore.getState().model!.links).toMatchObject([
+      { kind: "group", main: 0, children: [2] },
+      { kind: "group", main: 4, children: [1] },
+    ]);
+  });
+
+  it("leaves the untouched tail of a replaced group as an orphan", () => {
+    const { mutate, adapter } = fixture(linkScene());
+    mutate("connect_actors", { main_actor_id: 0, child_actor_ids: [1, 2, 3, 5] });
+    expect(mutate("connect_actors", { main_actor_id: 4, child_actor_ids: [2] })).toMatchObject({
+      changed: true,
+      links: [
+        { kind: "group", main_actor_id: 0, child_actor_ids: [1] },
+        { kind: "orphan", main_actor_id: null, child_actor_ids: [3, 5] },
+        { kind: "group", main_actor_id: 4, child_actor_ids: [2] },
+      ],
+    });
+    expect(adapter.handle("list_links", {})).toMatchObject({
+      total: 3,
+      links: [
+        { kind: "group", main_actor_id: 0, child_actor_ids: [1] },
+        { kind: "orphan", main_actor_id: null, child_actor_ids: [3, 5] },
+        { kind: "group", main_actor_id: 4, child_actor_ids: [2] },
+      ],
+    });
+  });
+
+  it("does not spend history or clear redo on a connect that already holds", () => {
+    const { adapter, mutate, snapshot } = fixture(linkScene());
+    expect(mutate("connect_actors", { main_actor_id: 0, child_actor_ids: [1, 2] })).toMatchObject({
+      changed: true,
+    });
+    mutate("move_actors", { actor_ids: [0], delta: [0, 1, 0] });
+    expect(mutate("undo")).toMatchObject({ changed: true });
+    expect(adapter.handle("get_state", {})).toMatchObject({ can_redo: true });
+
+    const settled = snapshot();
+    expect(mutate("connect_actors", { main_actor_id: 0, child_actor_ids: [1, 2] })).toMatchObject({
+      changed: false,
+      revision: settled.revision,
+    });
+    // The native transaction would have cleared this redo stack for no reason.
+    expect(adapter.handle("get_state", {})).toMatchObject({ can_redo: true });
+    expect(mutate("undo")).toMatchObject({ changed: true });
+    expect(adapter.handle("list_links", {})).toMatchObject({ total: 0 });
+  });
+
+  it("rejects every invalid connect request without touching the model", () => {
+    const { mutate } = fixture([...linkScene(), actor(6, [6, 0, 0], 1), actor(7, [7, 0, 0], 999)]);
+    const linksBefore = useEditorStore.getState().model!.links.length;
+    const idsBefore = useEditorStore.getState().model!.actor(0)!.actorId;
+    expectError("INVALID_PARAMS", () => mutate("connect_actors", { main_actor_id: 0, child_actor_ids: [] }));
+    expectError("INVALID_PARAMS", () => mutate("connect_actors", { main_actor_id: 0, child_actor_ids: [1, 1] }));
+    expectError("INVALID_PARAMS", () => mutate("connect_actors", { main_actor_id: 0, child_actor_ids: [0] }));
+    expectError("INVALID_PARAMS", () => mutate("connect_actors", { main_actor_id: 0, child_actor_ids: Array(257).fill(1) }));
+    expectError("INVALID_PARAMS", () => mutate("connect_actors", { main_actor_id: 0.5, child_actor_ids: [1] }));
+    expectError("INVALID_PARAMS", () => mutate("connect_actors", { main_actor_id: 0, child_actor_ids: [1], mode: "x" }));
+    expectError("ACTOR_NOT_FOUND", () => mutate("connect_actors", { main_actor_id: 0, child_actor_ids: [42] }));
+    expectError("ACTOR_NOT_FOUND", () => mutate("connect_actors", { main_actor_id: 42, child_actor_ids: [1] }));
+    expectError("ACTOR_NOT_EDITABLE", () => mutate("connect_actors", { main_actor_id: 0, child_actor_ids: [7] }));
+    expectError("ITEM_NOT_CONNECTABLE", () => mutate("connect_actors", { main_actor_id: 6, child_actor_ids: [1] }));
+    expectError("CHILD_ITEM_MISMATCH", () => mutate("connect_actors", { main_actor_id: 0, child_actor_ids: [6] }));
+    expect(errorOf(() => mutate("connect_actors", { main_actor_id: 6, child_actor_ids: [1] })).details)
+      .toEqual({ actor_id: 6, item_id: 1 });
+    expect(errorOf(() => mutate("connect_actors", { main_actor_id: 0, child_actor_ids: [6] })).details)
+      .toEqual({ actor_id: 6, item_id: 1, expected_item_id: 201 });
+    expect(useEditorStore.getState().model!.links.length).toBe(linksBefore);
+    expect(useEditorStore.getState().model!.actor(0)!.actorId).toBe(idsBefore);
+  });
+
+  it("refuses to rebuild a group around half of a pair", () => {
+    const { mutate } = fixture(linkScene());
+    useEditorStore.getState().mutate((model) => model.placePair({
+      main: { itemId: 200, cell: [8, 8, 0], rotationIndex: 0, color: null },
+      partner: { itemId: 201, cell: [9, 8, 0], rotationIndex: 0, color: null },
+    }));
+    const pair = pairLink();
+    expectError("ACTOR_IN_PAIR", () => mutate("connect_actors", {
+      main_actor_id: pair.main, child_actor_ids: [pair.children[0]],
+    }));
+    expectError("ACTOR_IN_PAIR", () => mutate("connect_actors", { main_actor_id: 0, child_actor_ids: [pair.children[0]] }));
+    expect(errorOf(() => mutate("connect_actors", { main_actor_id: 0, child_actor_ids: [pair.children[0]] })).details)
+      .toEqual({ actor_id: pair.children[0], main_actor_id: pair.main, child_actor_ids: [pair.children[0]] });
+    expect(useEditorStore.getState().model!.links).toHaveLength(1);
+  });
+
+  it("disconnects pairs, keeps split tails, and accepts unlinked actors as a no-op", () => {
+    const { mutate } = fixture(linkScene());
+    const editor = useEditorStore.getState();
+    editor.mutate((model) => model.placePair({
+      main: { itemId: 112, cell: [8, 8, 0], rotationIndex: 0, color: null },
+      partner: { itemId: 113, cell: [9, 8, 0], rotationIndex: 0, color: null },
+    }));
+    editor.mutate((model) => model.connect(0, [1, 2, 3]));
+    const pair = pairLink();
+
+    expect(mutate("disconnect_actors", { actor_ids: [pair.main] })).toMatchObject({ changed: true, links: [] });
+    expect(editor.model!.actor(pair.main)).not.toBeNull();
+    expect(editor.model!.actor(pair.children[0])).not.toBeNull();
+
+    expect(mutate("disconnect_actors", { actor_ids: [2] })).toMatchObject({
+      changed: true,
+      links: [
+        { kind: "group", main_actor_id: 0, child_actor_ids: [1] },
+        { kind: "orphan", main_actor_id: null, child_actor_ids: [2, 3] },
+      ],
+    });
+    expect(mutate("disconnect_actors", { actor_ids: [5] })).toMatchObject({ changed: false, links: [] });
+    expectError("INVALID_PARAMS", () => mutate("disconnect_actors", { actor_ids: [] }));
+    expectError("INVALID_PARAMS", () => mutate("disconnect_actors", { actor_ids: [1, 1] }));
+    expectError("ACTOR_NOT_FOUND", () => mutate("disconnect_actors", { actor_ids: [42] }));
+  });
+
+  it("guards disconnect with the same reserved, catalog, and revision rules", () => {
+    const { adapter, mutate, snapshot, overrides } = fixture([
+      ...linkScene(), actor(6, [6, 0, 0], 1), actor(7, [7, 0, 0], 999),
+    ]);
+    mutate("connect_actors", { main_actor_id: 0, child_actor_ids: [1, 2] });
+    expectError("ACTOR_NOT_EDITABLE", () => mutate("disconnect_actors", { actor_ids: [7] }));
+    const stale = snapshot();
+    expect(mutate("disconnect_actors", { actor_ids: [2] })).toMatchObject({ changed: true });
+    expectError("REVISION_CONFLICT", () => adapter.handle("disconnect_actors", {
+      map_session_id: stale.map_session_id,
+      expected_revision: stale.revision,
+      actor_ids: [1],
+    }));
+    overrides.itemCatalog = null;
+    expectError("CATALOG_UNAVAILABLE", () => mutate("connect_actors", { main_actor_id: 4, child_actor_ids: [6] }));
+  });
+
+  it("keeps connect and disconnect on the native undo stack", () => {
+    const { adapter, mutate } = fixture(linkScene());
+    mutate("connect_actors", { main_actor_id: 0, child_actor_ids: [1] });
+    expect(adapter.handle("list_links", {})).toMatchObject({ total: 1 });
+    expect(mutate("undo")).toMatchObject({ changed: true });
+    expect(adapter.handle("list_links", {})).toMatchObject({ total: 0 });
+    expect(mutate("redo")).toMatchObject({ changed: true });
+    expect(adapter.handle("list_links", {})).toMatchObject({
+      total: 1,
+      links: [{ kind: "group", main_actor_id: 0, child_actor_ids: [1] }],
+    });
+    expect(mutate("disconnect_actors", { actor_ids: [1] })).toMatchObject({ changed: true, links: [] });
+    expect(mutate("undo")).toMatchObject({ changed: true });
+    expect(adapter.handle("list_links", {})).toMatchObject({ total: 1 });
+  });
+
+  it("bumps the revision on connect and rejects stale or non-editable states", () => {
+    const { adapter, mutate, snapshot, overrides } = fixture(linkScene());
+    const before = snapshot();
+    expect(mutate("connect_actors", { main_actor_id: 0, child_actor_ids: [1] })).toMatchObject({
+      changed: true,
+      revision: before.revision + 1,
+    });
+    expectError("REVISION_CONFLICT", () => adapter.handle("connect_actors", {
+      map_session_id: before.map_session_id,
+      expected_revision: before.revision,
+      main_actor_id: 0,
+      child_actor_ids: [2],
+    }));
+    overrides.readOnly = true;
+    expectError("READ_ONLY", () => mutate("disconnect_actors", { actor_ids: [1] }));
+    overrides.readOnly = false;
+    overrides.editing = false;
+    expectError("EDIT_MODE_REQUIRED", () => mutate("connect_actors", { main_actor_id: 0, child_actor_ids: [2] }));
+    expect(useEditorStore.getState().model!.linkFor(1)).toMatchObject({ kind: "group", main: 0 });
   });
 });

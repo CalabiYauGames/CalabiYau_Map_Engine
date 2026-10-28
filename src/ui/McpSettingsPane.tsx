@@ -1,17 +1,7 @@
 import { useEffect, useId, useState } from "react";
-import { Link, Trash2, Unplug } from "lucide-react";
+import { Link, Trash2, Unplug, Info } from "lucide-react";
 import { useMcpStore } from "../state/mcpStore";
-import type { McpConnectionStatus } from "../mcp/client";
 import "./mcpSettings.css";
-
-const STATUS_LABELS: Record<McpConnectionStatus, string> = {
-  disabled: "未启用",
-  "permission-required": "需要浏览器授权",
-  connecting: "正在连接",
-  connected: "已连接",
-  reconnecting: "等待本机服务",
-  error: "连接被拒绝",
-};
 
 export function McpSettingsPane() {
   const preferences = useMcpStore((state) => state.preferences);
@@ -22,7 +12,6 @@ export function McpSettingsPane() {
   const [inputError, setInputError] = useState<string | null>(null);
   const urlId = useId();
   const tokenId = useId();
-  const enabledId = useId();
 
   useEffect(() => {
     setUrl(preferences.url);
@@ -39,53 +28,83 @@ export function McpSettingsPane() {
   };
 
   return <section className="settings-section">
-    <h3>MCP</h3>
-    <div className="setting-row">
-      <div className="setting-copy"><label htmlFor={enabledId}>允许 MCP 连接</label></div>
+    <h3>MCP 连接设置</h3>
+    
+    <div className="setting-row setting-row--stacked">
+      <div className="setting-copy">
+        <label htmlFor={urlId}>本机服务地址</label>
+        <small className="setting-hint">默认地址已填写，如需修改请参考服务端配置</small>
+      </div>
       <div className="setting-control">
-        <input
-          className="setting-checkbox"
-          id={enabledId}
-          type="checkbox"
-          checked={preferences.enabled}
-          onChange={(event) => {
-            if (event.target.checked) connect();
-            else useMcpStore.getState().disconnect();
-          }}
+        <input 
+          className="mcp-setting-input mono" 
+          id={urlId} 
+          value={url} 
+          spellCheck={false}
+          onChange={(event) => setUrl(event.target.value)} 
+          autoComplete="off" 
+          placeholder="ws://127.0.0.1:8765"
         />
       </div>
     </div>
+    
     <div className="setting-row setting-row--stacked">
-      <div className="setting-copy"><label htmlFor={urlId}>本机服务地址</label></div>
+      <div className="setting-copy">
+        <label htmlFor={tokenId}>配对令牌</label>
+        <small className="setting-hint">
+          首次连接时，请在服务端运行：<code className="inline-code">calabiyau-map-engine-mcp get-token</code>
+        </small>
+      </div>
       <div className="setting-control">
-        <input className="mcp-setting-input mono" id={urlId} value={url} spellCheck={false}
-          onChange={(event) => setUrl(event.target.value)} autoComplete="off" />
+        <input 
+          className="mcp-setting-input mono" 
+          id={tokenId} 
+          type="password" 
+          value={token}
+          onChange={(event) => setToken(event.target.value)} 
+          autoComplete="off" 
+          spellCheck={false}
+          placeholder="粘贴从服务端获取的令牌"
+        />
       </div>
     </div>
-    <div className="setting-row setting-row--stacked">
-      <div className="setting-copy"><label htmlFor={tokenId}>配对令牌</label></div>
-      <div className="setting-control">
-        <input className="mcp-setting-input mono" id={tokenId} type="password" value={token}
-          onChange={(event) => setToken(event.target.value)} autoComplete="off" spellCheck={false} />
+    
+    {inputError || error ? (
+      <div className="mcp-error-notice">
+        <Info size={14} />
+        <span>{inputError ?? error}</span>
       </div>
-    </div>
-    <dl className="settings-facts mcp-connection-facts">
-      <div><dt>连接状态</dt><dd role="status">{STATUS_LABELS[status]}</dd></div>
-      <div><dt>配对后权限</dt><dd>自动执行地图查询与编辑</dd></div>
-      <div><dt>保存策略</dt><dd>沿用当前自动保存设置</dd></div>
-    </dl>
-    {inputError || error ? <p className="settings-error" role="alert">{inputError ?? error}</p> : null}
+    ) : null}
+    
     <div className="settings-actions mcp-connection-actions">
-      <button className="primary-command" type="button" disabled={!token.trim() || status === "connecting"}
-        onClick={connect}><Link size={15} />{preferences.token ? "连接" : "连接并配对"}</button>
-      <button className="secondary-command" type="button" disabled={!preferences.enabled}
-        onClick={() => useMcpStore.getState().disconnect()}><Unplug size={15} />断开</button>
-      <button className="secondary-command" type="button" disabled={!preferences.token && !token}
+      <button 
+        className="primary-command" 
+        type="button" 
+        disabled={!token.trim() || status === "connecting"}
+        onClick={connect}
+      >
+        <Link size={15} />{preferences.token ? "连接" : "连接并配对"}
+      </button>
+      <button 
+        className="secondary-command" 
+        type="button" 
+        disabled={!preferences.enabled}
+        onClick={() => useMcpStore.getState().disconnect()}
+      >
+        <Unplug size={15} />断开
+      </button>
+      <button 
+        className="secondary-command" 
+        type="button" 
+        disabled={!preferences.token && !token}
         onClick={() => {
           useMcpStore.getState().forget();
           setToken("");
           setInputError(null);
-        }}><Trash2 size={15} />忘记配对</button>
+        }}
+      >
+        <Trash2 size={15} />忘记配对
+      </button>
     </div>
   </section>;
 }

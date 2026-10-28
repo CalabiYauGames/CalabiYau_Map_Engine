@@ -1387,6 +1387,7 @@ export function App() {
   const [dialogOpen, setDialogOpen] = useState(false);
   const [createProjectOpen, setCreateProjectOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsInitialSection, setSettingsInitialSection] = useState<"camera" | "display" | "quality" | "editing" | "roots" | "mcp" | "about">();
   const [activeGpu, setActiveGpu] = useState<{ report: GpuReport; accelerated: boolean } | null>(null);
   const [shortcutHelpOpen, setShortcutHelpOpen] = useState(false);
   const openShortcutHelp = useCallback(() => setShortcutHelpOpen(true), []);
@@ -6657,6 +6658,7 @@ export function App() {
       if (historyError) throw new MapEngineAdapterError("HISTORY_FAILED", historyError);
     },
     clearSelectionPreview: () => setPrefabObjectPreviewTarget(null),
+    enableEditMode: () => useEditorStore.getState().setEnabled(true),
   }), [runHistory]);
   useMapEngineMcpBridge(mcpAdapter);
 
@@ -7638,6 +7640,7 @@ export function App() {
       busy={busy}
       fileSystemSupported={config === null ? null : config.available}
       librariesMissing={librariesMissing}
+      initialSection={settingsInitialSection}
       onPatch={patchSettings}
       onReset={resetSettings}
       onClose={() => setSettingsOpen(false)}

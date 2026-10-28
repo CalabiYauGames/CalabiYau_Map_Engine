@@ -641,6 +641,14 @@ button.map-structure-row:hover .map-structure-detail,
 .status-primary { display: inline-flex; align-items: center; gap: 7px; color: #c2ced0; }
 .status-dot { width: 7px; height: 7px; border-radius: 50%; background: #64c6ba; box-shadow: 0 0 0 2px #244541; }
 .status-dot.is-error { background: #ee7771; box-shadow: 0 0 0 2px #542d2b; }
+.status-mcp-indicator { display: inline-flex; align-items: center; gap: 7px; margin-left: auto; padding: 0; border: 0; background: transparent; color: #8f9da1; font-family: inherit; font-size: inherit; cursor: pointer; transition: color 0.15s; }
+.status-mcp-indicator:hover { color: #c2ced0; }
+.status-dot--mcp-disabled { background: #5a6a70; box-shadow: 0 0 0 2px #2a3438; }
+.status-dot--mcp-permission-required { background: #f0ad4e; box-shadow: 0 0 0 2px #5a4320; }
+.status-dot--mcp-connecting { background: #5bc0de; box-shadow: 0 0 0 2px #224550; }
+.status-dot--mcp-connected { background: #64c6ba; box-shadow: 0 0 0 2px #244541; }
+.status-dot--mcp-reconnecting { background: #f0ad4e; box-shadow: 0 0 0 2px #5a4320; }
+.status-dot--mcp-error { background: #ee7771; box-shadow: 0 0 0 2px #542d2b; }
 .viewport-state { position: absolute; top: 16px; left: 16px; display: inline-flex; align-items: center; gap: 9px; max-width: calc(100% - 32px); padding: 8px 11px; border: 1px solid #3a4a50; border-radius: 4px; background: rgb(21 30 35 / 94%); color: #dbe9e9; font-size: 13px; }
 /* Centred on the empty viewport it explains: after a reload the workspace list
    is still there and the scene is not, and this is the way back. */

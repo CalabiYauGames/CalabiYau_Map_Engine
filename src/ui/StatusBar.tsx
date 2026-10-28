@@ -1,6 +1,8 @@
 // 中文：底部状态栏：阶段文案、当前项目/编辑信息与渲染统计。
 import type { ReactNode } from "react";
 import type { ViewerMetrics, ViewerPhase } from "../api/contracts";
+import { useMcpStore } from "../state/mcpStore";
+import type { McpConnectionStatus } from "../mcp/client";
 
 const phaseLabel: Record<ViewerPhase, string> = {
   "booting-api": "正在连接服务",
@@ -19,6 +21,15 @@ const phaseLabel: Record<ViewerPhase, string> = {
   error: "发生错误",
 };
 
+const mcpStatusLabel: Record<McpConnectionStatus, string> = {
+  disabled: "MCP 未启用",
+  "permission-required": "MCP 需要授权",
+  connecting: "MCP 连接中",
+  connected: "MCP 运行中",
+  reconnecting: "MCP 重连中",
+  error: "MCP 连接失败",
+};
+
 export function StatusBar({
   phase,
   metrics,
@@ -32,7 +43,24 @@ export function StatusBar({
   project?: string | null;
   children?: ReactNode;
 }) {
-  return <footer className="status-bar"><span className="status-primary"><i className={`status-dot${phase === "error" ? " is-error" : ""}`} />{phaseLabel[phase]}</span>
+  const mcpStatus = useMcpStore((state) => state.status);
+  const mcpError = useMcpStore((state) => state.error);
+  
+  // 确定状态指示灯的错误状态：场景错误或MCP非正常状态都会显示错误指示
+  // MCP正常状态只有connected和connecting，其他都算错误
+  const mcpHasError = mcpStatus !== "connected" && mcpStatus !== "connecting";
+  const hasError = phase === "error" || mcpHasError;
+  
+  // 状态文本：场景状态 + MCP状态
+  let statusText = phaseLabel[phase];
+  // 始终显示MCP状态
+  if (mcpError) {
+    statusText += ` | ${mcpStatusLabel[mcpStatus]}: ${mcpError}`;
+  } else {
+    statusText += ` | ${mcpStatusLabel[mcpStatus]}`;
+  }
+  
+  return <footer className="status-bar"><span className="status-primary"><i className={`status-dot${hasError ? " is-error" : ""}`} />{statusText}</span>
     {project ? <span className="status-project mono">{project}</span> : null}
     {/* First after the phase, because while building it is the one readout
         being watched: it says where the next click lands. */}
