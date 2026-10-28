@@ -126,6 +126,14 @@ describe("MCP settings pane", () => {
     act(() => forget.click());
     expect(useMcpStore.getState().preferences.token).toBe("");
     expect(token.value).toBe("");
-    expect(holder.textContent).toContain("沿用当前自动保存设置");
+    // Forgetting puts every MCP preference back to its default and nothing
+    // else: the address returns to the shipped one and the primary button
+    // offers a first-time pairing again.
+    expect(useMcpStore.getState().preferences).toEqual({
+      enabled: false,
+      url: DEFAULT_MCP_BRIDGE_URL,
+      token: "",
+    });
+    expect(holder.textContent).toContain("连接并配对");
   });
 });

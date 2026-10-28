@@ -193,6 +193,23 @@ describe("MCP WebSocket bridge", () => {
     }
   });
 
+  it("forwards place_actors and never replays revision conflicts", async () => {
+    const h = setup();
+    h.client.start(true);
+    await settle();
+    welcome(h.sockets[0]);
+    request(h.sockets[0], "batch", "place_actors", { placements: [] });
+    await settle();
+    expect(h.adapter.handle).toHaveBeenCalledWith("place_actors", { placements: [] });
+    h.adapter.handle.mockReset().mockImplementation(() => {
+      throw Object.assign(new Error("stale"), { code: "REVISION_CONFLICT" });
+    });
+    request(h.sockets[0], "conflict", "move_actors", { expected_revision: 1 });
+    await settle();
+    expect(h.adapter.handle).toHaveBeenCalledTimes(1);
+    expect(h.sockets[0].frames().at(-1)?.error.code).toBe("REVISION_CONFLICT");
+  });
+
   it("deduplicates pending and completed writes while preserving domain errors", async () => {
     const h = setup();
     let resolve!: (value: unknown) => void;
@@ -276,6 +293,32 @@ describe("MCP WebSocket bridge", () => {
     resolve({ changed: true });
     await settle();
     expect(h.sockets[0].frames()).toHaveLength(count);
+  });
+
+  it("evicts the least-recently-used completed response but never an in-flight request", async () => {
+    const h = setup();
+    h.client.start(true);
+    await settle();
+    welcome(h.sockets[0]);
+    for (let index = 0; index < 512; index += 1) {
+      request(h.sockets[0], `cache-${index}`, "get_state");
+      await settle();
+    }
+    request(h.sockets[0], "cache-0", "get_state");
+    request(h.sockets[0], "cache-512", "get_state");
+    await settle();
+    const before = h.adapter.handle.mock.calls.length;
+    request(h.sockets[0], "cache-1", "get_state");
+    expect(h.adapter.handle.mock.calls.length).toBe(before + 1);
+
+    const pending = setup();
+    pending.adapter.handle.mockImplementation(() => new Promise(() => {}));
+    pending.client.start(true);
+    await settle();
+    welcome(pending.sockets[0]);
+    for (let index = 0; index < 512; index += 1) request(pending.sockets[0], `pending-${index}`);
+    request(pending.sockets[0], "pending-overflow");
+    expect(pending.sockets[0].frames().at(-1)?.error.code).toBe("BUSY");
   });
 
   it("expires completed request cache entries instead of retaining them indefinitely", async () => {

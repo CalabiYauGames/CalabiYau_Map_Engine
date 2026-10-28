@@ -94,6 +94,10 @@ function fixture(actors: EditorActor[] = []) {
         canRedo: model?.canRedo ?? false,
         undoLabel: model?.undoLabel ?? null,
         redoLabel: model?.redoLabel ?? null,
+        historyJumpAvailable: model?.historyJumpAvailable ?? false,
+        dragActive: editor.drag !== null,
+        busyReasons: [],
+        requiresCoordinatedTraversal: false,
         ...overrides,
       };
     },
@@ -157,7 +161,7 @@ describe("MCP map adapter queries", () => {
       total: 6,
       offset: 0,
       limit: 1,
-      items: [{ item_id: 1, placeable: true, connect_item_id: 0, child_item_id: 0 }],
+      items: [{ item_id: 1, build_kind: "voxel", placeable: true, connect_item_id: 0, child_item_id: 0 }],
     });
     expect(adapter.handle("list_items", { query: "scoreboard" })).toMatchObject({
       total: 1,
@@ -167,7 +171,7 @@ describe("MCP map adapter queries", () => {
       total: 1,
       items: [{ item_id: 112, placeable: false }],
     });
-    expectError("INVALID_PARAMS", () => adapter.handle("list_items", { limit: 501 }));
+    expectError("INVALID_PARAMS", () => adapter.handle("list_items", { limit: 4097 }));
     expectError("INVALID_PARAMS", () => adapter.handle("list_items", { offset: -1 }));
   });
 
@@ -245,7 +249,7 @@ describe("MCP map adapter queries", () => {
 });
 
 describe("MCP map adapter mutations", () => {
-  it("places native transforms and parameters and publishes renderer invalidation", () => {
+  it("places one actor and returns its assigned editor id", () => {
     const { mutate } = fixture();
     const token = useEditorStore.getState().renderToken;
     const result = mutate("place_actor", {
@@ -268,6 +272,47 @@ describe("MCP map adapter mutations", () => {
     expect(placed.params).toEqual([3]);
     expect(placed.color).toEqual([-2, Math.fround(0.1234567), 5]);
     expect(useEditorStore.getState().renderToken).toBeGreaterThan(token);
+  });
+
+  it("places valid batch entries in one revision and one undo step", () => {
+    const { mutate, snapshot } = fixture([actor(0, [0, 0, 0])]);
+    const before = snapshot();
+    const result = mutate("place_actors", { placements: [
+      { item_id: 1, cell: [1, 0, 0], color_linear_rgb: [0.2, 0.4, 0.6] },
+      { item_id: 5, cell: [2, 0, 0], color_linear_rgb: [0.1, 0.2, 0.3] },
+      { item_id: 7, cell: [3, 0, 0], rotation_index: 2 },
+    ] });
+    expect(result).toMatchObject({ changed: true, revision: before.revision + 1, placed_actors: [
+      { index: 0, item_id: 1, cell: [1, 0, 0] }, { index: 1, item_id: 5, cell: [2, 0, 0] }, { index: 2, item_id: 7, cell: [3, 0, 0] },
+    ], placement_errors: [] });
+    expect(useEditorStore.getState().model!.canUndo).toBe(true);
+    mutate("undo");
+    expect(useEditorStore.getState().model!.counts().total).toBe(1);
+  });
+
+  it("reports per-placement duplicate, occupied, and invalid errors while placing the rest", () => {
+    const { mutate } = fixture([actor(0, [0, 0, 0])]);
+    const result = mutate("place_actors", { placements: [
+      { item_id: 1, cell: [1, 0, 0] },
+      { item_id: 5, cell: [1, 0, 0] },
+      { item_id: 1, cell: [0, 0, 0] },
+      { item_id: 65535, cell: [2, 0, 0] },
+      { item_id: 1, cell: [3.5, 0, 0] },
+    ] });
+    expect(result).toMatchObject({ placed_actors: [{ index: 0, cell: [1, 0, 0] }], placement_errors: [
+      { index: 1, reason: "DUPLICATE_CELL" },
+      { index: 2, reason: "CELL_OCCUPIED" },
+      { index: 3, reason: "ITEM_NOT_PLACEABLE" },
+      { index: 4, reason: "INVALID_PARAMS" },
+    ] });
+  });
+
+  it("rejects batches above the placement limit as a whole request", () => {
+    const { mutate } = fixture();
+    expectError("BATCH_TOO_LARGE", () => mutate("place_actors", {
+      placements: Array.from({ length: 4097 }, () => ({ item_id: 1, cell: [0, 0, 0] })),
+    }));
+    expect(useEditorStore.getState().model!.counts().total).toBe(0);
   });
 
   it("ignores dye on non-colorable items and leaves tool preferences alone", () => {
@@ -733,5 +778,288 @@ describe("MCP link adapter mutations", () => {
     overrides.editing = false;
     expectError("EDIT_MODE_REQUIRED", () => mutate("connect_actors", { main_actor_id: 0, child_actor_ids: [2] }));
     expect(useEditorStore.getState().model!.linkFor(1)).toMatchObject({ kind: "group", main: 0 });
+  });
+});
+
+/**
+ * Item 7's pivot is the middle of its 1x1 m face and its quarter-metre
+ * thickness grows towards local -X, so the numbers below are all about where
+ * that box actually lands rather than where its anchor cell is.
+ */
+describe("MCP free transforms", () => {
+  const PLATE = { item_id: 7, transform: { location_cm: [800, 800, 50] } };
+
+  function plate(overrides: Record<string, unknown> = {}) {
+    return { ...PLATE, transform: { ...PLATE.transform, ...overrides } };
+  }
+
+  it("places a plate at a fractional pivot and reports the exact pose", () => {
+    const { mutate } = fixture();
+    const placed = mutate("place_actor", plate({ location_cm: [812.5, 790.25, 50] })) as {
+      actor: Record<string, unknown>;
+    };
+    expect(placed.actor).toMatchObject({
+      item_id: 7,
+      transform_mode: 2,
+      transform: {
+        location_cm: [812.5, 790.25, 50],
+        scale: [1, 1, 1],
+        rotation_degrees: [0, 0, 0],
+      },
+    });
+  });
+
+  it("accepts a zero-thickness plate and an arbitrary angle", () => {
+    const { mutate } = fixture();
+    const placed = mutate("place_actor", plate({
+      location_cm: [800, 800, 150],
+      scale: [0, 2, 1],
+      rotation_degrees: [37.5, 12, -8],
+    })) as { actor: Record<string, unknown> };
+    expect(placed.actor).toMatchObject({
+      transform: { scale: [0, 2, 1], rotation_degrees: [37.5, 12, -8] },
+    });
+  });
+
+  it("refuses a free transform on an item that cannot store one", () => {
+    const { mutate } = fixture();
+    expectError("ITEM_NOT_FREELY_PLACEABLE", () => mutate("place_actor", {
+      item_id: 1,
+      transform: { location_cm: [800, 800, 50] },
+    }));
+  });
+
+  it("refuses cell and transform together", () => {
+    const { mutate } = fixture();
+    expectError("INVALID_PARAMS", () => mutate("place_actor", { ...plate(), cell: [8, 8, 0] }));
+    expectError("INVALID_PARAMS", () => mutate("place_actor", { ...plate(), rotation_index: 1 }));
+  });
+
+  it("measures the plate's own box, not its anchor cell", () => {
+    const { mutate } = fixture();
+    // Half of the face is below the floor: the cell is on the map, the plate is not.
+    const error = errorOf(() => mutate("place_actor", plate({ location_cm: [800, 800, 0] })));
+    expect(error.code).toBe("OUT_OF_BOUNDS");
+    expect(error.details).toMatchObject({
+      axes: ["z"],
+      actor_bounds: { min_cm: [775, 750, -50], max_cm: [800, 850, 50] },
+    });
+    // 50 cm of pivot puts the same plate exactly on the floor.
+    expect(mutate("place_actor", plate())).toMatchObject({ changed: true });
+  });
+
+  it("rejects a plate that is scaled past the edge of the map", () => {
+    const { mutate } = fixture();
+    // A 3x face is 3 m tall, so a pivot 1 m from the floor hangs 50 cm under it.
+    const error = errorOf(() => mutate("place_actor", plate({ location_cm: [100, 100, 50], scale: [1, 3, 1] })));
+    expect(error.code).toBe("OUT_OF_BOUNDS");
+    expect(error.details).toMatchObject({ axes: ["y"] });
+  });
+
+  it("lets several plates share one cell, because a free actor claims none", () => {
+    const { mutate } = fixture();
+    const batch = mutate("place_actors", {
+      placements: [
+        plate({ location_cm: [800, 800, 50] }),
+        plate({ location_cm: [800, 800, 60], rotation_degrees: [0, 45, 0] }),
+      ],
+    }) as { placed_actors: unknown[]; placement_errors: unknown[] };
+    expect(batch.placement_errors).toEqual([]);
+    expect(batch.placed_actors).toHaveLength(2);
+  });
+
+  it("reports one bad placement without dropping the good ones", () => {
+    const { mutate } = fixture();
+    const batch = mutate("place_actors", {
+      placements: [
+        plate({ location_cm: [800, 800, 0] }),
+        plate({ location_cm: [800, 800, 50] }),
+      ],
+    }) as { placed_actors: unknown[]; placement_errors: Array<Record<string, unknown>> };
+    expect(batch.placed_actors).toHaveLength(1);
+    expect(batch.placement_errors).toEqual([
+      expect.objectContaining({ index: 0, reason: "OUT_OF_BOUNDS" }),
+    ]);
+  });
+
+  it("moves, resizes and turns a plate without disturbing the rest of its pose", () => {
+    const { mutate } = fixture();
+    const placed = mutate("place_actor", plate({
+      location_cm: [800, 800, 200],
+      rotation_degrees: [10, 20, 30],
+    })) as { actor: { editor_id: number } };
+    const id = placed.actor.editor_id;
+    expect(mutate("update_actors", { actor_ids: [id], location_cm: [700, 900, 150] })).toMatchObject({
+      actors: [{ transform: { location_cm: [700, 900, 150], scale: [1, 1, 1], rotation_degrees: [10, 20, 30] } }],
+    });
+    expect(mutate("update_actors", { actor_ids: [id], scale: [0, 1, 1] })).toMatchObject({
+      actors: [{ transform: { scale: [0, 1, 1], rotation_degrees: [10, 20, 30] } }],
+    });
+    expect(mutate("update_actors", { actor_ids: [id], rotation_degrees: [0, 90, 0] })).toMatchObject({
+      actors: [{ transform: { rotation_degrees: [0, 90, 0] } }],
+    });
+  });
+
+  it("moves a set by a delta rather than stacking it on one point", () => {
+    const { mutate } = fixture();
+    const first = mutate("place_actor", plate({ location_cm: [400, 800, 50] })) as { actor: { editor_id: number } };
+    const second = mutate("place_actor", plate({ location_cm: [1200, 800, 50] })) as { actor: { editor_id: number } };
+    const moved = mutate("update_actors", {
+      actor_ids: [first.actor.editor_id, second.actor.editor_id],
+      location_delta_cm: [0, 0, 25],
+    }) as { actors: Array<{ transform: { location_cm: number[] } }> };
+    expect(moved.actors.map((entry) => entry.transform.location_cm))
+      .toEqual([[400, 800, 75], [1200, 800, 75]]);
+  });
+
+  it("turns a plate with rotation_index instead of reporting a change it did not make", () => {
+    const { mutate } = fixture();
+    const placed = mutate("place_actor", plate({
+      location_cm: [800, 800, 100],
+      rotation_degrees: [15, 0, 0],
+    })) as { actor: { editor_id: number } };
+    expect(mutate("update_actors", { actor_ids: [placed.actor.editor_id], rotation_index: 1 })).toMatchObject({
+      actors: [{ transform: { rotation_degrees: [15, 90, 0] } }],
+    });
+  });
+
+  it("still turns a compact actor with rotation_index", () => {
+    const { mutate } = fixture([actor(0, [1, 1, 0])]);
+    expect(mutate("update_actors", { actor_ids: [0], rotation_index: 2 })).toMatchObject({
+      actors: [{ transform: { cell: [1, 1, 0], rotation_index: 2 } }],
+    });
+  });
+
+  it("refuses a free edit on actors that cannot store it, naming them", () => {
+    const { mutate } = fixture([actor(0, [1, 1, 0]), actor(1, [2, 1, 0])]);
+    const error = errorOf(() => mutate("update_actors", {
+      actor_ids: [0, 1],
+      location_cm: [800, 800, 50],
+    }));
+    expect(error.code).toBe("ACTOR_NOT_FREELY_PLACEABLE");
+    expect(error.details).toMatchObject({ editor_ids: [0, 1], transform_modes: [1, 1] });
+  });
+
+  it("copies a plate by its pivot, keeping its size and angle", () => {
+    const { adapter, mutate, snapshot } = fixture();
+    const placed = mutate("place_actor", plate({
+      scale: [1, 2, 1],
+      rotation_degrees: [0, 30, 0],
+    })) as { actor: { editor_id: number } };
+    const { map_session_id, revision } = snapshot();
+    const copied = adapter.handle("copy_actors", {
+      map_session_id,
+      expected_revision: revision,
+      actor_ids: [placed.actor.editor_id],
+      offset: [0, 0, 3],
+    }) as { placed_actors: Array<Record<string, unknown>>; skipped_actors: unknown[] };
+    expect(copied.skipped_actors).toEqual([]);
+    expect(copied.placed_actors[0]).toMatchObject({
+      transform: { location_cm: [800, 800, 350], scale: [1, 2, 1], rotation_degrees: [0, 30, 0] },
+    });
+  });
+
+  it("rings plates around a centre, turning the pivot and the facing together", () => {
+    const { adapter, mutate, snapshot } = fixture();
+    const placed = mutate("place_actor", plate({ location_cm: [800, 1200, 50] })) as { actor: { editor_id: number } };
+    const { map_session_id, revision } = snapshot();
+    const ring = adapter.handle("polar_array", {
+      map_session_id,
+      expected_revision: revision,
+      actor_ids: [placed.actor.editor_id],
+      center: [8, 8, 0],
+      axis: "z",
+      count: 4,
+      rotate_with_angle: true,
+    }) as { placed_actors: Array<{ transform: { location_cm: number[]; rotation_degrees: number[] } }> };
+    // Centre in centimetres is (850, 850) and the source sits 350 cm along +Y,
+    // so a quarter turn lands 350 cm along +X, then -Y, then -X.
+    expect(ring.placed_actors.map((entry) => entry.transform.location_cm.map((value) => Math.round(value))))
+      .toEqual([[500, 800, 50], [900, 500, 50], [1200, 900, 50]]);
+    expect(ring.placed_actors.map((entry) => entry.transform.rotation_degrees[1])).toEqual([90, 180, 270]);
+  });
+
+  it("advertises which items accept a free transform and how big they are", () => {
+    const { adapter } = fixture();
+    const listed = adapter.handle("list_items", { limit: 100 }) as {
+      items: Array<Record<string, unknown>>;
+    };
+    const slope = listed.items.find((entry) => entry.item_id === 7)!;
+    expect(slope).toMatchObject({
+      free_transform: true,
+      local_extents_cm: { x: [-25, 0], y: [-50, 50], z: [-50, 50] },
+    });
+    expect(listed.items.find((entry) => entry.item_id === 1)).toMatchObject({ free_transform: false });
+  });
+});
+
+describe("capture_view upload road", () => {
+  const PNG = "data:image/png;base64,iVBORw0KGgo=";
+
+  function withScene(adapterFixture: ReturnType<typeof fixture>) {
+    const captured = vi.fn(() => ({
+      data_url: PNG,
+      mime_type: "image/png",
+      width: 1400,
+      height: 1000,
+    }));
+    adapterFixture.context.cameraPose = () => ({ position: [0, 0, 0], target: [0, 0, 1] });
+    adapterFixture.context.placeCamera = (position, target) => ({ position, target });
+    adapterFixture.context.captureView = captured;
+    return captured;
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("returns the image inline when the server sends no upload slot", () => {
+    const fixtureInstance = fixture();
+    withScene(fixtureInstance);
+    const result = fixtureInstance.adapter.handle("capture_view", {}) as {
+      image: { data_url: string };
+      uploaded?: unknown;
+    };
+    expect(result.image.data_url).toBe(PNG);
+    expect(result.uploaded).toBeUndefined();
+  });
+
+  it("POSTs the bytes and reports only metadata when a slot is offered", async () => {
+    const fixtureInstance = fixture();
+    withScene(fixtureInstance);
+    const calls: Array<{ url: string; init: RequestInit }> = [];
+    vi.stubGlobal("fetch", (url: string, init: RequestInit) => {
+      calls.push({ url, init });
+      return Promise.resolve({ ok: true, status: 200 });
+    });
+    const result = await (fixtureInstance.adapter.handle("capture_view", {
+      upload_url: "http://127.0.0.1:8765/capture/abc",
+      capture_id: "abc",
+      width: 1400,
+      height: 1000,
+      format: "png",
+    }) as Promise<{ uploaded: Record<string, unknown>; image?: unknown }>);
+    expect(result.image).toBeUndefined();
+    expect(result.uploaded).toMatchObject({
+      capture_id: "abc",
+      mime_type: "image/png",
+      width: 1400,
+      height: 1000,
+      bytes: 8,
+    });
+    expect(calls).toHaveLength(1);
+    expect(calls[0].url).toBe("http://127.0.0.1:8765/capture/abc");
+    expect(calls[0].init.method).toBe("POST");
+    expect(Array.from(calls[0].init.body as Uint8Array)).toEqual([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  });
+
+  it("rejects a capture the server refuses", async () => {
+    const fixtureInstance = fixture();
+    withScene(fixtureInstance);
+    vi.stubGlobal("fetch", () => Promise.resolve({ ok: false, status: 404 }));
+    await expect(fixtureInstance.adapter.handle("capture_view", {
+      upload_url: "http://127.0.0.1:8765/capture/gone",
+      capture_id: "gone",
+    })).rejects.toMatchObject({ code: "CAPTURE_UPLOAD_FAILED" });
   });
 });

@@ -33,14 +33,31 @@ const BASIS: Matrix3 = [
  */
 const ANGLE_EPSILON = 1e-6;
 
+/**
+ * Unreal's axes in the scene's, without the unit change.
+ *
+ * The basis is `scene = (-x, z, -y)`, so a direction swaps and negates the same
+ * two components a location does. Kept apart from `ueLocationToScene` because a
+ * quaternion rotates a *direction*: feeding it metres where centimetres were
+ * meant would scale every offset by a hundred.
+ */
+export function ueVectorToScene(vector: readonly number[]): Vector3 {
+  return [-vector[0], vector[2], -vector[1]];
+}
+
+/** The scene's axes back in Unreal's, without the unit change. */
+export function sceneVectorToUe(vector: readonly number[]): Vector3 {
+  return [-vector[0], -vector[2], vector[1]];
+}
+
 // 中文：Unreal 厘米坐标转场景米坐标。
 export function ueLocationToScene(location: readonly number[]): Vector3 {
-  return [-location[0] * CENTIMETRES_TO_METRES, location[2] * CENTIMETRES_TO_METRES, -location[1] * CENTIMETRES_TO_METRES];
+  return ueVectorToScene(location).map((axis) => axis * CENTIMETRES_TO_METRES) as Vector3;
 }
 
 // 中文：场景米坐标转 Unreal 厘米坐标。
 export function sceneToUeLocation(point: readonly number[]): Vector3 {
-  return [-point[0] / CENTIMETRES_TO_METRES, -point[2] / CENTIMETRES_TO_METRES, point[1] / CENTIMETRES_TO_METRES];
+  return sceneVectorToUe(point).map((axis) => axis / CENTIMETRES_TO_METRES) as Vector3;
 }
 
 // 中文：在场景轴与 Unreal 轴之间交换缩放分量。

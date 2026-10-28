@@ -7,8 +7,11 @@ const REQUEST_CACHE_MS = 300_000;
 const CONNECT_TIMEOUT_MS = 10_000;
 
 const ACTIONS = new Set([
-  "get_state", "list_items", "list_actors", "list_links", "select_actors", "place_actor",
-  "move_actors", "delete_actors", "connect_actors", "disconnect_actors", "undo", "redo",
+  "get_state", "get_camera", "set_camera", "capture_view",
+  "list_items", "list_actors", "list_links", "select_actors", "place_actor", "place_actors",
+  "update_actors", "polar_array", "copy_actors", "move_actors", "delete_actors", "connect_actors", "disconnect_actors", "undo", "redo",
+  "create_scene_object", "delete_scene_object",
+  "upload_model", "plan_model", "apply_model", "discard_model",
 ]);
 
 export interface McpCommandAdapter {
@@ -304,6 +307,8 @@ export class McpBridgeClient {
     this.pruneRequests();
     const cached = this.requests.get(frame.id);
     if (cached) {
+      this.requests.delete(frame.id);
+      this.requests.set(frame.id, cached);
       if (cached.response !== null) this.send(socket, cached.response);
       return;
     }
@@ -312,8 +317,15 @@ export class McpBridgeClient {
       return;
     }
     if (this.requests.size >= MAX_REQUESTS) {
-      this.sendError(socket, frame.id, "BUSY", "当前连接的请求缓存已满，请稍后重试。");
-      return;
+      const oldestCompleted = [...this.requests].find(([, entry]) => entry.response !== null);
+      if (oldestCompleted) {
+        const [oldestId, oldestEntry] = oldestCompleted;
+        if (oldestEntry.timer !== null) clearTimeout(oldestEntry.timer);
+        this.requests.delete(oldestId);
+      } else {
+        this.sendError(socket, frame.id, "BUSY", "当前连接的请求缓存已满，请稍后重试。");
+        return;
+      }
     }
     void this.execute(socket, frame.id, frame.action, frame.params);
   }
@@ -334,7 +346,11 @@ export class McpBridgeClient {
       } catch {
         serialized = JSON.stringify({
           type: "response", version: MCP_BRIDGE_VERSION, id, ok: false,
-          error: { code: "RESPONSE_LIMIT", message: "操作结果过大或无法序列化。" },
+          error: {
+            code: "RESPONSE_LIMIT",
+            message: `操作结果超过 ${MAX_FRAME_BYTES} 字节的桥接上限或无法序列化。请检查响应中的大字段（通常是 capture_view.image.data_url），截图应使用 path/bytes 元数据。`,
+            details: { max_bytes: MAX_FRAME_BYTES, likely_large_fields: ["image.data_url"] },
+          },
         });
       }
       entry.response = serialized;
@@ -352,27 +368,7 @@ export class McpBridgeClient {
       const result = await this.options.adapter.handle(action, params);
       finish({ ok: true, result: result ?? null });
     } catch (cause) {
-      // Auto-retry on REVISION_CONFLICT
-      const error = errorPayload(cause);
-      if (error.code === "REVISION_CONFLICT") {
-        try {
-          // Get fresh state to obtain latest revision
-          const state = await this.options.adapter.handle("get_state", {});
-          // Update params with latest revision if applicable
-          const retryParams = params && typeof params === "object" && "expected_revision" in params
-            ? { ...params, expected_revision: (state as any)?.revision ?? 0 }
-            : params;
-          // Retry the operation with updated revision
-          const retryResult = await this.options.adapter.handle(action, retryParams);
-          finish({ ok: true, result: retryResult ?? null });
-          return;
-        } catch (retryError) {
-          // If retry also fails, return the retry error
-          finish({ ok: false, error: errorPayload(retryError) });
-          return;
-        }
-      }
-      finish({ ok: false, error });
+      finish({ ok: false, error: errorPayload(cause) });
     }
   }
 

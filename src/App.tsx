@@ -409,6 +409,7 @@ function combinedHistoryState(
       : redoReady
         ? redoEntry?.label ?? null
         : editor?.canRedo ? editor.redoLabel : redoPending ? null : domainRedoLabel,
+    requiresCoordinatedTraversal: false,
   };
 }
 
@@ -4457,6 +4458,31 @@ export function App() {
    * it goes on to do collapses into one undoable step: thirty blocks dragged
    * out in one sweep is one gesture, and taking it back should be one press.
    */
+  const endStrokeGroup = useCallback(() => {
+    const editor = useEditorStore.getState();
+    if (!strokeGroupRef.current) return;
+    strokeGroupRef.current = false;
+    editor.mutate((model) => model.endGroup());
+    brushStrokeRef.current = null;
+    if (editor.drag?.kind === "stroke") editor.setDrag(null);
+  }, []);
+
+  useEffect(() => {
+    const onCancel = (): void => endStrokeGroup();
+    const onVisibility = (): void => {
+      if (document.visibilityState === "hidden") endStrokeGroup();
+    };
+    window.addEventListener("blur", onCancel);
+    window.addEventListener("pointercancel", onCancel);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("blur", onCancel);
+      window.removeEventListener("pointercancel", onCancel);
+      document.removeEventListener("visibilitychange", onVisibility);
+      endStrokeGroup();
+    };
+  }, [endStrokeGroup]);
+
   const handleEditDrag = useCallback((drag: EditDrag | null) => {
     const editor = useEditorStore.getState();
     if (projectSessionRef.current?.readOnlyReason) {
@@ -6618,6 +6644,44 @@ export function App() {
     }
   }, [adoptOrigin, openWorkspaceMap, pendingSaveJournal, publishProjectSession, setError, setPhase]);
 
+  const mcpProjectCreateSceneObject = useCallback((name: string, editorActorIds: readonly number[]): string => {
+    const session = projectSessionRef.current;
+    const editor = useEditorStore.getState().model;
+    if (!session?.model || !editor) throw new MapEngineAdapterError("PROJECT_UNAVAILABLE", "工程编辑器尚未就绪。");
+    let objectId: string | null = null;
+    const ok = runProjectAction("创建对象", (_active, domain) => {
+      const memberActorIds = editorActorIds.map((editorId) => {
+        const actor = editor.actor(editorId);
+        if (!actor) throw new ProjectDomainError("PROJECT_ENTITY_NOT_FOUND", `结构体 ${editorId} 不存在。`);
+        const projectActor = projectActorForEditor(domain, actor, session.actorProjection);
+        if (!projectActor) throw new ProjectDomainError("PROJECT_ENTITY_NOT_FOUND", `结构体 ${editorId} 尚未同步到项目。`);
+        return projectActor.id;
+      });
+      objectId = domain.commands.createSceneObject({ name, memberActorIds });
+    });
+    if (!ok || objectId === null) throw new MapEngineAdapterError("PROJECT_COMMAND_FAILED", "创建对象失败。");
+    return objectId;
+  }, [runProjectAction]);
+
+  const mcpProjectDeleteSceneObject = useCallback((objectId: string): void => {
+    const session = projectSessionRef.current;
+    if (!session?.model) throw new MapEngineAdapterError("PROJECT_UNAVAILABLE", "工程编辑器尚未就绪。");
+    const ok = runProjectAction("删除对象", (active, domain, editor) => {
+      const object = domain.sceneObject(objectId);
+      if (!object) throw new ProjectDomainError("PROJECT_ENTITY_NOT_FOUND", `对象 ${objectId} 不存在。`);
+      const members = object.memberActorIds
+        .map((id) => domain.actor(id))
+        .filter((actor): actor is ProjectActorRecord => actor !== null);
+      const editorIds = [...editorIdsForProjectActors(editor, members, active.actorProjection).values()];
+      domain.commands.deleteSceneObject(objectId);
+      useEditorStore.getState().mutate((liveModel) => {
+        if (liveModel === editor) removeEditorActors(liveModel, "删除对象", editorIds);
+      });
+      for (const editorId of editorIds) active.actorProjection.delete(editorId);
+    });
+    if (!ok) throw new MapEngineAdapterError("PROJECT_COMMAND_FAILED", "删除对象失败。");
+  }, [runProjectAction]);
+
   const mcpAdapter = useMemo(() => createMapEngineAdapter({
     getState: () => {
       const editor = useEditorStore.getState();
@@ -6627,6 +6691,7 @@ export function App() {
       const history = combinedHistoryState(session, editor.model, prefabActive, projectHistoryBridgeRef.current);
       return {
         model: editor.model,
+        project: session?.model ?? null,
         currentMap: viewer.currentMap,
         itemCatalog: viewer.itemCatalog,
         projectRevision: session?.model?.currentRevision ?? 0,
@@ -6642,9 +6707,24 @@ export function App() {
         preview: generatedUnsavedRef.current || prefabActive,
         dirty: (session?.coordinator.dirty ?? editor.model?.dirty ?? false) || generatedUnsavedRef.current,
         ...history,
+        dragActive: editor.drag !== null,
+        busyReasons: [
+          ...(editor.drag !== null ? ["drag"] : []),
+          ...(editor.editJobActive ? ["edit_job"] : []),
+          ...(saveInFlightRef.current ? ["save"] : []),
+          ...(projectExchangeBusyRef.current ? ["project_exchange"] : []),
+          ...(editor.pendingPair !== null ? ["pending_pair"] : []),
+          ...(editor.connecting !== null ? ["connecting"] : []),
+          ...(useClipboardStore.getState().pasting ? ["pasting"] : []),
+          ...(pendingPrefabPlacementRef.current !== null ? ["prefab_placement"] : []),
+        ],
+        historyJumpAvailable: editor.model?.historyJumpAvailable === true,
+        requiresCoordinatedTraversal: history.requiresCoordinatedTraversal ?? false,
       };
     },
     mutate: (run) => useEditorStore.getState().mutate(run),
+    projectCreateSceneObject: mcpProjectCreateSceneObject,
+    projectDeleteSceneObject: mcpProjectDeleteSceneObject,
     runHistory: (direction) => {
       let historyError: string | null = null;
       const unsubscribe = useViewerStore.subscribe((state) => {
@@ -6658,8 +6738,23 @@ export function App() {
       if (historyError) throw new MapEngineAdapterError("HISTORY_FAILED", historyError);
     },
     clearSelectionPreview: () => setPrefabObjectPreviewTarget(null),
-    enableEditMode: () => useEditorStore.getState().setEnabled(true),
-  }), [runHistory]);
+    cameraPose: () => {
+      const controller = controllerRef.current;
+      if (!controller) throw new MapEngineAdapterError("SCENE_NOT_READY", "3D 场景尚未就绪。");
+      return controller.cameraPose();
+    },
+    placeCamera: (position, target) => {
+      const controller = controllerRef.current;
+      if (!controller) throw new MapEngineAdapterError("SCENE_NOT_READY", "3D 场景尚未就绪。");
+      controller.restoreCamera({ position, target });
+      return controller.cameraPose();
+    },
+    captureView: (options) => {
+      const controller = controllerRef.current;
+      if (!controller) throw new MapEngineAdapterError("SCENE_NOT_READY", "3D 场景尚未就绪。");
+      return controller.captureView(options);
+    },
+  }), [mcpProjectCreateSceneObject, mcpProjectDeleteSceneObject, runHistory]);
   useMapEngineMcpBridge(mcpAdapter);
 
   /** Materialize the current authoring snapshot as a game `.data` export only. */

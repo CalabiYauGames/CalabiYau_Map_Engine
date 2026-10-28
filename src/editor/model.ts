@@ -2320,6 +2320,59 @@ export class EditorModel {
     });
   }
 
+  updateActors(
+    ids: readonly number[],
+    changes: {
+      color?: [number, number, number];
+      rotationIndex?: number;
+      params?: readonly number[];
+      itemId?: number;
+      /**
+       * A whole transform, or one derived from the actor it lands on.
+       *
+       * The function form exists because a free transform is a pose, not a
+       * property: setting several plates to the same absolute location would
+       * stack them, so a caller that moves or resizes a set has to read each
+       * actor's own pose to produce the next one. One transaction either way.
+       */
+      transform?: EditorTransform | ((actor: EditorActor) => EditorTransform | null);
+    },
+  ): boolean {
+    if (changes.itemId === MOSA_SETTINGS_ITEM_ID) return false;
+    const dye = changes.color === undefined ? undefined : linearRgb(changes.color);
+    return this.transaction(ids.length > 1 ? `更新 ${ids.length} 个物件` : "更新物件", (draft) => {
+      for (const id of ids) {
+        const actor = draft.get(id);
+        if (!actor) continue;
+        let next = { ...actor };
+        if (dye !== undefined) next = { ...next, color: [...dye] };
+        if (changes.params !== undefined) next = { ...next, params: [...changes.params] };
+        if (changes.itemId !== undefined) next = { ...next, itemId: changes.itemId };
+        if (changes.rotationIndex !== undefined) {
+          // A compact record stores the quarter turn as an index; a free one
+          // stores a rotator, so the same request has to be spelled as yaw.
+          // Ignoring it for mode 2 used to report success and change nothing.
+          const persistent = this.persistentTransformOf(next);
+          next = {
+            ...next,
+            transform: persistent.mode === 2
+              ? { ...persistent, rotation: [persistent.rotation[0], (changes.rotationIndex & 3) * 90, persistent.rotation[2]] }
+              : persistent.mode === 1
+                ? { ...persistent, rotationIndex: changes.rotationIndex & 3 }
+                : persistent,
+          };
+        }
+        if (changes.transform !== undefined) {
+          const requested = typeof changes.transform === "function" ? changes.transform(next) : changes.transform;
+          if (requested !== null) {
+            next = { ...next, transform: transformForMode(requested, this.transformModeOf(next)) };
+          }
+        }
+        draft.set(id, next);
+      }
+    });
+  }
+
   setItem(ids: number[], itemId: number): boolean {
     if (itemId === MOSA_SETTINGS_ITEM_ID) return false;
     return this.transaction("更换物件", (draft) => {
