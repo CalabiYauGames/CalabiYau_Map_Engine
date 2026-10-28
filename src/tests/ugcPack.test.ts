@@ -230,6 +230,8 @@ describe("protected UGC WASM pack", () => {
     expect(() => pack.openArchive("cugc", tampered)).toThrow(/code 6/);
   });
 
+  // The real game map is a local fixture outside this repository. Clean CI
+  // checkouts still exercise the synthetic WASM round trips below.
   it.skipIf(SAMPLE === null)("compiles the real sample to its fixed scene summary and valid artifacts", () => {
     const { name, bytes } = SAMPLE!;
     const compiled = pack.compile(bytes, name);

@@ -1,0 +1,105 @@
+name: Deploy production
+
+on:
+  push:
+    branches: [production]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: map-engine-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      DEPLOY_HOST: ${{ secrets.PRODUCTION_SSH_HOST }}
+      DEPLOY_PORT: ${{ secrets.PRODUCTION_SSH_PORT }}
+      DEPLOY_USER: ${{ vars.PRODUCTION_SSH_USER || 'root' }}
+      SITE_ROOT: ${{ secrets.PRODUCTION_SITE_ROOT }}
+      SITE_URL: ${{ secrets.PRODUCTION_SITE_URL }}
+    steps:
+      - name: Check out the production commit
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: '22.22.3'
+          cache: npm
+
+      - name: Install the pinned Rust toolchain
+        run: |
+          rustup show active-toolchain
+          rustup target add wasm32-unknown-unknown
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Test the deployment script
+        run: python3 .github/deploy/test_deploy.py
+
+      - name: Run unit tests
+        run: npm run test -- --run --testTimeout 15000 --maxWorkers 2 --minWorkers 1
+
+      - name: Build the production site and encrypted WASM
+        run: npm run build
+
+      - name: Package application files
+        run: |
+          test -s dist/index.html
+          test -d dist/assets
+          # Baked artifacts and the legacy v1 site are managed separately.
+          tar -czf "$RUNNER_TEMP/site.tar.gz" -C dist \
+            index.html assets map-engine-logo.png map-engine-mark.png
+
+      - name: Deploy over SSH and verify the origin
+        env:
+          SSHPASS: ${{ secrets.PRODUCTION_SSH_PASSWORD }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.PRODUCTION_SSH_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          for variable in SSHPASS DEPLOY_HOST DEPLOY_PORT SITE_ROOT SITE_URL DEPLOY_KNOWN_HOSTS; do
+            if [ -z "${!variable}" ]; then
+              echo "::error::Missing production configuration: $variable"
+              exit 1
+            fi
+          done
+          if ! command -v sshpass >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y sshpass
+          fi
+          umask 077
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$RUNNER_TEMP/deploy_known_hosts"
+          ssh_options=(
+            -o StrictHostKeyChecking=yes
+            -o UserKnownHostsFile="$RUNNER_TEMP/deploy_known_hosts"
+            -o PubkeyAuthentication=no
+            -o PreferredAuthentications=password
+            -o NumberOfPasswordPrompts=1
+            -o ConnectTimeout=15
+            -o ServerAliveInterval=15
+            -o ServerAliveCountMax=4
+          )
+          target="${DEPLOY_USER}@${DEPLOY_HOST}"
+          release="${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          incoming="${SITE_ROOT%/index}/.deploy/incoming"
+          checksum=$(sha256sum "$RUNNER_TEMP/site.tar.gz" | cut -d ' ' -f 1)
+          sshpass -e ssh "${ssh_options[@]}" -p "$DEPLOY_PORT" "$target" \
+            "test -d '$SITE_ROOT/artifacts' && umask 077 && mkdir -p '$incoming'"
+          sshpass -e scp "${ssh_options[@]}" -P "$DEPLOY_PORT" \
+            "$RUNNER_TEMP/site.tar.gz" "$target:$incoming/$release.tar.gz"
+          sshpass -e ssh "${ssh_options[@]}" -p "$DEPLOY_PORT" "$target" \
+            "bash -s -- '$SITE_ROOT' '$release' '$checksum' '$SITE_URL'" \
+            < .github/deploy/deploy.sh
+          {
+            echo '### Production deployed'
+            echo "Commit: \`$GITHUB_SHA\`"
+            echo "Release: $release"
+            echo 'Existing artifacts/, v1/ and old hashed assets were preserved.'
+          } >> "$GITHUB_STEP_SUMMARY"
