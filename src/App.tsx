@@ -69,7 +69,7 @@ import { scaledMoveDelta } from "./editor/moveCommands";
 import { encodeOverlay } from "./editor/overlay";
 import type { HistoryStateToken } from "./editor/packedHistory";
 import { runRegionActionJob, type RegionActionRequest } from "./editor/regionAction";
-import { planAirWall, type AirWallFaces } from "./editor/airWall";
+import { AIR_WALL_MAX_SPAN, airWallSpanTooLarge, planAirWall, type AirWallFaces } from "./editor/airWall";
 import { resizeFace, type RegionAction, type RegionFace } from "./editor/region";
 import {
   planPreparedPrefabPlacement,
@@ -4804,6 +4804,10 @@ export function App() {
     const model = editor.model;
     const region = editor.regionBox;
     if (!model || !region) return;
+    if (action === "air-wall" && airWallSpanTooLarge(region)) {
+      setError(`空气墙选区单轴长度不能超过 ${AIR_WALL_MAX_SPAN} 格。`);
+      return;
+    }
 
     let request: RegionActionRequest;
     if (action === "erase") {
@@ -7516,6 +7520,11 @@ export function App() {
         return;
       }
       const effectiveRegion = refreshKey ? JSON.parse(refreshKey) as CellBox : region;
+      if (airWallSpanTooLarge(effectiveRegion)) {
+        controllerRef.current?.setAirWallPreview(null);
+        setError(`空气墙选区单轴长度不能超过 ${AIR_WALL_MAX_SPAN} 格。`);
+        return;
+      }
       const actors = planAirWall(effectiveRegion, {
         itemId: 63,
         color: null,

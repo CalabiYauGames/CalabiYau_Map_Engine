@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { mapCollisionPillar, planAirWall } from "../editor/airWall";
+import { AIR_WALL_MAX_SPAN, airWallSpanTooLarge, mapCollisionPillar, planAirWall } from "../editor/airWall";
 import type { CellBox } from "../editor/cells";
 import { ueLocationToScene } from "../editor/transform";
 
@@ -21,6 +21,14 @@ function box(size: [number, number, number]): CellBox {
 }
 
 describe("air wall planning", () => {
+  it("rejects regions longer than the mode-3 scale limit", () => {
+    const atLimit = { min: [0, 0, 0], max: [AIR_WALL_MAX_SPAN - 1, 0, 0] } as CellBox;
+    const overLimit = { min: [0, 0, 0], max: [AIR_WALL_MAX_SPAN, 0, 0] } as CellBox;
+    expect(airWallSpanTooLarge(atLimit)).toBe(false);
+    expect(airWallSpanTooLarge(overLimit)).toBe(true);
+    expect(planAirWall(overLimit, placement, "merge")).toHaveLength(0);
+  });
+
   it("creates three unit-scale glass actors in standard mode", () => {
     const actors = planAirWall(box([1, 1, 1]), placement, "standard");
     expect(actors).toHaveLength(3);
@@ -75,6 +83,11 @@ describe("air wall planning", () => {
     expect(actors.some((actor) => actor.transform.mode === 3 && actor.transform.scale[0] > 0)).toBe(false);
     expect(actors.some((actor) => actor.transform.mode === 3 && actor.transform.scale[1] > 0)).toBe(true);
     expect(actors.some((actor) => actor.transform.mode === 3 && actor.transform.scale[2] > 0)).toBe(true);
+  });
+
+  it("does not retain edge pillars belonging to a disabled boundary face", () => {
+    const actors = transforms(planAirWall(box([2, 2, 2]), placement, "merge", [false, true, true, true, true, true]));
+    expect(actors.every((transform) => transform.location[0] !== 0)).toBe(true);
   });
 
   it("only generates enabled merge faces", () => {

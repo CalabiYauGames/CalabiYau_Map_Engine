@@ -14,7 +14,7 @@ import {
   type EditJobResult,
 } from "./editJob";
 import type { EditorModel, FillMode, PlacementRequest } from "./model";
-import { planAirWall, type AirWallFaces, type AirWallOptimization } from "./airWall";
+import { AIR_WALL_MAX_SPAN, airWallSpanTooLarge, planAirWall, type AirWallFaces, type AirWallOptimization } from "./airWall";
 
 // 中文：选区更新方式。
 export type SelectionMode = "replace" | "add" | "toggle";
@@ -76,6 +76,7 @@ export function applyRegionAction(
     return true;
   }
   if (request.action === "air-wall") {
+    if (airWallSpanTooLarge(box)) throw new RangeError(`空气墙选区单轴长度不能超过 ${AIR_WALL_MAX_SPAN} 格。`);
     model.placeAll(planAirWall(box, {
       itemId: request.placement.itemId,
       color: request.placement.color,
@@ -116,6 +117,7 @@ export async function runRegionActionJob(
   const label = options.label ?? regionActionLabel(request);
 
   if (request.action === "air-wall") {
+    if (airWallSpanTooLarge(box)) throw new RangeError(`空气墙选区单轴长度不能超过 ${AIR_WALL_MAX_SPAN} 格。`);
     const actors = planAirWall(box, {
       itemId: request.placement.itemId,
       color: request.placement.color,

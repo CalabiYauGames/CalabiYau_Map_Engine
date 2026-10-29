@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import type { AirWallFaces } from "../../editor/airWall";
 import type { MapGrid } from "../../data/mapGrid";
 import { boxSize, boxVolume, type CellBox } from "../../editor/cells";
-import { moveBox, withFace, type RegionAction, type RegionFace } from "../../editor/region";
+import { gridExtent, moveBox, withFace, type RegionAction, type RegionFace } from "../../editor/region";
 import { NumberRow } from "./NumberRow";
 import { useInputInterfaceMode } from "../inputInterface";
 
@@ -46,10 +46,18 @@ export function RegionSection(props: RegionSectionProps) {
   const previewCallback = useRef(props.onAirWallPreview);
   previewCallback.current = props.onAirWallPreview;
   const box = props.box;
+  const { grid } = props;
   useEffect(() => {
     if (!box) return;
-    setAirWallFaces((previous) => [previous[0], previous[1], previous[2], previous[3], box.min[2] > 0 && previous[4], previous[5]]);
-  }, [box?.min[2]]);
+    setAirWallFaces((previous) => [
+      box.min[0] > 0 && previous[0],
+      box.max[0] < grid.x - 1 && previous[1],
+      box.min[1] > 0 && previous[2],
+      box.max[1] < grid.y - 1 && previous[3],
+      box.min[2] > 0 && previous[4],
+      box.max[2] < grid.z - 1 && previous[5],
+    ]);
+  }, [box?.min[0], box?.min[1], box?.min[2], box?.max[0], box?.max[1], box?.max[2], grid.x, grid.y, grid.z]);
   useEffect(() => {
     if (airWallPreview && box) props.onAirWallPreview?.(airWallFaces, JSON.stringify(box));
   }, [airWallFaces, box?.min[0], box?.min[1], box?.min[2], box?.max[0], box?.max[1], box?.max[2]]);
@@ -62,7 +70,6 @@ export function RegionSection(props: RegionSectionProps) {
     </p>;
   }
 
-  const { grid } = props;
   const size = boxSize(box);
   const cells = boxVolume(box);
   const setFace = (index: number, checked: boolean): void => {
@@ -141,7 +148,12 @@ export function RegionSection(props: RegionSectionProps) {
                   key={label}
                   type="button"
                   className={`air-wall-face air-wall-face--${axis.toLowerCase()}${positive ? " is-positive" : " is-negative"}${airWallFaces[index] ? " is-active" : ""}`}
-                  disabled={!props.enabled || props.airWallDisabled || (index === 4 && box.min[2] === 0)}
+                  disabled={
+                    !props.enabled
+                    || props.airWallDisabled
+                    || (!positive && box.min[axisIndex] === 0)
+                    || (positive && box.max[axisIndex] === gridExtent(grid, axisIndex as 0 | 1 | 2) - 1)
+                  }
                   aria-pressed={airWallFaces[index]}
                   title={`${label}${index === 4 ? " 底面" : index === 5 ? " 顶面" : " 面"}`}
                   onClick={() => setFace(index, !airWallFaces[index])}

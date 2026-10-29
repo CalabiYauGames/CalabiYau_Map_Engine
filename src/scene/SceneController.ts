@@ -2260,9 +2260,13 @@ export class SceneController {
     overlay.clear();
     this.overlayActorIds.clear();
     const hiddenSet = new Set(hidden);
-    const mergedActors = new Map((this.sourceGlassActors ?? [])
-      .filter((actor) => !hiddenSet.has(actor.id))
-      .map((actor) => [actor.id, actor]));
+    const mergedActors = new Map(
+      this.prefabStageActive
+        ? []
+        : (this.sourceGlassActors ?? [])
+          .filter((actor) => !hiddenSet.has(actor.id))
+          .map((actor) => [actor.id, actor]),
+    );
     for (const actor of actors) mergedActors.set(actor.id, actor);
     for (const actor of mergedActors.values()) {
       if (useVoxelEdits && this.voxels?.has(actor.id)) continue;
@@ -3197,7 +3201,7 @@ export class SceneController {
     this.prefabStageActive = value;
     this.actors.setVisible(this.actorsVisible && !value);
     this.overlay?.setVisible(this.actorsVisible);
-    this.airWallPreview?.setVisible(this.actorsVisible);
+    this.airWallPreview?.setVisible(this.actorsVisible && !value);
     this.voxels?.setVisible(this.actorsVisible && !value);
     this.navmesh.setVisible(this.navmeshVisible && !value);
     if (value) this.setGhost(null);
