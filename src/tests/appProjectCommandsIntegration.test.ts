@@ -629,6 +629,7 @@ describe("App location-first project creation", () => {
   it("persists and verifies the initial CUGC before publishing it to the viewport", () => {
     const create = appCallback("createNewProject", "activateWorkspaceMap");
     expectInOrder(create, [
+      "pickSaveFileTarget(cugcFileName(settings.mapName))",
       "buildBlankNativeBaseline",
       "materializeProjectData",
       "newDirectoryCugcSaveTarget",
@@ -640,7 +641,7 @@ describe("App location-first project creation", () => {
       "openWorkspaceMap",
     ]);
     expect(create).toContain("expectedFingerprint: null");
-    expect(create).toContain("saveCugcCopy(candidate, fileName)");
+    expect(create).toContain("downloadTarget.write(candidate)");
     expect(create).toContain("model.commands.acknowledgeSaved(snapshotRevision)");
     expect(create).not.toContain("首次保存");
     expect(APP_SOURCE).toContain("<CreateProjectDialog");
@@ -726,11 +727,10 @@ describe("App UGCP export finalization boundary", () => {
   it("finalizes only after a successful, confirmable File System Access write", () => {
     expect(exportFlow.match(/finalizeProjectPrefabUgcp\(/g)).toHaveLength(1);
     expectInOrder(exportFlow, [
+      "pickSaveFileTarget(`${exportStem(definition.name)}.ugcp`)",
       "prepareProjectPrefabUgcp(domain, definitionId",
-      'const writeCanBeConfirmed = typeof window.showSaveFilePicker === "function"',
-      "const saved = await saveMapFile(prepared.archive",
-      "if (!saved) return",
-      "if (!writeCanBeConfirmed)",
+      "await target.write(prepared.archive)",
+      "if (!target.confirmed)",
       "浏览器无法确认文件是否落盘，因此未记录导出结果",
       "return;",
       "projectSessionRef.current !== session",
@@ -741,7 +741,7 @@ describe("App UGCP export finalization boundary", () => {
 
     const fallback = sourceBetween(
       exportFlow,
-      "if (!writeCanBeConfirmed)",
+      "if (!target.confirmed)",
       "if (projectSessionRef.current !== session",
     );
     expect(fallback).toContain("setAutoSaveNotice");
@@ -780,7 +780,7 @@ describe("App UGCP export finalization boundary", () => {
         await expect(saveMapFile(Uint8Array.of(0x50, 0x4b), "download.ugcp"))
           .resolves.toBe(true);
         expect(click).toHaveBeenCalledOnce();
-        expect(exportFlow).toContain("if (!writeCanBeConfirmed)");
+        expect(exportFlow).toContain("if (!target.confirmed)");
       } finally {
         click.mockRestore();
         if (originalCreateObjectUrl) Object.defineProperty(URL, "createObjectURL", originalCreateObjectUrl);

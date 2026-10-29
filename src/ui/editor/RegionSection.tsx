@@ -1,5 +1,5 @@
 // 中文：区域选框面板：数字精确定义起点/尺寸，并提供填充、删除、涂装等操作。
-import { Eraser, MousePointer2, PaintBucket, PackagePlus, X } from "lucide-react";
+import { Eraser, MousePointer2, PaintBucket, PackagePlus, Shield, X } from "lucide-react";
 import type { MapGrid } from "../../data/mapGrid";
 import { boxSize, boxVolume, type CellBox } from "../../editor/cells";
 import { moveBox, withFace, type RegionAction, type RegionFace } from "../../editor/region";
@@ -18,6 +18,8 @@ interface RegionSectionProps {
   grid: MapGrid;
   onBox(box: CellBox | null, face?: RegionFace | null): void;
   onApply(action: RegionAction): void;
+  onAirWall?(): void;
+  airWallDisabled?: boolean;
 }
 
 /**
@@ -95,6 +97,13 @@ export function RegionSection(props: RegionSectionProps) {
         title={inputMode === "touch" ? "用当前物件填满这个区域" : "用当前物件填满这个区域（Enter，放置工具下）"}
         onClick={() => props.onApply("fill")}
       ><PackagePlus size={14} />填充</button>
+      <button
+        type="button"
+        className="secondary-command"
+        disabled={!props.enabled || props.airWallDisabled || !props.onAirWall}
+        title="以 Item 63 玻璃块生成不可见碰撞墙"
+        onClick={props.onAirWall}
+      ><Shield size={14} />空气墙</button>
       <button
         type="button"
         className="secondary-command is-danger"

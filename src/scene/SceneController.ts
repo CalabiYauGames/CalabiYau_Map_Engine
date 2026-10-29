@@ -18,7 +18,7 @@ import {
   type Texture,
 } from "three";
 import type { ActorRecord, Bounds, EnvironmentPostProcess, EnvironmentSkyPreset, ViewerMetrics } from "../api/contracts";
-import { readActorRecord } from "../data/ActorRecordReader";
+import { readActorHeader, readActorRecord } from "../data/ActorRecordReader";
 import type { AssetLookup } from "../api/loadAssetMap";
 import type { EnvironmentLibrary } from "../api/loadEnvironmentLibrary";
 import type { ItemLookup } from "../api/loadItemCatalog";
@@ -71,7 +71,7 @@ import {
   type TransformMode,
 } from "../editor/gizmo";
 import type { OverlayArtifact } from "../editor/overlay";
-import { mode3ScaleResult, scaleTransformAbout, scenePlacement, type EditorActor, type EditorTransform, type TransformCapabilities } from "../editor/actors";
+import { actorFromRecord, mode3ScaleResult, scaleTransformAbout, scenePlacement, type EditorActor, type EditorTransform, type TransformCapabilities } from "../editor/actors";
 import { sceneToUeLocation, swapScaleAxes } from "../editor/transform";
 import type { EditorLink } from "../editor/links";
 import {
@@ -554,6 +554,7 @@ export class SceneController {
   /** The same actors narrowed to physical parts, for placement rays only. */
   private readonly freePlacementSurfaces = new FreeActorBVH();
   private sourceFreeActorIds = new Set<number>();
+  private sourceGlassActors: EditorActor[] = [];
   /** The actors the place tool is about to write. */
   private readonly ghost: ActorBatch;
   /** Identity of the artifact currently decoded into `ghost`. */
@@ -1245,6 +1246,15 @@ export class SceneController {
     this.catalog = catalog;
     this.customParams = new Map((loaded.manifest.customParams ?? []).map((entry) => [entry.index, entry.values]));
     this.categories = catalog ? new Map([...catalog.byId].map(([id, item]) => [id, item.category])) : null;
+    const sourceGlassRecords = new Set<number>();
+    this.sourceGlassActors = [];
+    const actorCount = readActorHeader(loaded.actors).count;
+    for (let recordIndex = 0; recordIndex < actorCount; recordIndex += 1) {
+      const record = readActorRecord(loaded.actors, recordIndex);
+      if (record.itemId !== 63 || record.transformMode !== 3 || record.scale.filter((value) => value === 0).length !== 2) continue;
+      sourceGlassRecords.add(recordIndex);
+      this.sourceGlassActors.push(actorFromRecord(record, this.customParams.get(recordIndex)));
+    }
     this.overlay?.dispose();
     this.voxels?.dispose();
     this.voxels = null;
@@ -1255,6 +1265,7 @@ export class SceneController {
       textures,
       catalog,
     });
+    for (const actor of this.sourceGlassActors) this.overlay.upsert(actor);
     this.overlay.setVisible(this.actorsVisible);
     this.overlaySession = null;
     this.overlayRevisions = { actors: 0, selection: 0, links: 0, header: 0 };
@@ -1270,9 +1281,11 @@ export class SceneController {
       textures?.byPath ?? new Map(),
       this.categories,
       partScaleResolver(catalog?.byId ?? null, (record) => this.customParams.get(record)),
+      sourceGlassRecords,
     );
     this.actors.setVisible(this.actorsVisible && !this.prefabStageActive);
-    this.sourceFreeActorIds = new Set(decoded.chunks.flatMap((chunk) => Array.from(chunk.recordIndexes)));
+    this.sourceFreeActorIds = new Set(decoded.chunks.flatMap((chunk) =>
+      Array.from(chunk.recordIndexes)));
     this.rebuildFreeActorIndexes(this.sourceFreeActorIds);
     if (decoded.voxelBatches?.length) {
       const voxelRegistry = new VoxelRenderRegistry({ assets, library, textures, catalog });
@@ -2198,6 +2211,7 @@ export class SceneController {
   /** Drop all session-owned geometry while keeping the loaded source batch. */
   clearEditOverlay(): void {
     this.overlay?.clear();
+    for (const actor of this.sourceGlassActors) this.overlay?.upsert(actor);
     this.voxels?.resetEdits([], []);
     this.actors.setHiddenRecords([]);
     this.rebuildFreeActorIndexes(this.sourceFreeActorIds);
@@ -2234,13 +2248,17 @@ export class SceneController {
     }
     overlay.clear();
     this.overlayActorIds.clear();
-    for (const actor of actors) {
+    const hiddenSet = new Set(hidden);
+    const mergedActors = new Map((this.sourceGlassActors ?? [])
+      .filter((actor) => !hiddenSet.has(actor.id))
+      .map((actor) => [actor.id, actor]));
+    for (const actor of actors) mergedActors.set(actor.id, actor);
+    for (const actor of mergedActors.values()) {
       if (useVoxelEdits && this.voxels?.has(actor.id)) continue;
       overlay.upsert(actor);
       this.overlayActorIds.set(actor.id, actor.actorId);
     }
     this.actors.setHiddenRecords(hidden);
-    const hiddenSet = new Set(hidden);
     const freeIds = new Set<number>();
     if (!this.prefabStageActive) {
       for (const id of this.sourceFreeActorIds) {
@@ -2299,10 +2317,14 @@ export class SceneController {
           this.overlayActorIds.set(change.id, change.after.actor.actorId);
           if (change.id >= 0) hide.push(change.id);
         } else {
+          const sourceGlass = (this.sourceGlassActors ?? []).find((actor) => actor.id === change.id);
           overlay.remove(change.id);
           this.overlayActorIds.delete(change.id);
           if (change.id >= 0) {
-            if (change.after.kind === "source") show.push(change.id);
+            if (change.after.kind === "source" && sourceGlass) {
+              overlay.upsert(sourceGlass);
+              this.overlayActorIds.set(change.id, sourceGlass.actorId);
+            } else if (change.after.kind === "source") show.push(change.id);
             else hide.push(change.id);
           }
         }
@@ -3133,6 +3155,11 @@ export class SceneController {
     this.navmeshVisible = value;
     this.navmesh.setVisible(value && !this.prefabStageActive);
   }
+  setZeroScaleGlassVisible(value: boolean): void {
+    this.overlay?.setZeroScaleGlassVisible(value);
+    this.invalidation.invalidateGeometry();
+  }
+
   setActorsVisible(value: boolean): void {
     if (this.actorsVisible === value) return;
     this.actorsVisible = value;

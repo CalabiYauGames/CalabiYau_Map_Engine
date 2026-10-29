@@ -74,6 +74,8 @@ interface EditorMenuProps extends MenuBaseProps {
   onPlaceBrushPolicy(policy: PlaceBrushPolicy): void;
   onRegionBox(box: CellBox | null, face?: RegionFace | null): void;
   onRegionApply(action: RegionAction): void;
+  onAirWall?(): void;
+  airWallDisabled?: boolean;
   onCopy(): void;
   onCut(): void;
   onPaste(): void;
@@ -203,6 +205,8 @@ export function EditMenu(props: EditMenuProps) {
         grid={props.grid}
         onBox={props.onRegionBox}
         onApply={props.onRegionApply}
+        onAirWall={props.onAirWall}
+        airWallDisabled={props.airWallDisabled}
       />
     </section> : null}
 

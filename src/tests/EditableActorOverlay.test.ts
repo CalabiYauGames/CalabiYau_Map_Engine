@@ -1,12 +1,13 @@
 // @vitest-environment node
 import {
   Box3,
-  BoxGeometry,
   Color,
   Matrix4,
   PerspectiveCamera,
+  Quaternion,
   Scene,
   Vector3,
+  BoxGeometry,
   type BatchedMesh,
   type BufferGeometry,
 } from "three";
@@ -15,7 +16,7 @@ import type { ItemCatalogEntry } from "../api/contracts";
 import type { AssetPart } from "../api/loadAssetMap";
 import type { ItemLookup } from "../api/loadItemCatalog";
 import type { EditorActor } from "../editor/actors";
-import { sceneToUeLocation } from "../editor/transform";
+import { sceneToUeLocation, ueLocationToScene } from "../editor/transform";
 import {
   EditableActorOverlay,
   type EditableActorOverlayResources,
@@ -133,6 +134,74 @@ function look(camera: PerspectiveCamera, at: Vector3): PerspectiveCamera {
 }
 
 describe("editable actor overlay", () => {
+  it.each([
+    { glassScale: [1, 0, 0] as [number, number, number], axis: 1, verticalOffset: 0 },
+    { glassScale: [0, 1, 0] as [number, number, number], axis: 0, verticalOffset: 0 },
+    { glassScale: [0, 0, 1] as [number, number, number], axis: 2, verticalOffset: 0.5 },
+  ])("renders glass $glassScale on the matching collision axis", ({ glassScale, axis, verticalOffset }) => {
+    const overlay = new EditableActorOverlay(
+      new Scene(),
+      resources(new Map([[63, [part()]]]), new Map([[ASSET_KEY, new BoxGeometry(1, 1, 1)]]), [item(63)]),
+    );
+    overlay.upsert(actor(1, [4, 5, 6], {
+      itemId: 63,
+      transform: { mode: 3, location: sceneToUeLocation([4, 5, 6]), scale: glassScale },
+    }));
+
+    const slot = slotsOf(overlay, 1)[0];
+    const matrix = overlay.matrixAt(slot.mesh, slot.instanceId, new Matrix4())!;
+    const displayPosition = new Vector3().setFromMatrixPosition(matrix).toArray();
+    const displayScale = new Vector3().setFromMatrixScale(matrix).toArray();
+    const expectedPosition = ueLocationToScene(sceneToUeLocation([4, 5, 6]));
+    expectedPosition[1] += verticalOffset;
+    expect(displayPosition).toEqual(expectedPosition);
+    expect(displayScale[axis]).toBeCloseTo(1, 5);
+    expect(displayScale.filter((value, index) => index !== axis).every((value) => Math.abs(value - 0.04) < 1e-5)).toBe(true);
+    overlay.dispose();
+  });
+
+  it("uses the ordinary display matrix for thick Mode 3 glass", () => {
+    const overlay = new EditableActorOverlay(
+      new Scene(),
+      resources(new Map([[63, [part()]]]), new Map([[ASSET_KEY, new BoxGeometry(1, 1, 1)]]), [item(63)]),
+    );
+    const location: [number, number, number] = [4, 5, 6];
+    const scale: [number, number, number] = [1, 2, 3];
+    overlay.upsert(actor(1, location, {
+      itemId: 63,
+      transform: { mode: 3, location: sceneToUeLocation(location), scale },
+    }));
+
+    const slot = slotsOf(overlay, 1)[0];
+    const matrix = overlay.matrixAt(slot.mesh, slot.instanceId, new Matrix4())!;
+    const position = new Vector3();
+    const actualScale = new Vector3();
+    const rotation = new Quaternion();
+    matrix.decompose(position, rotation, actualScale);
+
+    expect(position.toArray()).toEqual(ueLocationToScene(sceneToUeLocation(location)));
+    expect(actualScale.toArray()).toEqual([scale[0], scale[2], scale[1]]);
+    overlay.dispose();
+  });
+
+  it("centers the visible zero-scale glass mesh on its collision location", () => {
+    const geometry = new BoxGeometry(1, 1, 1).translate(0, 0, 0.5);
+    const overlay = new EditableActorOverlay(
+      new Scene(),
+      resources(new Map([[63, [part()]]]), new Map([[ASSET_KEY, geometry]]), [item(63)]),
+    );
+    overlay.upsert(actor(1, [4, 5, 6], {
+      itemId: 63,
+      transform: { mode: 3, location: sceneToUeLocation([4, 5, 6]), scale: [0, 1, 0] },
+    }));
+
+    const bounds = new Box3();
+    expect(overlay.boundsOf(1, bounds)).toBe(true);
+    expect(bounds.min.x).toBeCloseTo(3.5, 6);
+    expect(bounds.max.x).toBeCloseTo(4.5, 6);
+    overlay.dispose();
+  });
+
   it("retains raw linear float dye above white and below zero", () => {
     const overlay = new EditableActorOverlay(
       new Scene(),

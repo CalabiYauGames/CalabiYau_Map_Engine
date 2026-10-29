@@ -1,0 +1,123 @@
+import { describe, expect, it } from "vitest";
+import { mapCollisionPillar, planAirWall } from "../editor/airWall";
+import type { CellBox } from "../editor/cells";
+import { ueLocationToScene } from "../editor/transform";
+
+const placement = { itemId: 63, color: null, params: [] };
+
+function transforms(actors: ReturnType<typeof planAirWall>) {
+  return actors.map((actor) => {
+    if (actor.transform.mode !== 3) throw new Error("expected mode 3 actor");
+    return actor.transform;
+  });
+}
+
+function locations(actors: ReturnType<typeof planAirWall>): number[][] {
+  return transforms(actors).map((transform) => transform.location);
+}
+
+function box(size: [number, number, number]): CellBox {
+  return { min: [0, 0, 0], max: size.map((value) => value - 1) as [number, number, number] };
+}
+
+describe("air wall planning", () => {
+  it("creates three unit-scale glass actors in standard mode", () => {
+    const actors = planAirWall(box([1, 1, 1]), placement, "standard");
+    expect(actors).toHaveLength(3);
+    expect(actors.map((actor) => actor.transform)).toEqual([
+      { mode: 3, location: [0, 0, 0], scale: [0, 1, 0] },
+      { mode: 3, location: [0, 0, 0], scale: [0, 0, 1] },
+      { mode: 3, location: [0, 0, 0], scale: [1, 0, 0] },
+    ]);
+  });
+
+  it("places boundary and half-cell samples across a four-cell face", () => {
+    const actors = planAirWall(box([5, 1, 1]), placement, "planar");
+    expect(actors).toHaveLength(14);
+    expect(actors.every((actor) => actor.transform.mode === 3 && actor.transform.scale.filter((value) => value !== 0).length === 1)).toBe(true);
+    expect(locations(actors).map((location) => location[0])).toContain(500);
+  });
+
+  it("omits bottom-facing pillars and doubles top-face density", () => {
+    const actors = transforms(planAirWall(box([2, 2, 2]), placement, "merge"));
+    const bottomFace = actors.filter((transform) =>
+      transform.scale[0] === 2 && transform.location[2] === 0
+      || transform.scale[1] === 2 && transform.location[2] === 0
+    );
+    expect(bottomFace).toHaveLength(0);
+
+    const topFace = actors.filter((transform) => transform.location[2] === 200);
+    expect(topFace.some((transform) => transform.location.includes(25))).toBe(true);
+    expect(topFace.some((transform) => transform.location.includes(175))).toBe(true);
+  });
+
+  it("uses half-cell spaced normal pillars for a planar region", () => {
+    const actors = planAirWall(box([3, 2, 1]), placement, "planar");
+    expect(actors).toHaveLength(12);
+    expect(actors.every((actor) => actor.transform.mode === 3 && actor.transform.scale.filter((value) => value !== 0).length === 1)).toBe(true);
+    expect(actors.some((actor) => actor.transform.mode === 3 && actor.transform.scale[0] > 0)).toBe(false);
+    expect(actors.some((actor) => actor.transform.mode === 3 && actor.transform.scale[1] > 0)).toBe(true);
+    expect(actors.some((actor) => actor.transform.mode === 3 && actor.transform.scale[2] > 0)).toBe(true);
+  });
+
+  it("encodes collision axes as the game's glass scale mapping", () => {
+    const scales = transforms(planAirWall(box([1, 1, 1]), placement, "standard")).map((transform) => transform.scale);
+    expect(scales).toEqual(expect.arrayContaining([
+      [0, 1, 0],
+      [0, 0, 1],
+      [1, 0, 0],
+    ]));
+  });
+
+  it("splits Y collision pillars to keep Z-scale origins in bounds and centers at Z=100", () => {
+    const expected = [
+      [[1], [50]],
+      [[2], [0]],
+      [[2, 1], [0, 50]],
+      [[2, 2], [0, 0]],
+    ];
+    for (let length = 1; length <= 4; length += 1) {
+      const actors = transforms(mapCollisionPillar(placement, 1, [0, length * 50, 100], length, true));
+      expect(actors.map((transform) => transform.scale[2])).toEqual(expected[length - 1][0]);
+      expect(actors.map((transform) => transform.location[2])).toEqual(expected[length - 1][1]);
+      expect(actors.every((transform) => transform.location[2] >= 0)).toBe(true);
+      expect(actors.every((transform) => transform.location[2] + transform.scale[2] * 50 === 100)).toBe(true);
+    }
+  });
+
+  it("offsets one-cell Y collision pillars by -50 on the top face", () => {
+    const actors = transforms(mapCollisionPillar(placement, 1, [0, 50, 200], 1, true));
+    expect(actors).toHaveLength(1);
+    expect(actors[0].scale).toEqual([0, 0, 1]);
+    expect(actors[0].location[2]).toBe(150);
+  });
+
+  it("creates length-three pillars for a two-by-three-by-three selection", () => {
+    const actors = planAirWall(box([2, 3, 3]), placement, "merge");
+    const modeThree = actors.flatMap((actor) => actor.transform.mode === 3 ? [actor.transform] : []);
+    const lengthThree = modeThree.filter((transform) => transform.scale.includes(3));
+    expect(lengthThree.length).toBeGreaterThanOrEqual(8);
+    expect(lengthThree.some((transform) => transform.scale[0] === 3)).toBe(true);
+    expect(lengthThree.some((transform) => transform.scale[1] === 3)).toBe(false);
+    expect(lengthThree.some((transform) => transform.scale[2] === 3)).toBe(true);
+  });
+
+  it("keeps each merged pillar's collision bounds inside the selection", () => {
+    const size: [number, number, number] = [2, 3, 3];
+    const selected = box(size);
+    const actors = transforms(planAirWall(selected, placement, "merge"));
+    for (const transform of actors) {
+      const axis = transform.scale.findIndex((value) => value !== 0);
+      expect(axis).not.toBe(-1);
+      const collisionAxis = (axis + 2) % 3;
+      const sceneAxis = collisionAxis === 0 ? 0 : collisionAxis === 1 ? 2 : 1;
+      const center = ueLocationToScene(transform.location)[sceneAxis];
+      const length = transform.scale[axis];
+      const bounds = [center - length / 2, center + length / 2].sort((a, b) => a - b);
+      const lower = sceneAxis === 1 ? 0 : -size[sceneAxis];
+      const upper = sceneAxis === 1 ? size[sceneAxis] : 0;
+      expect(bounds[0]).toBeGreaterThanOrEqual(lower - 1e-6);
+      expect(bounds[1]).toBeLessThanOrEqual(upper + 1e-6);
+    }
+  });
+});
