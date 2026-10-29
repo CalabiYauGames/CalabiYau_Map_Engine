@@ -3936,6 +3936,14 @@ export function App() {
       // for, and 保存 does not rename either.
       const fileName = mapFileName(map, new Date());
 
+      setPhase("importing");
+      // Preview under the name the save would have used, so the viewer, the
+      // settings panel and the file on disk all agree on what this map is
+      // called -- except an append, which is still the map it was appended to.
+      const compiled = await compileMapFile(
+        written.bytes.slice().buffer,
+        appending ? exportStem((shown as ImportedMap).name) : fileName.replace(/\.data$/i, ""),
+      );
       if (submission.action !== "preview" && exportTarget) {
         // Generator bytes are an explicit game export. They never replace a
         // `.cugc` container and never turn an imported `.data` file into the
@@ -3952,15 +3960,6 @@ export function App() {
         close();
         return;
       }
-
-      setPhase("importing");
-      // Preview under the name the save would have used, so the viewer, the
-      // settings panel and the file on disk all agree on what this map is
-      // called -- except an append, which is still the map it was appended to.
-      const compiled = await compileMapFile(
-        written.bytes.slice().buffer,
-        appending ? exportStem((shown as ImportedMap).name) : fileName.replace(/\.data$/i, ""),
-      );
       if (canReplace && !canReplace()) {
         settleCancelledReplacement();
         return;
