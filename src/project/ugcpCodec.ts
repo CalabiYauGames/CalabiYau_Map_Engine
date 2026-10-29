@@ -144,7 +144,7 @@ function normalizeTransform(value: unknown, path: string): UgcpRelativeTransform
   const input = record(value, path);
   exactKeys(input, path, ["translation", "rotation", "scale"]);
   const scale = vector3(input.scale, `${path}.scale`, 1_000_000);
-  if (scale.some((part) => part <= 0)) schemaFailure(`${path}.scale`, "各轴缩放必须大于 0。\n");
+  if (scale.some((part) => part < 0)) schemaFailure(`${path}.scale`, "各轴缩放必须为非负数。\n");
   return {
     translation: vector3(input.translation, `${path}.translation`),
     rotation: vector3(input.rotation, `${path}.rotation`, 1_000_000),

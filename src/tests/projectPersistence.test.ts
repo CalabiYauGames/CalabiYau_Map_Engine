@@ -418,6 +418,30 @@ describe("ProjectModel CUGC persistence adapter", () => {
     );
   });
 
+  it("persists zero-scale mode-3 glass actors", async () => {
+    const plan: EditPlan = {
+      added: [{
+        transform: { mode: 3, location: [200, 0, 0], scale: [0, 0, 1] },
+        itemId: 63,
+        actorId: 102,
+        color: null,
+      }],
+    };
+    const payload = buildCugcProjectPayload(model(), [plan], opaqueBaseline(), {
+      commitId: COMMIT_ID,
+      createdBy: { app: "Map Engine", packageVersion: "0.1.0", commit: "fixture" },
+      persistedRevision: snapshot().project.currentRevision,
+    });
+    const restored = restoreProjectFromCugc(await decoded(payload));
+    expect(restored.access).toBe("editable");
+    if (restored.access !== "editable") throw new Error("expected editable project");
+    expect(restored.editPlanChain[0]?.added?.[0]?.transform).toEqual({
+      mode: 3,
+      location: [200, 0, 0],
+      scale: [0, 0, 1],
+    });
+  });
+
   it("rejects strict DTO extensions and NativeBaseline metadata disagreement", async () => {
     const payload = buildPayload();
     const extra = projectJson(payload);

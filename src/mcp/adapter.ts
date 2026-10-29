@@ -163,16 +163,22 @@ function checkedFreeTransform(
   rotation: Vector3,
   itemId: number,
   grid: MapGrid,
-): FreeTransform {
-  const transform: FreeTransform = {
-    mode: 2,
-    location: snapLocation(location),
-    scale: [...scale],
-    rotation: [...rotation],
-  };
+  mode: 2 | 3 = 2,
+): FreeTransform | Extract<EditorTransform, { mode: 3 }> {
+  const snappedLocation = snapLocation(location);
+  const transform: EditorTransform = mode === 2
+    ? { mode: 2, location: snappedLocation, scale: [...scale], rotation: [...rotation] }
+    : { mode: 3, location: snappedLocation, scale: [...scale] };
+  if (mode === 3) {
+    if (!withinGrid(cellFromLocation(snappedLocation), grid)) {
+      fail("OUT_OF_BOUNDS", "cell is outside the map grid.");
+    }
+    return transform;
+  }
+  const freeTransform = transform as FreeTransform;
   const extents = itemLocalExtents(itemId);
   if (extents) {
-    const bounds = freeTransformBoundsCm(transform, extents);
+    const bounds = freeTransformBoundsCm(freeTransform, extents);
     const outside = axesOutsideGrid(bounds, grid);
     if (outside.length > 0) {
       fail(
@@ -196,22 +202,29 @@ function freeTransformInput(
   itemId: number,
   grid: MapGrid,
   name: string,
-): FreeTransform {
+  mode: 2 | 3 = 2,
+): FreeTransform | Extract<EditorTransform, { mode: 3 }> {
   const spec = objectParams(value);
   fields(spec, ["location_cm", "scale", "rotation_degrees"]);
   if (spec.location_cm === undefined) {
     fail("INVALID_PARAMS", `${name}.location_cm is required.`);
   }
+  const scale = spec.scale === undefined
+    ? [1, 1, 1] as Vector3
+    : triple(spec.scale, `${name}.scale`, 0, MAX_FREE_SCALE);
+  const rotation = mode === 2 && spec.rotation_degrees !== undefined
+    ? triple(spec.rotation_degrees, `${name}.rotation_degrees`, -1e6, 1e6)
+    : [0, 0, 0] as Vector3;
+  if (mode === 3 && spec.rotation_degrees !== undefined) {
+    fail("INVALID_PARAMS", `${name}.rotation_degrees is not supported by transform mode 3.`);
+  }
   return checkedFreeTransform(
     triple(spec.location_cm, `${name}.location_cm`, -MAX_FREE_LOCATION, MAX_FREE_LOCATION),
-    spec.scale === undefined
-      ? [1, 1, 1]
-      : triple(spec.scale, `${name}.scale`, 0, MAX_FREE_SCALE),
-    spec.rotation_degrees === undefined
-      ? [0, 0, 0]
-      : triple(spec.rotation_degrees, `${name}.rotation_degrees`, -1e6, 1e6),
+    scale,
+    rotation,
     itemId,
     grid,
+    mode,
   );
 }
 
@@ -243,14 +256,14 @@ function placementActor(
   let cell: Cell;
   let transform: EditorTransform;
   if (free) {
-    if (item.transformMode !== 2) {
+    if (item.transformMode !== 2 && item.transformMode !== 3) {
       fail(
         "ITEM_NOT_FREELY_PLACEABLE",
         `item ${itemId} persists transform mode ${item.transformMode}, which cannot store a scale or an arbitrary angle; place it on a cell instead.`,
         { item_id: itemId, transform_mode: item.transformMode },
       );
     }
-    transform = freeTransformInput(input.transform, itemId, model.bounds, "transform");
+    transform = freeTransformInput(input.transform, itemId, model.bounds, "transform", item.transformMode);
     cell = cellFromLocation(transform.location);
     // With a measured box the extent test above is the real answer, and it is
     // stricter. The derived cell is only a fallback, because rounding a pivot
@@ -1039,8 +1052,10 @@ export function createMapEngineAdapter(context: MapEngineAdapterContext): MapEng
           const rotation = params.rotation_degrees === undefined
             ? null
             : triple(params.rotation_degrees, "rotation_degrees", -1e6, 1e6);
-          // Refuse before writing rather than silently leaving half the set alone.
-          const fixed = ids.filter((id) => model.persistentTransformOf(model.actor(id)!).mode !== 2);
+          const fixed = ids.filter((id) => {
+            const mode = model.persistentTransformOf(model.actor(id)!).mode;
+            return mode !== 2 && mode !== 3;
+          });
           if (fixed.length > 0) {
             fail(
               "ACTOR_NOT_FREELY_PLACEABLE",
@@ -1048,16 +1063,27 @@ export function createMapEngineAdapter(context: MapEngineAdapterContext): MapEng
               { editor_ids: fixed, transform_modes: fixed.map((id) => model.persistentTransformOf(model.actor(id)!).mode) },
             );
           }
+          const mode3 = ids.filter((id) => model.persistentTransformOf(model.actor(id)!).mode === 3);
+          if (rotation !== null && mode3.length > 0) {
+            fail(
+              "INVALID_PARAMS",
+              "rotation_degrees is not supported by transform mode 3.",
+              { editor_ids: mode3, transform_modes: mode3.map(() => 3) },
+            );
+          }
           const grid = model.bounds;
           changes.transform = (actor) => {
             const current = model.persistentTransformOf(actor);
-            if (current.mode !== 2) return null;
+            if (current.mode !== 2 && current.mode !== 3) return null;
             const itemId = changes.itemId ?? actor.itemId;
             const nextLocation: Vector3 = location
               ?? (delta
                 ? [current.location[0] + delta[0], current.location[1] + delta[1], current.location[2] + delta[2]]
                 : [...current.location]);
-            return checkedFreeTransform(nextLocation, scale ?? current.scale, rotation ?? current.rotation, itemId, grid);
+            if (current.mode === 3) {
+              return checkedFreeTransform(nextLocation, scale ?? current.scale, [0, 0, 0], itemId, grid, 3);
+            }
+            return checkedFreeTransform(nextLocation, scale ?? current.scale, rotation ?? current.rotation, itemId, grid, 2);
           };
         }
         if (Object.keys(changes).length === 0) fail("INVALID_PARAMS", "At least one actor property must be provided.");
