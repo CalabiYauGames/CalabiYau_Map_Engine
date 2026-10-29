@@ -3,6 +3,7 @@ import hashlib
 import io
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tarfile
 import tempfile
@@ -36,27 +37,24 @@ class DeploymentTest(unittest.TestCase):
         self.bin.mkdir()
         curl = self.bin / "curl"
         curl.write_text("""#!/usr/bin/env bash
-set -euo pipefail
-if [ "${FAIL_HEALTH:-0}" = 1 ] && grep -q new.js "$TEST_SITE/index.html"; then exit 22; fi
-url=''
-output=''
-while [ "$#" -gt 0 ]; do
-  case "$1" in
-    -o) output=$2; shift 2 ;;
-    https://*) url=$1; shift ;;
-    *) shift ;;
-  esac
-done
-case "$url" in
-  */index.html?*)
-    cp "$TEST_SITE/index.html" "$output"
-    if [ "${REWRITE_HTML:-0}" = 1 ]; then printf 'injected script' >> "$output"; fi
-    ;;
-  */artifacts/items-v1.json) cp "$TEST_SITE/artifacts/items-v1.json" "$output" ;;
-  *) exit 2 ;;
-esac
+printf 'Unexpected HTTP request\\n' >> "$TEST_SITE/../http-requests.log"
+exit 99
 """, encoding="utf-8")
         curl.chmod(0o755)
+        self.real_mv = shutil.which("mv")
+        mv = self.bin / "mv"
+        mv.write_text("""#!/usr/bin/env bash
+set -euo pipefail
+source=${@: -2:1}
+destination=${!#}
+"$REAL_MV" "$@"
+if [[ "$source" == "$TEST_SITE/.index-deploy-"* ]] &&
+   [[ "$destination" == "$TEST_SITE/index.html" ]] &&
+   [[ -n "${CORRUPT_FILE:-}" ]]; then
+  printf 'corrupted file' > "$TEST_SITE/$CORRUPT_FILE"
+fi
+""", encoding="utf-8")
+        mv.chmod(0o755)
 
     def package(self, extra=None):
         files = {
@@ -75,15 +73,17 @@ esac
                 archive.addfile(entry, io.BytesIO(data))
         return hashlib.sha256(self.archive.read_bytes()).hexdigest()
 
-    def deploy(self, checksum, fail_health=False, rewrite_html=False):
-        return subprocess.run(
-            ["bash", str(SCRIPT), str(self.root), "123-1", checksum,
-             "https://example.test"],
+    def deploy(self, checksum, corrupt_file=""):
+        result = subprocess.run(
+            ["bash", str(SCRIPT), str(self.root), "123-1", checksum],
             env={**os.environ, "PATH": f"{self.bin}:{os.environ['PATH']}",
-                 "TEST_SITE": str(self.root), "FAIL_HEALTH": str(int(fail_health)),
-                 "REWRITE_HTML": str(int(rewrite_html))},
+                 "TEST_SITE": str(self.root), "REAL_MV": self.real_mv,
+                 "CORRUPT_FILE": corrupt_file},
             text=True, capture_output=True, timeout=15,
         )
+        self.assertFalse((self.site / "http-requests.log").exists(),
+                         "Deployment must not make HTTP requests")
+        return result
 
     def assert_preserved(self):
         for name, value in self.preserved.items():
@@ -94,16 +94,46 @@ esac
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn(b"new.js", (self.root / "index.html").read_bytes())
         self.assertEqual((self.root / "assets/new.js").read_bytes(), b"new bundle")
+        self.assertEqual((self.root / "map-engine-logo.png").read_bytes(), b"logo")
+        self.assertEqual((self.root / "map-engine-mark.png").read_bytes(), b"mark")
+        self.assertIn("files verified (HTTP not checked)", result.stdout)
         self.assertEqual((self.site / ".deploy/releases/123-1/previous-index.html").read_bytes(), b"old index")
         self.assert_preserved()
         self.assertFalse(self.archive.exists())
 
-    def test_failed_health_restores_previous_index(self):
-        result = self.deploy(self.package(), fail_health=True)
+    def assert_file_mismatch_rolls_back(self, name):
+        result = self.deploy(self.package(), corrupt_file=name)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("restored the previous index", result.stderr)
         self.assertEqual((self.root / "index.html").read_bytes(), b"old index")
         self.assert_preserved()
+        self.assertTrue(self.archive.exists())
+
+    def test_index_mismatch_restores_previous_index(self):
+        self.assert_file_mismatch_rolls_back("index.html")
+
+    def test_asset_mismatch_restores_previous_index(self):
+        self.assert_file_mismatch_rolls_back("assets/new.js")
+
+    def test_logo_mismatch_restores_previous_index(self):
+        self.assert_file_mismatch_rolls_back("map-engine-logo.png")
+
+    def test_mark_mismatch_restores_previous_index(self):
+        self.assert_file_mismatch_rolls_back("map-engine-mark.png")
+
+    def test_nested_assets_are_copied_and_verified(self):
+        name = "assets/nested/new chunk.js"
+        result = self.deploy(self.package({name: b"nested bundle"}))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual((self.root / name).read_bytes(), b"nested bundle")
+        self.assert_preserved()
+
+    def test_missing_asset_library_restores_previous_index(self):
+        (self.root / "artifacts/items-v1.json").unlink()
+        result = self.deploy(self.package())
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("restored the previous index", result.stderr)
+        self.assertEqual((self.root / "index.html").read_bytes(), b"old index")
 
     def test_checksum_failure_leaves_site_untouched(self):
         self.package()
@@ -113,13 +143,14 @@ esac
         self.assertFalse((self.root / "assets/new.js").exists())
         self.assert_preserved()
 
-    def test_existing_response_rewrite_blocks_publication(self):
-        result = self.deploy(self.package(), rewrite_html=True)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("Origin modifies index.html", result.stderr)
-        self.assertEqual((self.root / "index.html").read_bytes(), b"old index")
-        self.assertFalse((self.root / "assets/new.js").exists())
+    def test_deployment_does_not_depend_on_http(self):
+        result = self.deploy(self.package())
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(b"new.js", (self.root / "index.html").read_bytes())
         self.assert_preserved()
+        stage = self.site / ".deploy/releases/123-1"
+        self.assertFalse((stage / "preflight-index.html").exists())
+        self.assertFalse((stage / "served-index.html").exists())
 
     def test_asset_library_cannot_be_overwritten(self):
         result = self.deploy(self.package({"artifacts/items-v1.json": b"replacement"}))

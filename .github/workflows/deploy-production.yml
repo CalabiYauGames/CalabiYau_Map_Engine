@@ -20,7 +20,6 @@ jobs:
       DEPLOY_PORT: ${{ secrets.PRODUCTION_SSH_PORT }}
       DEPLOY_USER: ${{ vars.PRODUCTION_SSH_USER || 'root' }}
       SITE_ROOT: ${{ secrets.PRODUCTION_SITE_ROOT }}
-      SITE_URL: ${{ secrets.PRODUCTION_SITE_URL }}
     steps:
       - name: Check out the production commit
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -58,13 +57,13 @@ jobs:
           tar -czf "$RUNNER_TEMP/site.tar.gz" -C dist \
             index.html assets map-engine-logo.png map-engine-mark.png
 
-      - name: Deploy over SSH and verify the origin
+      - name: Deploy over SSH and verify files
         env:
           SSHPASS: ${{ secrets.PRODUCTION_SSH_PASSWORD }}
           DEPLOY_KNOWN_HOSTS: ${{ secrets.PRODUCTION_SSH_KNOWN_HOSTS }}
         run: |
           set -euo pipefail
-          for variable in SSHPASS DEPLOY_HOST DEPLOY_PORT SITE_ROOT SITE_URL DEPLOY_KNOWN_HOSTS; do
+          for variable in SSHPASS DEPLOY_HOST DEPLOY_PORT SITE_ROOT DEPLOY_KNOWN_HOSTS; do
             if [ -z "${!variable}" ]; then
               echo "::error::Missing production configuration: $variable"
               exit 1
@@ -95,11 +94,12 @@ jobs:
           sshpass -e scp "${ssh_options[@]}" -P "$DEPLOY_PORT" \
             "$RUNNER_TEMP/site.tar.gz" "$target:$incoming/$release.tar.gz"
           sshpass -e ssh "${ssh_options[@]}" -p "$DEPLOY_PORT" "$target" \
-            "bash -s -- '$SITE_ROOT' '$release' '$checksum' '$SITE_URL'" \
+            "bash -s -- '$SITE_ROOT' '$release' '$checksum'" \
             < .github/deploy/deploy.sh
           {
             echo '### Production deployed'
             echo "Commit: \`$GITHUB_SHA\`"
             echo "Release: $release"
+            echo 'Deployed files were verified on disk; HTTP responses were not checked.'
             echo 'Existing artifacts/, v1/ and old hashed assets were preserved.'
           } >> "$GITHUB_STEP_SUMMARY"

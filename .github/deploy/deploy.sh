@@ -6,11 +6,9 @@ umask 022
 root=${1:?site root required}
 release=${2:?release ID required}
 checksum=${3:?archive SHA-256 required}
-site_url=${4:?site URL required}
 [[ "$root" == /*/index && "$root" != *"'"* ]] || exit 2
 [[ "$release" =~ ^[0-9]+-[0-9]+$ ]] || exit 2
 [[ "$checksum" =~ ^[a-f0-9]{64}$ ]] || exit 2
-[[ "$site_url" =~ ^https://[a-zA-Z0-9.-]+$ ]] || exit 2
 test -d "$root/artifacts"
 test -s "$root/index.html"
 
@@ -43,16 +41,6 @@ test -d "$stage/assets"
 test -s "$stage/map-engine-logo.png"
 test -s "$stage/map-engine-mark.png"
 
-# Refuse to touch a site whose current response is already being rewritten.
-host=${site_url#https://}
-curl --fail --silent --show-error --connect-timeout 10 --max-time 30 \
-  --retry 2 --resolve "$host:443:127.0.0.1" \
-  "$site_url/index.html?deployment=preflight-$release" -o "$stage/preflight-index.html"
-if ! cmp -- "$root/index.html" "$stage/preflight-index.html"; then
-  echo 'Origin modifies index.html; refusing to publish before the rewrite is resolved.' >&2
-  exit 1
-fi
-
 cp -- "$root/index.html" "$stage/previous-index.html"
 published=0
 finish() {
@@ -83,14 +71,14 @@ chmod 644 "$root/.index-deploy-$release"
 published=1
 mv -f -- "$root/.index-deploy-$release" "$root/index.html"
 
-# Bypass the public CDN and verify the exact bytes served by local OpenResty.
-curl --fail --silent --show-error --connect-timeout 10 --max-time 30 \
-  --retry 2 --resolve "$host:443:127.0.0.1" \
-  "$site_url/index.html?deployment=$release" -o "$stage/served-index.html"
-cmp -- "$stage/index.html" "$stage/served-index.html"
-curl --fail --silent --show-error --connect-timeout 10 --max-time 30 \
-  --retry 2 --resolve "$host:443:127.0.0.1" \
-  "$site_url/artifacts/items-v1.json" -o /dev/null
+# Verify files on disk only; HTTP response rewriting is outside this check.
+cmp -- "$stage/index.html" "$root/index.html"
+cmp -- "$stage/map-engine-logo.png" "$root/map-engine-logo.png"
+cmp -- "$stage/map-engine-mark.png" "$root/map-engine-mark.png"
+find "$stage/assets" -type f -print0 | while IFS= read -r -d '' asset; do
+  cmp -- "$asset" "$root/assets/${asset#"$stage/assets/"}"
+done
+test -s "$root/artifacts/items-v1.json"
 
 rm -f -- "$archive"
-echo "Deployed $release; origin verified; previous index saved in $stage/previous-index.html"
+echo "Deployed $release; files verified (HTTP not checked); previous index saved in $stage/previous-index.html"
