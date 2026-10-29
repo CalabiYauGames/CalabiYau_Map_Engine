@@ -26,10 +26,10 @@ describe("mobile file App flow", () => {
 
   it("downloads a picker project copy without acknowledging or acquiring overwrite access", () => {
     const save = bodyFrom("const saveEdits = useCallback", "const saveEditsRef = useRef");
-    expect(save).toContain('if (mode !== "recovery" && (mode === "copy" || !session.target))');
+    expect(save).toContain('const wantsCopyTarget = mode !== "recovery" && (mode === "copy" || !session.target)');
     expect(save).toContain("session.coordinator.downloadCopy");
     const copyBranch = save.slice(
-      save.indexOf('if (mode !== "recovery" && (mode === "copy" || !session.target))'),
+      save.indexOf("if (wantsCopyTarget && copyTarget)"),
       save.indexOf("const result = await session.coordinator.save"),
     );
     expect(copyBranch).not.toContain("markSaved(model, contentRevision)");

@@ -4,7 +4,6 @@ import {
   createMapFile,
   parentDirectoryId,
   readMapFile,
-  saveMapFile,
   splitEntryId,
   writeMapFile,
 } from "../fs/mapRoots";
@@ -14,14 +13,12 @@ export interface BrowserSaveTargetDependencies {
   readonly readMapFile: typeof readMapFile;
   readonly writeMapFile: typeof writeMapFile;
   readonly createMapFile: typeof createMapFile;
-  readonly saveMapFile: typeof saveMapFile;
 }
 
 const DEFAULT_DEPENDENCIES: BrowserSaveTargetDependencies = Object.freeze({
   readMapFile,
   writeMapFile,
   createMapFile,
-  saveMapFile,
 });
 
 function copiedBytes(bytes: Uint8Array | ArrayBuffer): Uint8Array<ArrayBuffer> {
@@ -162,28 +159,4 @@ export function newDirectoryCugcSaveTarget(
     },
   };
   return Object.freeze(target);
-}
-
-// 中文：触发另存为/下载；返回的布尔值不代表保存已确认。
-/** Trigger the `.cugc` save picker/download; its boolean never acknowledges a save. */
-export async function saveCugcCopy(
-  bytes: Uint8Array,
-  suggestedFileName: string,
-  dependencies: BrowserSaveTargetDependencies = DEFAULT_DEPENDENCIES,
-): Promise<boolean> {
-  return dependencies.saveMapFile(copiedBytes(bytes), cugcFileName(suggestedFileName));
-}
-
-/** Callback shape accepted directly by `SaveCoordinator.downloadCopy`. */
-export function cugcDownload(
-  suggestedFileName: string,
-  dependencies: BrowserSaveTargetDependencies = DEFAULT_DEPENDENCIES,
-): (bytes: Uint8Array) => Promise<void> {
-  const fileName = cugcFileName(suggestedFileName);
-  return async (bytes: Uint8Array) => {
-    // Cancellation and an anchor click both leave SaveCoordinator Dirty; the
-    // download path intentionally has no acknowledgement channel.
-    const saved = await dependencies.saveMapFile(copiedBytes(bytes), fileName);
-    if (!saved) throw new DOMException("Save cancelled", "AbortError");
-  };
 }
