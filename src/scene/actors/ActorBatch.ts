@@ -1,5 +1,5 @@
 // 中文：场景 actor 批处理——按表面归并 BatchedMesh，含分块剔除与按记录显隐。
-import { BatchedMesh, Box3, BoxGeometry, BufferGeometry, Color, Frustum, Matrix4, Scene, Vector3, type Texture } from "three";
+import { BatchedMesh, Box3, BoxGeometry, BufferGeometry, Color, Frustum, Matrix4, Quaternion, Scene, Vector3, type Texture } from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { PLACEHOLDER_ASSET_KEY, type AssetPart } from "../../api/loadAssetMap";
 import type { DecodedChunk } from "../../workers/sceneDecoder.types";
@@ -26,6 +26,36 @@ const boundsMatrix = new Matrix4();
 const boundsBox = new Box3();
 /** Small enough to read as flat, non-zero so Three's batch normal matrix is finite. */
 const MIN_RENDER_SCALE = 1e-6;
+const ZERO_SCALE_GLASS_DISPLAY_THICKNESS = 0.04;
+const ZERO_SCALE_GLASS_VERTICAL_COLLISION_OFFSET = 0.5;
+
+export function zeroScaleGlassDisplayMatrix(
+  source: Matrix4,
+  sourceScale: readonly [number, number, number],
+  localBounds: Box3,
+): Matrix4 {
+  const nonZeroAxis = sourceScale.findIndex((value) => value !== 0);
+  if (nonZeroAxis < 0) return source.clone();
+  const collisionAxis = (nonZeroAxis + 2) % 3;
+  const sceneAxis = collisionAxis === 0 ? 0 : collisionAxis === 1 ? 2 : 1;
+  const displayScale = [ZERO_SCALE_GLASS_DISPLAY_THICKNESS, ZERO_SCALE_GLASS_DISPLAY_THICKNESS, ZERO_SCALE_GLASS_DISPLAY_THICKNESS];
+  displayScale[sceneAxis] = sourceScale[nonZeroAxis];
+  const position = new Vector3();
+  const rotation = new Quaternion();
+  stabilizeActorMatrix(source.clone()).decompose(position, rotation, new Vector3());
+  if (collisionAxis === 1) {
+    position.y += sourceScale[nonZeroAxis] * ZERO_SCALE_GLASS_VERTICAL_COLLISION_OFFSET;
+  }
+  const display = new Matrix4().compose(position, rotation, new Vector3(...displayScale));
+  if (!localBounds.isEmpty()) {
+    display.multiply(new Matrix4().makeTranslation(
+      -(localBounds.min.x + localBounds.max.x) / 2,
+      -(localBounds.min.y + localBounds.max.y) / 2,
+      -(localBounds.min.z + localBounds.max.z) / 2,
+    ));
+  }
+  return display;
+}
 /** One packed lookup entry reserves the high byte for its layer. */
 const RECORD_INSTANCE_STRIDE = 0x1000000;
 const MAX_PACKED_LAYERS = 0x100;
@@ -364,7 +394,6 @@ export class ActorBatch {
   private recordOffsets = new Uint32Array(1);
   private recordEntries = new Uint32Array(0);
   private hidden = new Set<number>();
-
   constructor(private readonly scene: Scene) {}
 
   // 中文：构建批次：按表面 key 分组、分配顶点/索引预算，并生成分块。
@@ -381,6 +410,7 @@ export class ActorBatch {
      * exactly as it was for all of them. See `partScale.ts`.
      */
     partScale: PartScaleResolver | null = null,
+    excludedRecords: ReadonlySet<number> = new Set(),
   ): void {
     this.dispose();
     const geometryFor = (key: string): BufferGeometry =>
@@ -415,7 +445,9 @@ export class ActorBatch {
     // allocated.
     const plans = new Map<string, LayerPlan>();
     for (const chunk of decoded) {
-      for (const itemId of chunk.itemIds) {
+      for (let index = 0; index < chunk.itemIds.length; index += 1) {
+        if (excludedRecords.has(chunk.recordIndexes[index])) continue;
+        const itemId = chunk.itemIds[index];
         for (const part of partsFor(itemId)) {
           const tileByInstanceScale = tilesByInstanceScale(itemId, categoryByItemId, part.component);
           const key = surfaceKeyForTiling(part, tileByInstanceScale);
@@ -524,6 +556,7 @@ export class ActorBatch {
       // while it is still on screen.
       const chunkBounds = new Box3().makeEmpty();
       for (let index = 0; index < chunk.recordIndexes.length; index += 1) {
+        if (excludedRecords.has(chunk.recordIndexes[index])) continue;
         matrix.fromArray(chunk.matrices, index * 16);
         // The dye arrives from the decoder already linear, so it goes straight
         // in. Converting it as an sRGB display value -- which `paintFormula.ts`
@@ -551,6 +584,7 @@ export class ActorBatch {
           // is where these components sit, so scaling the instance matrix is
           // the whole of it.
           const factor = partScale ? partScale(chunk.itemIds[index], chunk.recordIndexes[index], part.component) : 1;
+          const local = this.localBounds.get(part.assetKey);
           const placed = factor === 1 ? matrix : scaled.copy(matrix).scale(scaleVector.setScalar(factor));
           stabilizeActorMatrix(placed);
           layer.mesh.setMatrixAt(instanceId, placed);
@@ -563,7 +597,6 @@ export class ActorBatch {
           if (layer.chunkSpan[chunkIndex] === 0) layer.chunkStart[chunkIndex] = instanceId;
           layer.chunkSpan[chunkIndex] += 1;
           layer.chunkOf[instanceId] = chunkIndex;
-          const local = this.localBounds.get(part.assetKey);
           // The scaled matrix, or a tower whose ring reaches sixty metres is
           // culled by a box drawn for a ten-metre one.
           if (local && !local.isEmpty()) expandByInstance(chunkBounds, local, placed);

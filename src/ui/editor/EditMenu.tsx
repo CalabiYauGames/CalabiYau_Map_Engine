@@ -8,6 +8,7 @@ import type { CellBox } from "../../editor/cells";
 import { boxSize } from "../../editor/cells";
 import type { FillMode } from "../../editor/model";
 import type { RegionAction, RegionFace } from "../../editor/region";
+import type { AirWallFaces } from "../../editor/airWall";
 import type { Stamp } from "../../editor/stamp";
 import type { BuildPlaneAxis } from "../../editor/buildPlane";
 import { FILL_MODES, type EditTool } from "../../state/editorStore";
@@ -74,6 +75,9 @@ interface EditorMenuProps extends MenuBaseProps {
   onPlaceBrushPolicy(policy: PlaceBrushPolicy): void;
   onRegionBox(box: CellBox | null, face?: RegionFace | null): void;
   onRegionApply(action: RegionAction): void;
+  airWallDisabled?: boolean;
+  onAirWallPreview?(faces: AirWallFaces | null, refreshKey?: string): void;
+  onAirWallConfirm?(faces: AirWallFaces): void;
   onCopy(): void;
   onCut(): void;
   onPaste(): void;
@@ -203,6 +207,9 @@ export function EditMenu(props: EditMenuProps) {
         grid={props.grid}
         onBox={props.onRegionBox}
         onApply={props.onRegionApply}
+        onAirWallPreview={props.onAirWallPreview}
+        onAirWallConfirm={props.onAirWallConfirm}
+        airWallDisabled={props.airWallDisabled}
       />
     </section> : null}
 

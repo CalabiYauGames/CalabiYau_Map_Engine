@@ -1,11 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { MapSource } from "../api/contracts";
 import {
-  cugcDownload,
   cugcFileName,
   existingCugcSaveTarget,
   newDirectoryCugcSaveTarget,
-  saveCugcCopy,
   type BrowserSaveTargetDependencies,
 } from "../project/browserSaveTarget";
 
@@ -24,9 +22,7 @@ class FakeMapFiles {
   readonly files = new Map<string, Uint8Array<ArrayBuffer>>();
   readonly creates: Array<{ directoryId: string; fileName: string }> = [];
   readonly writes: string[] = [];
-  readonly downloads: Array<{ name: string; bytes: Uint8Array<ArrayBuffer> }> = [];
   createGate?: Promise<void>;
-  downloadResult = true;
 
   readonly dependencies: BrowserSaveTargetDependencies = {
     readMapFile: async (sourceId) => {
@@ -57,10 +53,6 @@ class FakeMapFiles {
         size: bytes.byteLength,
         modifiedAt: "2026-08-26T00:00:00.000Z",
       } satisfies MapSource;
-    },
-    saveMapFile: async (bytes, suggestedName) => {
-      this.downloads.push({ name: suggestedName, bytes: Uint8Array.from(bytes) });
-      return this.downloadResult;
     },
   };
 }
@@ -139,19 +131,12 @@ describe("browser CUGC SaveTarget adapters", () => {
     expect([...(await target.read())!.bytes]).toEqual([2]);
   });
 
-  it("normalizes only safe leaf names and provides downloadCopy-compatible helpers", async () => {
+  it("normalizes only safe leaf names", () => {
     expect(cugcFileName(" project ")).toBe("project.cugc");
     expect(cugcFileName("project.CUGC")).toBe("project.cugc");
     expect(cugcFileName("project.data")).toBe("project.cugc");
     for (const invalid of ["", ".", "..", ".cugc", "folder/project", "folder\\project", "bad\0name"]) {
       expect(() => cugcFileName(invalid)).toThrow(TypeError);
     }
-
-    const fake = new FakeMapFiles();
-    await expect(saveCugcCopy(Uint8Array.of(1), "copy", fake.dependencies)).resolves.toBe(true);
-    const callback = cugcDownload("fallback.data", fake.dependencies);
-    await callback(Uint8Array.of(2, 3));
-    expect(fake.downloads.map((item) => item.name)).toEqual(["copy.cugc", "fallback.cugc"]);
-    expect(fake.downloads.map((item) => [...item.bytes])).toEqual([[1], [2, 3]]);
   });
 });

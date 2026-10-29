@@ -627,7 +627,7 @@ function importedTransform(
   }
   if (mode === 3) {
     if (!sameVector(member.transform.rotation, [0, 0, 0])
-      || member.transform.scale.some((value) => !Number.isSafeInteger(value) || value < 1 || value > 255)) {
+      || member.transform.scale.some((value) => !Number.isSafeInteger(value) || value < 0 || value > 255)) {
       throw new UgcpError("INVALID_REMAP", "Mode 3 Actor 的 UGCP rotation/scale 无法无损映射。\n");
     }
     return { mode: 3, location, scale: vector(member.transform.scale) };

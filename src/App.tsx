@@ -69,6 +69,7 @@ import { scaledMoveDelta } from "./editor/moveCommands";
 import { encodeOverlay } from "./editor/overlay";
 import type { HistoryStateToken } from "./editor/packedHistory";
 import { runRegionActionJob, type RegionActionRequest } from "./editor/regionAction";
+import { AIR_WALL_MAX_SPAN, airWallSpanTooLarge, planAirWall, type AirWallFaces } from "./editor/airWall";
 import { resizeFace, type RegionAction, type RegionFace } from "./editor/region";
 import {
   planPreparedPrefabPlacement,
@@ -85,6 +86,7 @@ import { rotateStamp, stampAnchor, stampBox, stampFrom, stampPlacements } from "
 import {
   createMapFile,
   parentDirectoryId,
+  pickSaveFileTarget,
   readAllowed,
   readMapFile,
   registerMobileMapFiles,
@@ -164,7 +166,7 @@ import {
 import { isUnderId, remapIdThrough } from "./ui/workspace/treeSelection";
 import { requiresRootRefresh } from "./ui/sourceBrowser";
 import { decodeScene, DecodeSceneError } from "./workers/decodeScene";
-import { cugcDownload, cugcFileName, existingCugcSaveTarget, newDirectoryCugcSaveTarget, saveCugcCopy, type NewDirectoryCugcSaveTarget } from "./project/browserSaveTarget";
+import { cugcFileName, existingCugcSaveTarget, newDirectoryCugcSaveTarget, type NewDirectoryCugcSaveTarget } from "./project/browserSaveTarget";
 import { decodeCugc, verifyCugcCandidate, type CugcOptionalEntry } from "./project/cugc";
 import {
   ProjectDomainError,
@@ -1472,6 +1474,7 @@ export function App() {
   const librariesMissing = useViewerStore((state) => state.librariesMissing);
   const navmeshVisible = useViewerStore((state) => state.navmeshVisible);
   const gridVisible = useViewPreferencesStore((state) => state.gridVisible);
+  const zeroScaleGlassVisible = useViewPreferencesStore((state) => state.zeroScaleGlassVisible);
   const actorsVisible = useViewerStore((state) => state.actorsVisible);
   const error = useViewerStore((state) => state.error);
   const setPhase = useViewerStore((state) => state.setPhase);
@@ -1486,6 +1489,7 @@ export function App() {
   const setLibrariesMissing = useViewerStore((state) => state.setLibrariesMissing);
   const setNavmeshVisible = useViewerStore((state) => state.setNavmeshVisible);
   const setGridVisible = useViewPreferencesStore((state) => state.setGridVisible);
+  const setZeroScaleGlassVisible = useViewPreferencesStore((state) => state.setZeroScaleGlassVisible);
   const setActorsVisible = useViewerStore((state) => state.setActorsVisible);
   const setError = useViewerStore((state) => state.setError);
   const workspaceEntries = useWorkspaceStore((state) => state.maps);
@@ -1557,6 +1561,7 @@ export function App() {
   const pasting = useClipboardStore((state) => state.pasting);
   /** Where the right-click panel is standing, or null when it is not up. */
   const [editMenu, setEditMenu] = useState<{ x: number; y: number } | null>(null);
+  const [airWallPreviewFaces, setAirWallPreviewFaces] = useState<AirWallFaces | null>(null);
   /** Whether the editor's right-hand selection column was put away by hand. */
   const [selectionSidebarDismissed, setSelectionSidebarDismissed] = useState(false);
   const [selectionSidebarWidth, setSelectionSidebarWidth] = useState(320);
@@ -1595,7 +1600,11 @@ export function App() {
   // Stable, because the panel subscribes the window to it: a fresh identity on
   // every render would re-hang the outside-click listener every frame the
   // pointer moves over the viewport.
-  const closeEditMenu = useCallback(() => setEditMenu(null), []);
+  const closeEditMenu = useCallback(() => {
+    setEditMenu(null);
+    setAirWallPreviewFaces(null);
+    controllerRef.current?.setAirWallPreview(null);
+  }, []);
   /** UI commands must not alter state while any pointer gesture still owns its final commit. */
   const withoutActiveGesture = useCallback((run: () => void): boolean => {
     if (projectSessionRef.current?.readOnlyReason) return false;
@@ -2749,6 +2758,7 @@ export function App() {
       );
       if (restored) controller.restoreCamera(restored);
       controller.setGridVisible(useViewPreferencesStore.getState().gridVisible);
+      controller.setZeroScaleGlassVisible(useViewPreferencesStore.getState().zeroScaleGlassVisible);
       controller.setNavmeshVisible(useViewerStore.getState().navmeshVisible);
       controller.setActorsVisible(useViewerStore.getState().actorsVisible);
       sourceBytesRef.current = compiled.sourceBytes;
@@ -3264,6 +3274,16 @@ export function App() {
     setError(null);
     setPhase("importing");
     try {
+      // Without a mounted directory the project leaves through a download, so
+      // the destination is chosen now: the baseline build and encode below can
+      // outlast the click that asked for it.
+      const downloadTarget = location.directoryId
+        ? null
+        : await pickSaveFileTarget(cugcFileName(settings.mapName));
+      if (!location.directoryId && !downloadTarget) {
+        finishSourceListing();
+        return false;
+      }
       const baseline = await createNativeBaseline({
         gameMode: settings.gameMode,
         source: "generated",
@@ -3347,10 +3367,8 @@ export function App() {
         // A touch/browser fallback cannot retain a writable directory handle,
         // but creation still produces the project file now rather than leaving
         // an unnamed draft for a later Save command.
-        if (!await saveCugcCopy(candidate, fileName)) {
-          finishSourceListing();
-          return false;
-        }
+        if (!downloadTarget) return false;
+        await downloadTarget.write(candidate);
         session = createAuthoringSession(prepared, {
           target: null,
           expectedFingerprint: null,
@@ -3835,6 +3853,16 @@ export function App() {
       setError(`项目为只读，不能追加生成内容或导出当前场景：${appendSession.readOnlyReason}`);
       return;
     }
+    // A generator export is named before it is built, and the picker only opens
+    // while the click that asked for it is still a live gesture: choose the
+    // destination here, ahead of the writer mutex and the build.
+    const earlyShown = useViewerStore.getState().currentMap;
+    const exportTarget = submission.action === "preview"
+      ? null
+      : await pickSaveFileTarget(appending && earlyShown
+        ? copyFileNameFor(earlyShown, effectiveSettingsRef.current)
+        : mapFileName(useMapSettingsStore.getState().settings, new Date()));
+    if (submission.action !== "preview" && !exportTarget) return;
     // Capture the exact scene the confirmation is about. If anything changes
     // while the prompt is open or while this run waits for a writer, the result
     // must not silently broaden that earlier approval to include the new work.
@@ -3908,17 +3936,19 @@ export function App() {
       // for, and 保存 does not rename either.
       const fileName = mapFileName(map, new Date());
 
-      if (submission.action !== "preview") {
+      setPhase("importing");
+      // Preview under the name the save would have used, so the viewer, the
+      // settings panel and the file on disk all agree on what this map is
+      // called -- except an append, which is still the map it was appended to.
+      const compiled = await compileMapFile(
+        written.bytes.slice().buffer,
+        appending ? exportStem((shown as ImportedMap).name) : fileName.replace(/\.data$/i, ""),
+      );
+      if (submission.action !== "preview" && exportTarget) {
         // Generator bytes are an explicit game export. They never replace a
         // `.cugc` container and never turn an imported `.data` file into the
         // project's save target; the picker/download owns only this copy.
-        const exportName = appending && shown
-          ? copyFileNameFor(shown, effectiveSettingsRef.current)
-          : fileName;
-        if (!await saveMapFile(written.bytes, exportName)) {
-          setPhase(useViewerStore.getState().currentMap ? "ready" : "source-ready");
-          return;
-        }
+        await exportTarget.write(written.bytes);
         setAutoSaveNotice({ text: "已导出游戏 .data；项目保存状态未改变。" });
         setPhase("export-ready");
         // Back to whichever idle state is true: a generator can run with no
@@ -3930,15 +3960,6 @@ export function App() {
         close();
         return;
       }
-
-      setPhase("importing");
-      // Preview under the name the save would have used, so the viewer, the
-      // settings panel and the file on disk all agree on what this map is
-      // called -- except an append, which is still the map it was appended to.
-      const compiled = await compileMapFile(
-        written.bytes.slice().buffer,
-        appending ? exportStem((shown as ImportedMap).name) : fileName.replace(/\.data$/i, ""),
-      );
       if (canReplace && !canReplace()) {
         settleCancelledReplacement();
         return;
@@ -4775,7 +4796,7 @@ export function App() {
    * a strange thing to charge for. The box survives, so the same volume can be
    * filled, then painted, then copied.
    */
-  const applyRegion = useCallback((action: RegionAction, modifiers?: { ctrl?: boolean; shift?: boolean }) => {
+  const applyRegion = useCallback((action: RegionAction, modifiers?: { ctrl?: boolean; shift?: boolean }, airWallFaces?: AirWallFaces) => {
     if (projectSessionRef.current?.readOnlyReason) return;
     const editor = useEditorStore.getState();
     if (editor.drag) return;
@@ -4783,6 +4804,10 @@ export function App() {
     const model = editor.model;
     const region = editor.regionBox;
     if (!model || !region) return;
+    if (action === "air-wall" && airWallSpanTooLarge(region)) {
+      setError(`空气墙选区单轴长度不能超过 ${AIR_WALL_MAX_SPAN} 格。`);
+      return;
+    }
 
     let request: RegionActionRequest;
     if (action === "erase") {
@@ -4797,19 +4822,33 @@ export function App() {
       request = { action, mode };
     } else {
       const catalog = useViewerStore.getState().itemCatalog;
-      const item = catalog?.byId.get(editor.itemId);
+      const itemId = action === "air-wall" ? 63 : editor.itemId;
+      const item = catalog?.byId.get(itemId);
       const color = item && !item.colorable ? null : ([...editor.color] as [number, number, number]);
-      request = {
-        action,
-        placement: {
-          itemId: editor.itemId,
-          rotationIndex: editor.rotationIndex,
-          transformMode: item?.transformMode ?? 1,
-          color,
-          params: catalog?.itemParams[editor.itemId],
-        },
-        mode: editor.fillMode,
-      };
+      request = action === "air-wall"
+        ? {
+          action,
+          placement: {
+            itemId,
+            rotationIndex: 0,
+            transformMode: 3,
+            color,
+            params: catalog?.itemParams[itemId],
+          },
+          optimization: "merge",
+          faces: airWallFaces,
+        }
+        : {
+          action,
+          placement: {
+            itemId,
+            rotationIndex: editor.rotationIndex,
+            transformMode: item?.transformMode ?? 1,
+            color,
+            params: catalog?.itemParams[itemId],
+          },
+          mode: editor.fillMode,
+        };
     }
 
     const previousSettled = regionJobSettledRef.current;
@@ -6099,6 +6138,10 @@ export function App() {
         const definition = domain.prefabDefinition(definitionId);
         if (!definition) throw new ProjectDomainError("PROJECT_ENTITY_NOT_FOUND", `预制件 ${definitionId} 不存在。`);
         setError(null);
+        // Ask where the package goes while the click that started this export
+        // is still a live gesture: packaging can outlast that window.
+        const target = await pickSaveFileTarget(`${exportStem(definition.name)}.ugcp`);
+        if (!target) return;
         const versions = buildVersionManifest(session.release);
         const prepared = await prepareProjectPrefabUgcp(domain, definitionId, {
           exportedAt: new Date().toISOString(),
@@ -6109,10 +6152,8 @@ export function App() {
             commit: import.meta.env.VITE_GIT_COMMIT || "development",
           },
         });
-        const writeCanBeConfirmed = typeof window.showSaveFilePicker === "function";
-        const saved = await saveMapFile(prepared.archive, `${exportStem(definition.name)}.ugcp`);
-        if (!saved) return;
-        if (!writeCanBeConfirmed) {
+        await target.write(prepared.archive);
+        if (!target.confirmed) {
           setAutoSaveNotice({ text: "已触发 .ugcp 下载；浏览器无法确认文件是否落盘，因此未记录导出结果。" });
           return;
         }
@@ -6501,6 +6542,14 @@ export function App() {
     }
     if (mode === "overwrite" && !session.coordinator.dirty) return true;
     if (mode === "recovery" && (!session.recoveryTarget || session.recoveryProtected)) return false;
+    // A copy goes through the save picker, so the destination is chosen here --
+    // while the click that asked for it is still a live gesture -- rather than
+    // after the encode below, which can outlast that window.
+    const wantsCopyTarget = mode !== "recovery" && (mode === "copy" || !session.target);
+    const copyTarget = wantsCopyTarget
+      ? await pickSaveFileTarget(cugcFileName(session.suggestedFileName))
+      : null;
+    if (wantsCopyTarget && !copyTarget) return false;
     const domainUndoDepthBeforeSync = session.model.undoDepth;
     session.actorProjection = synchronizeProjectMaterialization(
       session.model,
@@ -6549,12 +6598,12 @@ export function App() {
     try {
       const candidate = await encodeCugcProject(session.model, editPlanChain, session.baseline, payloadOptions);
       if (!sessionCurrent()) return false;
-      if (mode !== "recovery" && (mode === "copy" || !session.target)) {
+      if (wantsCopyTarget && copyTarget) {
         await session.coordinator.downloadCopy({
           snapshotRevision,
           commitId,
           candidate,
-          download: cugcDownload(session.suggestedFileName),
+          download: async (bytes) => { await copyTarget.write(bytes); },
         });
         if (!background) setAutoSaveNotice({ text: "已导出 .cugc 副本；当前项目仍为 Dirty，且未绑定下载位置。" });
         setPhase("export-ready");
@@ -6786,6 +6835,13 @@ export function App() {
     setError(null);
     setPhase("exporting-data");
     try {
+      // Ask where the file goes before compiling it: the export below can
+      // easily outlast the click that asked for it.
+      const target = await pickSaveFileTarget(copyFileNameFor(map, effectiveSettingsRef.current));
+      if (!target) {
+        setPhase("ready");
+        return false;
+      }
       if (!generatedPreview && session && domain) {
         const domainUndoDepthBeforeSync = domain.undoDepth;
         session.actorProjection = synchronizeProjectMaterialization(
@@ -6822,11 +6878,7 @@ export function App() {
       if (verified.actorCount !== written.actorCount) {
         throw new Error(`导出回读 Actor 数不一致：写入 ${written.actorCount}，回读 ${verified.actorCount}。`);
       }
-      const saved = await saveMapFile(written.bytes, copyFileNameFor(map, effectiveSettingsRef.current));
-      if (!saved) {
-        setPhase("ready");
-        return false;
-      }
+      await target.write(written.bytes);
       const repairedCount = (editorWritten.repairedCount ?? 0) + (domainPlan ? written.repairedCount ?? 0 : 0);
       setAutoSaveNotice({
         text: repairedCount
@@ -7245,6 +7297,11 @@ export function App() {
     setActorsVisible(next);
     controllerRef.current?.setActorsVisible(next);
   }, [actorsVisible, setActorsVisible]);
+  const toggleZeroScaleGlass = useCallback(() => {
+    const next = !zeroScaleGlassVisible;
+    setZeroScaleGlassVisible(next);
+    controllerRef.current?.setZeroScaleGlassVisible(next);
+  }, [zeroScaleGlassVisible, setZeroScaleGlassVisible]);
 
   const items = useMemo(() => (itemCatalog ? [...itemCatalog.byId.values()] : null), [itemCatalog]);
   /**
@@ -7452,6 +7509,34 @@ export function App() {
     onPlaceBrushPolicy: (policy: PlaceBrushPolicy) => withoutActiveGesture(() => setPlaceBrushPolicy(policy)),
     onRegionBox: (box: CellBox | null, face?: RegionFace | null) => withoutActiveGesture(() => setRegionBox(box, face)),
     onRegionApply: applyRegion,
+    onAirWallPreview: (faces: AirWallFaces | null, refreshKey?: string) => {
+      setAirWallPreviewFaces(faces);
+      const editor = useEditorStore.getState();
+      const region = editor.regionBox;
+      const model = editor.model;
+      const catalog = useViewerStore.getState().itemCatalog;
+      if (!faces || !region || !model || !catalog?.byId.has(63)) {
+        controllerRef.current?.setAirWallPreview(null);
+        return;
+      }
+      const effectiveRegion = refreshKey ? JSON.parse(refreshKey) as CellBox : region;
+      if (airWallSpanTooLarge(effectiveRegion)) {
+        controllerRef.current?.setAirWallPreview(null);
+        setError(`空气墙选区单轴长度不能超过 ${AIR_WALL_MAX_SPAN} 格。`);
+        return;
+      }
+      const actors = planAirWall(effectiveRegion, {
+        itemId: 63,
+        color: null,
+        params: catalog.itemParams[63] ?? [],
+      }, "merge", faces);
+      controllerRef.current?.setAirWallPreview(actors.map((actor, id) => ({ ...actor, id: -id - 1, actorId: 0, color: actor.color === null ? null : [...actor.color], params: [...actor.params] })));
+    },
+    onAirWallConfirm: (faces: AirWallFaces) => {
+      applyRegion("air-wall", undefined, faces);
+      closeEditMenu();
+    },
+    airWallDisabled: !itemCatalog?.byId.has(63),
     onCopy: () => copySelection(),
     onCut: cutSelection,
     onPaste: () => withoutActiveGesture(() => {
@@ -7473,6 +7558,7 @@ export function App() {
       navmeshVisible={navmeshVisible}
       gridVisible={gridVisible}
       actorsVisible={actorsVisible}
+      zeroScaleGlassVisible={zeroScaleGlassVisible}
       editing={editing}
       editDirty={unsavedWork}
       projectReadOnly={projectReadOnly}
@@ -7491,6 +7577,7 @@ export function App() {
       onToggleNavmesh={toggleNavmesh}
       onToggleGrid={toggleGrid}
       onToggleActors={toggleActors}
+      onToggleZeroScaleGlass={toggleZeroScaleGlass}
       onToggleEditing={() => withoutActiveGesture(() => {
         if (prefabEditSessionRef.current) return;
         if (editing) cancelPrefabPlacement();

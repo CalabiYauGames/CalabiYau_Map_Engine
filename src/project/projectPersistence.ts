@@ -658,9 +658,9 @@ function parseTransformSpec(value: unknown, path: string): TransformSpec {
     exactKeys(input, path, ["mode", "location", "scale"]);
     const rawScale = vector3(input.scale, `${path}.scale`);
     const scale: [number, number, number] = [
-      integer(rawScale[0], `${path}.scale[0]`, 1, 255),
-      integer(rawScale[1], `${path}.scale[1]`, 1, 255),
-      integer(rawScale[2], `${path}.scale[2]`, 1, 255),
+      integer(rawScale[0], `${path}.scale[0]`, 0, 255),
+      integer(rawScale[1], `${path}.scale[1]`, 0, 255),
+      integer(rawScale[2], `${path}.scale[2]`, 0, 255),
     ];
     return { mode: 3, location: vector3(input.location, `${path}.location`), scale };
   }

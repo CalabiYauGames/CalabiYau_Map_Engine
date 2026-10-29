@@ -60,6 +60,7 @@ function fixture(actors: EditorActor[] = []) {
     item(),
     item(7, { name: "Slope", transformMode: 2, customProperty: [1], customDefaults: [3] }),
     item(5, { name: "Solid", transformMode: 3, colorable: false }),
+    item(63, { name: "Glass", transformMode: 3, colorable: false }),
     item(112, { name: "Portal", connectItemId: 113 }),
     item(113, { name: "" }),
     item(200, { name: "Scoreboard", childItemId: 201 }),
@@ -158,7 +159,7 @@ describe("MCP map adapter queries", () => {
   it("lists only palette items, with search and bounded pagination", () => {
     const { adapter } = fixture();
     expect(adapter.handle("list_items", { limit: 1 })).toMatchObject({
-      total: 6,
+      total: 7,
       offset: 0,
       limit: 1,
       items: [{ item_id: 1, build_kind: "voxel", placeable: true, connect_item_id: 0, child_item_id: 0 }],
@@ -809,6 +810,19 @@ describe("MCP free transforms", () => {
     });
   });
 
+  it("places native mode-3 glass with a zero-thickness scale", () => {
+    const { mutate } = fixture();
+    const placed = mutate("place_actor", {
+      item_id: 63,
+      transform: { location_cm: [800, 800, 100], scale: [0, 1, 0] },
+    }) as { actor: Record<string, unknown> };
+    expect(placed.actor).toMatchObject({
+      item_id: 63,
+      transform_mode: 3,
+      transform: { location_cm: [800, 800, 100], scale: [0, 1, 0] },
+    });
+  });
+
   it("accepts a zero-thickness plate and an arbitrary angle", () => {
     const { mutate } = fixture();
     const placed = mutate("place_actor", plate({
@@ -938,6 +952,26 @@ describe("MCP free transforms", () => {
     }));
     expect(error.code).toBe("ACTOR_NOT_FREELY_PLACEABLE");
     expect(error.details).toMatchObject({ editor_ids: [0, 1], transform_modes: [1, 1] });
+  });
+
+  it("copies native mode-3 glass without changing its zero-thickness scale", () => {
+    const { adapter, mutate, snapshot } = fixture();
+    const placed = mutate("place_actor", {
+      item_id: 63,
+      transform: { location_cm: [800, 800, 100], scale: [0, 1, 0] },
+    }) as { actor: { editor_id: number } };
+    const { map_session_id, revision } = snapshot();
+    const copied = adapter.handle("copy_actors", {
+      map_session_id,
+      expected_revision: revision,
+      actor_ids: [placed.actor.editor_id],
+      offset: [0, 0, 2],
+    }) as { placed_actors: Array<Record<string, unknown>>; skipped_actors: unknown[] };
+    expect(copied.skipped_actors).toEqual([]);
+    expect(copied.placed_actors[0]).toMatchObject({
+      transform_mode: 3,
+      transform: { location_cm: [800, 800, 300], scale: [0, 1, 0] },
+    });
   });
 
   it("copies a plate by its pivot, keeping its size and angle", () => {

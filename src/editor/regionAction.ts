@@ -14,6 +14,7 @@ import {
   type EditJobResult,
 } from "./editJob";
 import type { EditorModel, FillMode, PlacementRequest } from "./model";
+import { AIR_WALL_MAX_SPAN, airWallSpanTooLarge, planAirWall, type AirWallFaces, type AirWallOptimization } from "./airWall";
 
 // 中文：选区更新方式。
 export type SelectionMode = "replace" | "add" | "toggle";
@@ -21,6 +22,7 @@ export type SelectionMode = "replace" | "add" | "toggle";
 // 中文：区域操作请求（填充/擦除/上色/选择）。
 export type RegionActionRequest =
   | { action: "fill"; placement: Omit<PlacementRequest, "cell">; mode: FillMode }
+  | { action: "air-wall"; placement: Omit<PlacementRequest, "cell">; optimization?: AirWallOptimization; faces?: AirWallFaces }
   | { action: "erase" }
   | { action: "paint"; color: [number, number, number] }
   | { action: "select"; mode: SelectionMode };
@@ -53,6 +55,7 @@ function cellAtLinearIndex(
 
 function regionActionLabel(request: RegionActionRequest): string {
   if (request.action === "fill") return "Region fill";
+  if (request.action === "air-wall") return "放置空气墙（玻璃）";
   if (request.action === "erase") return "Region erase";
   if (request.action === "paint") return "Region paint";
   return "Region select";
@@ -70,6 +73,15 @@ export function applyRegionAction(
 
   if (request.action === "fill") {
     model.fill(box, request.placement, request.mode);
+    return true;
+  }
+  if (request.action === "air-wall") {
+    if (airWallSpanTooLarge(box)) throw new RangeError(`空气墙选区单轴长度不能超过 ${AIR_WALL_MAX_SPAN} 格。`);
+    model.placeAll(planAirWall(box, {
+      itemId: request.placement.itemId,
+      color: request.placement.color,
+      params: request.placement.params ?? [],
+    }, request.optimization, request.faces), "放置空气墙（玻璃）");
     return true;
   }
 
@@ -103,6 +115,23 @@ export async function runRegionActionJob(
   const totalUnits = boxVolume(box);
   const runner = options.runner ?? defaultRegionJobRunner;
   const label = options.label ?? regionActionLabel(request);
+
+  if (request.action === "air-wall") {
+    if (airWallSpanTooLarge(box)) throw new RangeError(`空气墙选区单轴长度不能超过 ${AIR_WALL_MAX_SPAN} 格。`);
+    const actors = planAirWall(box, {
+      itemId: request.placement.itemId,
+      color: request.placement.color,
+      params: request.placement.params ?? [],
+    }, request.optimization, request.faces);
+    return runner.run({
+      model,
+      label,
+      totalUnits: actors.length,
+      signal: options.signal,
+      publish: options.publish,
+      applyChunk: (start, end) => model.placeAll(actors.slice(start, end), label),
+    });
+  }
 
   if (request.action === "fill") {
     // Snapshot mutable request arrays before the first yield.

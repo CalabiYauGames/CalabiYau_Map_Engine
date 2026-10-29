@@ -535,22 +535,39 @@ export async function removeMapRoot(rootId: string): Promise<SourceListResponse>
   return listRoots();
 }
 
+/** A destination chosen while the click that asked for it was still a user gesture. */
+// 中文：已选定的保存目的地，对话框与写入分开以便先弹框后编码。
+export interface SaveFileTarget {
+  /** True when a real file handle was chosen; false for the download fallback. */
+  readonly confirmed: boolean;
+  write(bytes: Uint8Array): Promise<void>;
+}
+
+/** Ask the picker for its file types: the name decides the one kind offered. */
+function saveFileType(suggestedName: string) {
+  const kind = /\.ugcp$/i.test(suggestedName)
+    ? "ugcp"
+    : /\.cugc$/i.test(suggestedName) ? "cugc" : "data";
+  return { kind, fileType: SAVE_FILE_TYPES[kind] };
+}
+
 /**
- * Save bytes to a user-chosen location, falling back to a download.
+ * Choose where a file will go, before the work that produces it.
  *
- * Returns whether a file was actually written: a cancelled picker is a normal
- * outcome, not an error, and a caller that reloads what it just saved must not
- * do so when nothing was saved.
+ * Browsers only raise the save picker while the click that asked for it is
+ * still a live user gesture, and encoding a map (or a project) can outlast that
+ * window -- which surfaces as "Must be handling a user gesture to show a file
+ * picker". Callers therefore pick here first, synchronously, and write through
+ * the returned target once the bytes exist.
+ *
+ * Returns null when the user cancels; unsupported pickers become a download.
  */
-// 中文：另存为；不支持保存选择器时退化为浏览器下载。
-export async function saveMapFile(bytes: Uint8Array, suggestedName: string): Promise<boolean> {
+// 中文：先弹保存对话框拿到目标；不支持选择器时退化为浏览器下载。
+export async function pickSaveFileTarget(suggestedName: string): Promise<SaveFileTarget | null> {
   if (window.showSaveFilePicker) {
+    const { kind, fileType } = saveFileType(suggestedName);
     let handle: FileSystemFileHandle;
     try {
-      const kind = /\.ugcp$/i.test(suggestedName)
-        ? "ugcp"
-        : /\.cugc$/i.test(suggestedName) ? "cugc" : "data";
-      const fileType = SAVE_FILE_TYPES[kind];
       handle = await window.showSaveFilePicker({
         suggestedName,
         types: [{
@@ -560,15 +577,25 @@ export async function saveMapFile(bytes: Uint8Array, suggestedName: string): Pro
         }],
       });
     } catch (error) {
-      if (error instanceof DOMException && error.name === "AbortError") return false;
+      if (error instanceof DOMException && error.name === "AbortError") return null;
       throw error;
     }
     // Keep the picker write transactional as far as the File System Access API
     // allows: writeBytes aborts an opened stream after either write or close
     // fails, while preserving the operation's original error.
-    await writeBytes(handle, bytes.slice());
-    return true;
+    return Object.freeze({
+      confirmed: true,
+      write: async (bytes: Uint8Array) => { await writeBytes(handle, bytes.slice()); },
+    });
   }
+  return Object.freeze({
+    confirmed: false,
+    write: async (bytes: Uint8Array) => { downloadBytes(bytes, suggestedName); },
+  });
+}
+
+/** Hand bytes to the browser's download machinery. */
+function downloadBytes(bytes: Uint8Array, suggestedName: string): void {
   const anchor = document.createElement("a");
   const url = URL.createObjectURL(new Blob([bytes.slice()], { type: "application/octet-stream" }));
   anchor.href = url;
@@ -578,6 +605,23 @@ export async function saveMapFile(bytes: Uint8Array, suggestedName: string): Pro
   anchor.click();
   anchor.remove();
   URL.revokeObjectURL(url);
+}
+
+/**
+ * Save bytes to a user-chosen location, falling back to a download.
+ *
+ * Returns whether a file was actually written: a cancelled picker is a normal
+ * outcome, not an error, and a caller that reloads what it just saved must not
+ * do so when nothing was saved.
+ *
+ * Only for callers whose bytes already exist when the click arrives; a caller
+ * that has to encode first must call `pickSaveFileTarget` before it starts.
+ */
+// 中文：另存为；不支持保存选择器时退化为浏览器下载。
+export async function saveMapFile(bytes: Uint8Array, suggestedName: string): Promise<boolean> {
+  const target = await pickSaveFileTarget(suggestedName);
+  if (!target) return false;
+  await target.write(bytes);
   return true;
 }
 

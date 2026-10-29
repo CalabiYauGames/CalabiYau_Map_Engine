@@ -46,7 +46,7 @@ export interface RegionFace {
  * deliberately -- from the panel, or with Enter, which uses whichever tool is
  * armed -- rather than being acted on by whatever happens to be in hand.
  */
-export type RegionAction = "fill" | "erase" | "paint" | "select";
+export type RegionAction = "fill" | "air-wall" | "erase" | "paint" | "select";
 
 // 中文：轴接近视线方向时不再可拖。
 /**

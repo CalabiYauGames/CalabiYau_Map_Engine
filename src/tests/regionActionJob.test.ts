@@ -42,6 +42,16 @@ function modelOf(actors: Omit<EditorActor, "id">[], bounds = GRID): EditorModel 
 afterEach(() => useEditorStore.getState().endSession());
 
 describe("streamed region fill", () => {
+  it("rejects an air wall region wider than the mode-3 limit", async () => {
+    const model = modelOf([], { x: 256, y: 1, z: 1 });
+    await expect(runRegionActionJob(model, cellBox([0, 0, 0], [255, 0, 0]), {
+      action: "air-wall",
+      placement: { itemId: 63, rotationIndex: 0, transformMode: 3, color: null, params: [] },
+      optimization: "merge",
+    })).rejects.toThrow("255");
+    expect(model.counts().total).toBe(0);
+  });
+
   it("streams more than 50k cells through the store and keeps one undo step", async () => {
     const editor = useEditorStore.getState();
     const model = editor.beginSession(bufferOf([]), GRID);

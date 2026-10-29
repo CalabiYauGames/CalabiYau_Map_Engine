@@ -1103,6 +1103,21 @@ kbd { display: inline-block; min-width: 18px; padding: 1px 5px; border: 1px soli
    says a click will drop it. */
 .secondary-command.is-active { border-color: #3c837e; background: #1d3939; color: #a7ece2; }
 .secondary-command.is-active:hover:not(:disabled) { background: #244745; }
+
+.air-wall-settings { margin: 0 12px 8px; border: 1px solid #2f3c42; border-radius: 4px; background: #171f23; }
+.air-wall-settings h3 { display: flex; align-items: center; gap: 6px; margin: 0; padding: 9px 10px 7px; color: #87cfc5; font-size: 11px; font-weight: 700; }
+.air-wall-face-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; padding: 0 10px 8px; }
+.air-wall-axis-column { display: grid; gap: 4px; min-width: 0; }
+.air-wall-face { min-height: 28px; border: 1px solid #4a555b; border-radius: 4px; background: #30383d; color: #aeb8bc; cursor: pointer; font-size: 12px; font-weight: 700; }
+.air-wall-face:hover:not(:disabled) { filter: brightness(1.15); }
+.air-wall-face--x.is-positive.is-active { border-color: #ef6a6a; background: #a9343d; color: #fff0f0; }
+.air-wall-face--x.is-negative.is-active { border-color: #a56565; background: #684044; color: #e4caca; }
+.air-wall-face--y.is-positive.is-active { border-color: #6f9ff0; background: #345fb0; color: #edf4ff; }
+.air-wall-face--y.is-negative.is-active { border-color: #687da8; background: #3b4e73; color: #cbd6eb; }
+.air-wall-face--z.is-positive.is-active { border-color: #64d18d; background: #287d50; color: #edfff4; }
+.air-wall-face--z.is-negative.is-active { border-color: #689b7b; background: #385c49; color: #cce8d5; }
+.air-wall-face:disabled { opacity: .45; cursor: not-allowed; }
+.air-wall-settings .editor-actions { padding: 0 10px 10px; }
 .editor-vector { display: grid; gap: 5px; margin-top: 12px; }
 .editor-vector-label { color: #8a9aa0; font-size: 12px; }
 .editor-vector > div { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; }

@@ -34,6 +34,7 @@ import {
   SHADOW_CASTER_LAYER,
   stabilizeActorMatrix,
   tilesByInstanceScale,
+  zeroScaleGlassDisplayMatrix,
 } from "./ActorBatch";
 import { partScaleOf, partScaleRuleOf, partScales, type PartScaleRule } from "./partScale";
 
@@ -53,6 +54,7 @@ const scale = new Vector3();
 const quaternion = new Quaternion();
 const uniformScale = new Vector3();
 const white = new Color(1, 1, 1);
+const AIR_WALL_GLASS_ITEM_ID = 63;
 
 function sortFrontToBack(list: { z: number }[]): void {
   list.sort((a, b) => a.z - b.z);
@@ -154,6 +156,7 @@ export class EditableActorOverlay {
   private readonly pageCapacity: number;
   private readonly chunkSize: number;
   private shown = true;
+  private zeroScaleGlassVisible = true;
   private frustumReady = false;
   private disposed = false;
 
@@ -227,10 +230,20 @@ export class EditableActorOverlay {
       const tileByInstanceScale = tilesByInstanceScale(actor.itemId, this.categoryByItemId, surface.component);
       const surfaceKey = surfaceKeyForTiling(surface, tileByInstanceScale);
       const groupKey = [chunkKey, surfaceKey, surface.assetKey].join(PAGE_KEY_SEPARATOR);
-      const matrix = base.clone();
+      const localBounds = this.localBoundsFor(surface.assetKey, geometry);
+      let matrix = base.clone();
+      const sourceScale = actor.transform.mode === 3 ? actor.transform.scale : null;
+      const zeroScaleAxes = sourceScale?.filter((value) => value === 0).length ?? 0;
+      if (
+        this.zeroScaleGlassVisible &&
+        actor.itemId === AIR_WALL_GLASS_ITEM_ID &&
+        sourceScale !== null &&
+        zeroScaleAxes === 2
+      ) {
+        matrix = zeroScaleGlassDisplayMatrix(matrix, sourceScale, localBounds);
+      }
       if (rule && partScales(rule, surface.component)) matrix.scale(uniformScale.setScalar(partScaleOf(rule, actor.params)));
       stabilizeActorMatrix(matrix);
-      const localBounds = this.localBoundsFor(surface.assetKey, geometry);
       return {
         groupKey,
         chunkKey,
@@ -509,6 +522,12 @@ export class EditableActorOverlay {
   setVisible(value: boolean): void {
     this.shown = value;
     for (const page of this.pages) this.updatePageVisibility(page);
+  }
+
+  setZeroScaleGlassVisible(value: boolean): void {
+    if (this.zeroScaleGlassVisible === value) return;
+    this.zeroScaleGlassVisible = value;
+    for (const entry of this.actors.values()) this.upsert(entry.actor);
   }
 
   get meshes(): readonly BatchedMesh[] { return this.pages.map((page) => page.mesh); }

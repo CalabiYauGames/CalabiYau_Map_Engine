@@ -7,6 +7,8 @@ import { persist } from "zustand/middleware";
 interface ViewPreferencesState {
   gridVisible: boolean;
   setGridVisible(value: boolean): void;
+  zeroScaleGlassVisible: boolean;
+  setZeroScaleGlassVisible(value: boolean): void;
   showShortcutHints: boolean;
   setShowShortcutHints(value: boolean): void;
 }
@@ -20,6 +22,8 @@ export const useViewPreferencesStore = create<ViewPreferencesState>()(
     (set) => ({
       gridVisible: false,
       setGridVisible: (gridVisible) => set({ gridVisible }),
+      zeroScaleGlassVisible: true,
+      setZeroScaleGlassVisible: (zeroScaleGlassVisible) => set({ zeroScaleGlassVisible }),
       showShortcutHints: true,
       setShowShortcutHints: (showShortcutHints) => set({ showShortcutHints }),
     }),
@@ -28,16 +32,19 @@ export const useViewPreferencesStore = create<ViewPreferencesState>()(
       version: 1,
       partialize: (state) => ({
         gridVisible: state.gridVisible,
+        ...(state.zeroScaleGlassVisible ? {} : { zeroScaleGlassVisible: false }),
         showShortcutHints: state.showShortcutHints,
       }),
       merge: (persisted, current) => {
         const saved = persisted as {
           gridVisible?: unknown;
+          zeroScaleGlassVisible?: unknown;
           showShortcutHints?: unknown;
         } | null;
         return {
           ...current,
           gridVisible: saved?.gridVisible === true,
+          zeroScaleGlassVisible: saved?.zeroScaleGlassVisible !== false,
           showShortcutHints: typeof saved?.showShortcutHints === "boolean"
             ? saved.showShortcutHints
             : true,

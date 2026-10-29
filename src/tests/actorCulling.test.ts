@@ -1,7 +1,7 @@
 import { Box3, BoxGeometry, Euler, Matrix4, PerspectiveCamera, Quaternion, Scene, ShaderLib, Texture, Vector3 } from "three";
 import { describe, expect, it, vi } from "vitest";
 import type { AssetPart } from "../api/loadAssetMap";
-import { ActorBatch, SHADOW_CASTER_LAYER, stabilizeActorMatrix, tilesByInstanceScale } from "../scene/actors/ActorBatch";
+import { ActorBatch, SHADOW_CASTER_LAYER, stabilizeActorMatrix, tilesByInstanceScale, zeroScaleGlassDisplayMatrix } from "../scene/actors/ActorBatch";
 import type { DecodedChunk } from "../workers/sceneDecoder.types";
 
 const ASSET_KEY = "block";
@@ -82,6 +82,39 @@ function look(camera: PerspectiveCamera, at: Vector3): PerspectiveCamera {
 }
 
 describe("actor chunk culling", () => {
+  it("uses the full scale.Z half-length when displaying Y-axis collision glass", () => {
+    const matrix = zeroScaleGlassDisplayMatrix(
+      new Matrix4().makeTranslation(-50, 4.3, -36),
+      [0, 0, 3],
+      new Box3(),
+    );
+    expect(matrix.elements[13]).toBeCloseTo(5.8);
+  });
+
+  it("excludes zero-scale glass records from the ordinary batch", () => {
+    const scene = new Scene();
+    const decoded = chunk("glass", [[0, 0, 0], [2, 0, 0], [4, 0, 0]], 0);
+    decoded.itemIds.fill(63);
+    for (let axis = 0; axis < 3; axis += 1) {
+      const elements = new Matrix4().makeScale(0, 0, 0).elements;
+      elements[axis * 5] = 1;
+      decoded.matrices.set(elements, axis * 16);
+    }
+
+    const batch = new ActorBatch(scene);
+    batch.build(
+      [decoded],
+      new Map([[63, [part()]]]),
+      new Map([[ASSET_KEY, new BoxGeometry(1, 1, 1)]]),
+      new Map(),
+      null,
+      null,
+      new Set([0, 1, 2]),
+    );
+
+    expect(batch.meshes).toHaveLength(0);
+    batch.dispose();
+  });
   it("tiles only repeatable building surfaces by their instance scale", () => {
     const categories = new Map<number, string>([
       [1, "BaseAtom"],
