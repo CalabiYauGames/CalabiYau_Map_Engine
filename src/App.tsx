@@ -69,6 +69,7 @@ import { scaledMoveDelta } from "./editor/moveCommands";
 import { encodeOverlay } from "./editor/overlay";
 import type { HistoryStateToken } from "./editor/packedHistory";
 import { runRegionActionJob, type RegionActionRequest } from "./editor/regionAction";
+import { planAirWall, type AirWallFaces } from "./editor/airWall";
 import { resizeFace, type RegionAction, type RegionFace } from "./editor/region";
 import {
   planPreparedPrefabPlacement,
@@ -1560,6 +1561,7 @@ export function App() {
   const pasting = useClipboardStore((state) => state.pasting);
   /** Where the right-click panel is standing, or null when it is not up. */
   const [editMenu, setEditMenu] = useState<{ x: number; y: number } | null>(null);
+  const [airWallPreviewFaces, setAirWallPreviewFaces] = useState<AirWallFaces | null>(null);
   /** Whether the editor's right-hand selection column was put away by hand. */
   const [selectionSidebarDismissed, setSelectionSidebarDismissed] = useState(false);
   const [selectionSidebarWidth, setSelectionSidebarWidth] = useState(320);
@@ -1598,7 +1600,11 @@ export function App() {
   // Stable, because the panel subscribes the window to it: a fresh identity on
   // every render would re-hang the outside-click listener every frame the
   // pointer moves over the viewport.
-  const closeEditMenu = useCallback(() => setEditMenu(null), []);
+  const closeEditMenu = useCallback(() => {
+    setEditMenu(null);
+    setAirWallPreviewFaces(null);
+    controllerRef.current?.setAirWallPreview(null);
+  }, []);
   /** UI commands must not alter state while any pointer gesture still owns its final commit. */
   const withoutActiveGesture = useCallback((run: () => void): boolean => {
     if (projectSessionRef.current?.readOnlyReason) return false;
@@ -4791,7 +4797,7 @@ export function App() {
    * a strange thing to charge for. The box survives, so the same volume can be
    * filled, then painted, then copied.
    */
-  const applyRegion = useCallback((action: RegionAction, modifiers?: { ctrl?: boolean; shift?: boolean }) => {
+  const applyRegion = useCallback((action: RegionAction, modifiers?: { ctrl?: boolean; shift?: boolean }, airWallFaces?: AirWallFaces) => {
     if (projectSessionRef.current?.readOnlyReason) return;
     const editor = useEditorStore.getState();
     if (editor.drag) return;
@@ -4827,6 +4833,7 @@ export function App() {
             params: catalog?.itemParams[itemId],
           },
           optimization: "merge",
+          faces: airWallFaces,
         }
         : {
           action,
@@ -7499,13 +7506,27 @@ export function App() {
     onPlaceBrushPolicy: (policy: PlaceBrushPolicy) => withoutActiveGesture(() => setPlaceBrushPolicy(policy)),
     onRegionBox: (box: CellBox | null, face?: RegionFace | null) => withoutActiveGesture(() => setRegionBox(box, face)),
     onRegionApply: applyRegion,
-    onAirWall: () => {
+    onAirWallPreview: (faces: AirWallFaces | null, refreshKey?: string) => {
+      setAirWallPreviewFaces(faces);
       const editor = useEditorStore.getState();
-      if (!editor.regionBox || !editor.model) return;
+      const region = editor.regionBox;
+      const model = editor.model;
       const catalog = useViewerStore.getState().itemCatalog;
-      const glass = catalog?.byId.get(63);
-      if (!glass) return;
-      void applyRegion("air-wall");
+      if (!faces || !region || !model || !catalog?.byId.has(63)) {
+        controllerRef.current?.setAirWallPreview(null);
+        return;
+      }
+      const effectiveRegion = refreshKey ? JSON.parse(refreshKey) as CellBox : region;
+      const actors = planAirWall(effectiveRegion, {
+        itemId: 63,
+        color: null,
+        params: catalog.itemParams[63] ?? [],
+      }, "merge", faces);
+      controllerRef.current?.setAirWallPreview(actors.map((actor, id) => ({ ...actor, id: -id - 1, actorId: 0, color: actor.color === null ? null : [...actor.color], params: [...actor.params] })));
+    },
+    onAirWallConfirm: (faces: AirWallFaces) => {
+      applyRegion("air-wall", undefined, faces);
+      closeEditMenu();
     },
     airWallDisabled: !itemCatalog?.byId.has(63),
     onCopy: () => copySelection(),

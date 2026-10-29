@@ -14,7 +14,7 @@ import {
   type EditJobResult,
 } from "./editJob";
 import type { EditorModel, FillMode, PlacementRequest } from "./model";
-import { planAirWall, type AirWallOptimization } from "./airWall";
+import { planAirWall, type AirWallFaces, type AirWallOptimization } from "./airWall";
 
 // 中文：选区更新方式。
 export type SelectionMode = "replace" | "add" | "toggle";
@@ -22,7 +22,7 @@ export type SelectionMode = "replace" | "add" | "toggle";
 // 中文：区域操作请求（填充/擦除/上色/选择）。
 export type RegionActionRequest =
   | { action: "fill"; placement: Omit<PlacementRequest, "cell">; mode: FillMode }
-  | { action: "air-wall"; placement: Omit<PlacementRequest, "cell">; optimization?: AirWallOptimization }
+  | { action: "air-wall"; placement: Omit<PlacementRequest, "cell">; optimization?: AirWallOptimization; faces?: AirWallFaces }
   | { action: "erase" }
   | { action: "paint"; color: [number, number, number] }
   | { action: "select"; mode: SelectionMode };
@@ -80,7 +80,7 @@ export function applyRegionAction(
       itemId: request.placement.itemId,
       color: request.placement.color,
       params: request.placement.params ?? [],
-    }, request.optimization), "放置空气墙（玻璃）");
+    }, request.optimization, request.faces), "放置空气墙（玻璃）");
     return true;
   }
 
@@ -120,7 +120,7 @@ export async function runRegionActionJob(
       itemId: request.placement.itemId,
       color: request.placement.color,
       params: request.placement.params ?? [],
-    }, request.optimization);
+    }, request.optimization, request.faces);
     return runner.run({
       model,
       label,

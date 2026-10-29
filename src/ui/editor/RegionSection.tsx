@@ -1,5 +1,7 @@
 // 中文：区域选框面板：数字精确定义起点/尺寸，并提供填充、删除、涂装等操作。
-import { Eraser, MousePointer2, PaintBucket, PackagePlus, Shield, X } from "lucide-react";
+import { Check, Eraser, Eye, MousePointer2, PaintBucket, PackagePlus, Shield, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import type { AirWallFaces } from "../../editor/airWall";
 import type { MapGrid } from "../../data/mapGrid";
 import { boxSize, boxVolume, type CellBox } from "../../editor/cells";
 import { moveBox, withFace, type RegionAction, type RegionFace } from "../../editor/region";
@@ -18,8 +20,9 @@ interface RegionSectionProps {
   grid: MapGrid;
   onBox(box: CellBox | null, face?: RegionFace | null): void;
   onApply(action: RegionAction): void;
-  onAirWall?(): void;
   airWallDisabled?: boolean;
+  onAirWallPreview?(faces: AirWallFaces | null, refreshKey?: string): void;
+  onAirWallConfirm?(faces: AirWallFaces): void;
 }
 
 /**
@@ -38,7 +41,19 @@ interface RegionSectionProps {
  */
 export function RegionSection(props: RegionSectionProps) {
   const inputMode = useInputInterfaceMode();
-  const { box, grid } = props;
+  const [airWallFaces, setAirWallFaces] = useState<AirWallFaces>([true, true, true, true, true, true]);
+  const [airWallPreview, setAirWallPreview] = useState(false);
+  const previewCallback = useRef(props.onAirWallPreview);
+  previewCallback.current = props.onAirWallPreview;
+  const box = props.box;
+  useEffect(() => {
+    if (!box) return;
+    setAirWallFaces((previous) => [previous[0], previous[1], previous[2], previous[3], box.min[2] > 0 && previous[4], previous[5]]);
+  }, [box?.min[2]]);
+  useEffect(() => {
+    if (airWallPreview && box) props.onAirWallPreview?.(airWallFaces, JSON.stringify(box));
+  }, [airWallFaces, box?.min[0], box?.min[1], box?.min[2], box?.max[0], box?.max[1], box?.max[2]]);
+  useEffect(() => () => previewCallback.current?.(null), []);
   if (!box) {
     return <p className="editor-note">
       {inputMode === "touch"
@@ -47,8 +62,16 @@ export function RegionSection(props: RegionSectionProps) {
     </p>;
   }
 
+  const { grid } = props;
   const size = boxSize(box);
   const cells = boxVolume(box);
+  const setFace = (index: number, checked: boolean): void => {
+    const next = [...airWallFaces] as [boolean, boolean, boolean, boolean, boolean, boolean];
+    next[index] = checked;
+    if (index === 4 && box.min[2] === 0) next[4] = false;
+    setAirWallFaces(next);
+    if (airWallPreview) props.onAirWallPreview?.(next, JSON.stringify(box));
+  };
   // A start typed into the field slides the whole box, keeping its size: the
   // other reading -- pinning the far side and stretching -- is what the 尺寸
   // row is for, and one field cannot honestly mean both.
@@ -99,19 +122,44 @@ export function RegionSection(props: RegionSectionProps) {
       ><PackagePlus size={14} />填充</button>
       <button
         type="button"
-        className="secondary-command"
-        disabled={!props.enabled || props.airWallDisabled || !props.onAirWall}
-        title="以 Item 63 玻璃块生成不可见碰撞墙"
-        onClick={props.onAirWall}
-      ><Shield size={14} />空气墙</button>
-      <button
-        type="button"
         className="secondary-command is-danger"
         disabled={!props.enabled}
         title={inputMode === "touch" ? "删除区域里的所有方块" : "删除区域里的所有方块（Delete / Backspace）"}
         onClick={() => props.onApply("erase")}
       ><Eraser size={14} />删除</button>
     </div>
+    <section className="air-wall-settings">
+      <h3><Shield size={14} />空气墙</h3>
+      <div className="air-wall-face-grid">
+        {(["X", "Y", "Z"] as const).map((axis, axisIndex) => (
+          <div className="air-wall-axis-column" key={axis}>
+            {[true, false].map((positive) => {
+              const label = `${axis}${positive ? "+" : "−"}`;
+              const index = axisIndex * 2 + (positive ? 1 : 0);
+              return (
+                <button
+                  key={label}
+                  type="button"
+                  className={`air-wall-face air-wall-face--${axis.toLowerCase()}${positive ? " is-positive" : " is-negative"}${airWallFaces[index] ? " is-active" : ""}`}
+                  disabled={!props.enabled || props.airWallDisabled || (index === 4 && box.min[2] === 0)}
+                  aria-pressed={airWallFaces[index]}
+                  title={`${label}${index === 4 ? " 底面" : index === 5 ? " 顶面" : " 面"}`}
+                  onClick={() => setFace(index, !airWallFaces[index])}
+                >{label}</button>
+              );
+            })}
+          </div>
+        ))}
+      </div>
+      <div className="editor-actions">
+        <button type="button" className={`secondary-command${airWallPreview ? " is-active" : ""}`} disabled={!props.enabled || props.airWallDisabled} aria-pressed={airWallPreview} onClick={() => {
+          const next = !airWallPreview;
+          setAirWallPreview(next);
+          props.onAirWallPreview?.(next ? airWallFaces : null);
+        }}><Eye size={14} />{airWallPreview ? "关闭预览" : "预览"}</button>
+        <button type="button" className="secondary-command" disabled={!props.enabled || props.airWallDisabled || !props.onAirWallConfirm} onClick={() => props.onAirWallConfirm?.(airWallFaces)}><Check size={14} />确定</button>
+      </div>
+    </section>
     <div className="editor-actions">
       <button
         type="button"

@@ -41,14 +41,31 @@ describe("air wall planning", () => {
   it("omits bottom-facing pillars and doubles top-face density", () => {
     const actors = transforms(planAirWall(box([2, 2, 2]), placement, "merge"));
     const bottomFace = actors.filter((transform) =>
-      transform.scale[0] === 2 && transform.location[2] === 0
-      || transform.scale[1] === 2 && transform.location[2] === 0
+      transform.location[2] === 0 && (transform.scale[1] > 0 || transform.scale[2] > 0)
     );
-    expect(bottomFace).toHaveLength(0);
+    expect(bottomFace.length).toBeGreaterThan(0);
+    expect(actors.some((transform) => transform.location[2] === 0 && transform.scale[0] > 0)).toBe(false);
 
     const topFace = actors.filter((transform) => transform.location[2] === 200);
     expect(topFace.some((transform) => transform.location.includes(25))).toBe(true);
     expect(topFace.some((transform) => transform.location.includes(175))).toBe(true);
+  });
+
+  it("fills the bottom face with one-cell spaced X/Y collision pillars above ground", () => {
+    const selected = { min: [0, 0, 1], max: [2, 2, 2] } as CellBox;
+    const actors = transforms(planAirWall(selected, placement, "merge"));
+    expect(actors.some((transform) =>
+      transform.scale[1] === 3 && transform.location[0] === 150 && transform.location[2] === 100
+    )).toBe(true);
+    expect(actors.some((transform) =>
+      transform.scale[2] === 3 && transform.location[1] === 150 && transform.location[2] === 100
+    )).toBe(true);
+  });
+
+  it("omits the bottom grid when the selection rests on ground level", () => {
+    const ground = transforms(planAirWall(box([3, 3, 2]), placement, "merge"));
+    const elevated = transforms(planAirWall({ min: [0, 0, 1], max: [2, 2, 2] }, placement, "merge"));
+    expect(elevated.length).toBeGreaterThan(ground.length);
   });
 
   it("uses half-cell spaced normal pillars for a planar region", () => {
@@ -58,6 +75,17 @@ describe("air wall planning", () => {
     expect(actors.some((actor) => actor.transform.mode === 3 && actor.transform.scale[0] > 0)).toBe(false);
     expect(actors.some((actor) => actor.transform.mode === 3 && actor.transform.scale[1] > 0)).toBe(true);
     expect(actors.some((actor) => actor.transform.mode === 3 && actor.transform.scale[2] > 0)).toBe(true);
+  });
+
+  it("only generates enabled merge faces", () => {
+    const actors = transforms(planAirWall(box([2, 2, 2]), placement, "merge", [true, false, false, false, false, false]));
+    expect(actors.length).toBeGreaterThan(0);
+    expect(transforms(planAirWall(box([2, 2, 2]), placement, "merge", [false, false, false, false, false, false]))).toHaveLength(0);
+  });
+
+  it("forces the ground-facing face off at Z=0", () => {
+    const actors = transforms(planAirWall(box([2, 2, 2]), placement, "merge", [false, false, false, false, true, false]));
+    expect(actors).toHaveLength(0);
   });
 
   it("encodes collision axes as the game's glass scale mapping", () => {
@@ -92,12 +120,17 @@ describe("air wall planning", () => {
     expect(actors[0].location[2]).toBe(150);
   });
 
+  it("omits Z-axis collision pillars from side faces and vertical edges", () => {
+    const actors = transforms(planAirWall(box([2, 3, 3]), placement, "merge"));
+    expect(actors.some((transform) => transform.scale[0] > 0)).toBe(false);
+  });
+
   it("creates length-three pillars for a two-by-three-by-three selection", () => {
     const actors = planAirWall(box([2, 3, 3]), placement, "merge");
     const modeThree = actors.flatMap((actor) => actor.transform.mode === 3 ? [actor.transform] : []);
     const lengthThree = modeThree.filter((transform) => transform.scale.includes(3));
     expect(lengthThree.length).toBeGreaterThanOrEqual(8);
-    expect(lengthThree.some((transform) => transform.scale[0] === 3)).toBe(true);
+    expect(lengthThree.some((transform) => transform.scale[0] === 3)).toBe(false);
     expect(lengthThree.some((transform) => transform.scale[1] === 3)).toBe(false);
     expect(lengthThree.some((transform) => transform.scale[2] === 3)).toBe(true);
   });

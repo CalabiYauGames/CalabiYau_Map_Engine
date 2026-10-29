@@ -126,6 +126,7 @@ function faceFill(
   includeEdges = true,
   spacing = 0.5,
   removeBottom = false,
+  omitZCollision = false,
 ): void {
   const transverse = AXES.filter((axis) => axis !== normal) as [Axis, Axis];
   const span = boxSpan(box);
@@ -146,7 +147,9 @@ function faceFill(
     centre[normal] = boundaryLocation(normalValue);
     centre[transverse[0]] = boundaryLocation(a);
     centre[transverse[1]] = (box.min[transverse[1]] + span[transverse[1]] / 2) * 100;
-    addCollisionPillar(placement, transverse[1], centre, span[transverse[1]], actors, seen, removeBottom);
+    if (!omitZCollision || transverse[1] !== 2) {
+      addCollisionPillar(placement, transverse[1], centre, span[transverse[1]], actors, seen, removeBottom);
+    }
   }
 }
 
@@ -155,6 +158,7 @@ function edgeFrame(
   placement: AirWallPlacement,
   actors: NewActor[],
   seen: Set<string>,
+  omitZCollision = false,
 ): void {
   const span = boxSpan(box);
   for (const axis of AXES) {
@@ -165,7 +169,9 @@ function edgeFrame(
         centre[axis] = (box.min[axis] + span[axis] / 2) * 100;
         centre[transverse[0]] = boundaryLocation(a);
         centre[transverse[1]] = boundaryLocation(b);
-        addCollisionPillar(placement, axis, centre, span[axis], actors, seen, true);
+        if (!omitZCollision || axis !== 2) {
+          addCollisionPillar(placement, axis, centre, span[axis], actors, seen, true);
+        }
       }
     }
   }
@@ -174,23 +180,39 @@ function edgeFrame(
 function planarPillars(box: CellBox, placement: AirWallPlacement): NewActor[] {
   const span = boxSpan(box);
   const normal = AXES.find((axis) => span[axis] === 1) as Axis | undefined;
-  if (normal === undefined) return volumePillars(box, placement);
+  if (normal === undefined) return volumePillars(box, placement, ALL_FACES);
   const actors: NewActor[] = [];
   const seen = new Set<string>();
   faceFill(box, normal, box.min[normal], placement, actors, seen);
   return actors;
 }
 
-function volumePillars(box: CellBox, placement: AirWallPlacement): NewActor[] {
+export type AirWallFaces = readonly [boolean, boolean, boolean, boolean, boolean, boolean];
+
+const ALL_FACES: AirWallFaces = [true, true, true, true, true, true];
+
+function volumePillars(box: CellBox, placement: AirWallPlacement, faces: AirWallFaces): NewActor[] {
   const actors: NewActor[] = [];
   const seen = new Set<string>();
-  const top = boxEnd(box, 2);
-  edgeFrame(box, placement, actors, seen);
-  for (const normal of [0, 1] as const) {
-    faceFill(box, normal, box.min[normal], placement, actors, seen, false, 0.5, true);
-    faceFill(box, normal, boxEnd(box, normal), placement, actors, seen, false, 0.5, true);
+  for (const [index, axis, side] of [
+    [0, 0, 0], [1, 0, 1], [2, 1, 0], [3, 1, 1], [4, 2, 0], [5, 2, 1],
+  ] as const) {
+    if (!faces[index] || (index === 4 && box.min[2] === 0)) continue;
+    const normal: Axis = axis;
+    const isTop = index === 5;
+    faceFill(
+      box,
+      normal,
+      side === 0 ? box.min[normal] : boxEnd(box, normal),
+      placement,
+      actors,
+      seen,
+      true,
+      normal === 2 ? (isTop ? 0.25 : 1) : 0.5,
+      !isTop,
+      normal !== 2,
+    );
   }
-  faceFill(box, 2, top, placement, actors, seen, true, 0.25);
   return actors;
 }
 
@@ -198,9 +220,10 @@ export function planAirWall(
   box: CellBox,
   placement: AirWallPlacement,
   optimization: AirWallOptimization = "merge",
+  faces: AirWallFaces = ALL_FACES,
 ): NewActor[] {
   if (optimization === "planar") return planarPillars(box, placement);
-  if (optimization === "merge") return volumePillars(box, placement);
+  if (optimization === "merge") return volumePillars(box, placement, faces);
   const actors: NewActor[] = [];
   const seen = new Set<string>();
   forEachCell(box, (cell) => {

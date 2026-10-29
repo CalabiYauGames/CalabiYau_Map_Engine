@@ -557,8 +557,9 @@ export class SceneController {
   private sourceGlassActors: EditorActor[] = [];
   /** The actors the place tool is about to write. */
   private readonly ghost: ActorBatch;
-  /** Identity of the artifact currently decoded into `ghost`. */
   private ghostArtifact: OverlayArtifact | null = null;
+  private airWallPreview: EditableActorOverlay | null = null;
+  private airWallPreviewActorIds: number[] = [];
   /** Number of leading kit actors that stay drawn without a valid hover cell. */
   private ghostPersistentCount = 0;
   /** A locked stroke validates its own target instead of the live scene hover. */
@@ -1066,6 +1067,12 @@ export class SceneController {
     this.applyEnvironment();
     this.actors = new ActorBatch(this.scene);
     this.ghost = new ActorBatch(this.scene);
+    this.airWallPreview = new EditableActorOverlay(this.scene, {
+      assets: null,
+      library: null,
+      textures: null,
+      catalog: null,
+    });
     this.gizmos = new EditGizmos(this.scene);
     this.navmesh = new NavMeshLayer(this.scene);
     this.grid = new GridLayer(this.scene);
@@ -1237,6 +1244,10 @@ export class SceneController {
     this.sceneBounds = loaded.manifest.bounds.scene;
     this.homeGrid = gridForMapSize(loaded.manifest.mapSize);
     this.textures = textures;
+    this.airWallPreview?.dispose();
+    this.airWallPreview = new EditableActorOverlay(this.scene, { assets, library, textures, catalog });
+    this.airWallPreviewActorIds = [];
+    this.airWallPreview.setVisible(this.actorsVisible);
     // Kept whole rather than only consumed: the overlay and the placement ghost
     // are rebuilt from the same libraries every time an edit lands, and asking
     // the app to pass them back on each call would put four arguments on the
@@ -2404,6 +2415,17 @@ export class SceneController {
     this.ghost.showRecordPrefix(ghostVisible(targetValid ?? this.canShowGhostAt(this.lastHover), this.ghostPersistentCount));
   }
 
+  setAirWallPreview(actors: readonly EditorActor[] | null): void {
+    if (!this.airWallPreview) return;
+    for (const id of this.airWallPreviewActorIds) this.airWallPreview.remove(id);
+    this.airWallPreviewActorIds = [];
+    if (actors) {
+      this.airWallPreviewActorIds = actors.map((actor) => actor.id);
+      for (const actor of actors) this.airWallPreview.upsert(actor);
+    }
+    this.invalidation.invalidateGeometry();
+  }
+
   /**
    * Draw a line between every connected actor and what it is connected to.
    *
@@ -3165,6 +3187,7 @@ export class SceneController {
     this.actorsVisible = value;
     this.actors.setVisible(value && !this.prefabStageActive);
     this.overlay?.setVisible(value);
+    this.airWallPreview?.setVisible(value);
     this.voxels?.setVisible(value && !this.prefabStageActive);
     this.invalidation.invalidateGeometry();
   }
@@ -3174,6 +3197,7 @@ export class SceneController {
     this.prefabStageActive = value;
     this.actors.setVisible(this.actorsVisible && !value);
     this.overlay?.setVisible(this.actorsVisible);
+    this.airWallPreview?.setVisible(this.actorsVisible);
     this.voxels?.setVisible(this.actorsVisible && !value);
     this.navmesh.setVisible(this.navmeshVisible && !value);
     if (value) this.setGhost(null);
@@ -3399,6 +3423,7 @@ export class SceneController {
       this.trackCameraChanges();
       this.actors.updateCulling(this.camera);
       this.overlay?.updateCulling(this.camera);
+      this.airWallPreview?.updateCulling(this.camera);
       this.gizmos.faceCamera(this.camera, this.viewportHeight);
       this.preview.follow(this.camera);
       this.drawSunShadows();
@@ -3598,6 +3623,7 @@ export class SceneController {
     // raycast no longer has to consider.
     this.actors.updateCulling(this.camera);
     this.overlay?.updateCulling(this.camera);
+      this.airWallPreview?.updateCulling(this.camera);
     // Worker results are uploaded under a strict byte/time budget so a large
     // edit cannot turn one frame into an unbounded GPU transfer.
     this.flushVoxelFrame(performance.now());
@@ -3731,6 +3757,7 @@ export class SceneController {
     this.freePlacementSurfaces.clear();
     this.sourceFreeActorIds.clear();
     this.ghost.disposeResources();
+    this.airWallPreview?.dispose();
     this.gizmos.dispose();
     this.navmesh.dispose();
     this.grid.dispose();
