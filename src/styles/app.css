@@ -642,6 +642,14 @@ button.map-structure-row:hover .map-structure-detail,
 .mono { font-family: "Cascadia Mono", Consolas, monospace; font-size: 11px !important; }
 .status-bar { position: relative; z-index: 7; display: flex; align-items: center; gap: 15px; min-width: 0; overflow: visible; padding: 0 11px; border-top: 1px solid #303941; background: #171d22; color: #8f9da1; font-family: "Cascadia Mono", Consolas, monospace; font-size: 11px; white-space: nowrap; }
 .status-bar > span { overflow: hidden; text-overflow: ellipsis; }
+.status-camera { display: inline-flex; align-items: baseline; gap: 8px; }
+.status-axis { display: inline-flex; align-items: baseline; gap: 3px; min-width: 5.5ch; }
+.status-axis-label { font-weight: 700; }
+/* Same colours as the viewport's handles, keyed to the scene axis each game axis
+   runs along: X red, Y (scene Z) blue, Z = height (scene Y) green. */
+.status-axis-label--x { color: #e0705f; }
+.status-axis-label--y { color: #6f9fe0; }
+.status-axis-label--z { color: #74d68a; }
 .status-primary { display: inline-flex; align-items: center; gap: 7px; color: #c2ced0; }
 .status-dot { width: 7px; height: 7px; border-radius: 50%; background: #64c6ba; box-shadow: 0 0 0 2px #244541; }
 .status-dot.is-error { background: #ee7771; box-shadow: 0 0 0 2px #542d2b; }

@@ -47,6 +47,20 @@ export function cellOrigin(cell: Cell): [number, number, number] {
   return [-(cell[0] + 0.5), cell[2], -(cell[1] + 0.5)];
 }
 
+/**
+ * A scene point in the game's own axes, in metres (= cells).
+ *
+ * The inverse of the scene basis above: X and Y run along the ground, Z is the
+ * height, and `Math.floor` of each component is the cell `cellAt` would name.
+ * It is what a readout should show, because every other coordinate the editor
+ * prints -- 格坐标, 建造限位, the hover cell -- is in these axes.
+ */
+// 中文：场景点转换为游戏轴（X/Y 水平、Z 高度），单位为米即格。
+export function gameAxesOf(point: readonly [number, number, number]): [number, number, number] {
+  // `+ 0` folds the -0 that negating a zero produces, so a readout never shows "-0.0".
+  return [-point[0] + 0, -point[2] + 0, point[1] + 0];
+}
+
 /** The middle of the cell's volume, for outlines and camera focus. */
 export function cellCentre(cell: Cell): [number, number, number] {
   return [-(cell[0] + 0.5), cell[2] + 0.5, -(cell[1] + 0.5)];
