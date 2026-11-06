@@ -175,4 +175,31 @@ describe("edit link visualization", () => {
       expect(dispose).toHaveBeenCalledOnce();
     }
   });
+
+  it("hides every link line and endpoint behind one switch without losing them", () => {
+    const scene = new Scene();
+    const gizmos = new EditGizmos(scene);
+    gizmos.setLinks(
+      [{ key: 10, main: [0, 0, 0], child: [2, 2, 2] }],
+      orderedLinkSegments([[4, 1, 0], [7, 1, 0]]),
+      orderedLinkSegments([[12, 3, 0], [14, 4, 0]]),
+    );
+    const root = objectNamed<LineSegments>(scene, "edit-links");
+    const linkNames = [
+      "edit-link-pairs-0", "edit-link-pairs-1", "edit-link-pairs-2",
+      "edit-link-groups", "edit-link-orphans", "edit-link-pair-mains", "edit-link-pair-children",
+    ];
+    for (const name of linkNames) expect(root.getObjectByName(name)).toBeDefined();
+
+    gizmos.setLinksVisible(false);
+    expect(gizmos.linksVisible).toBe(false);
+    expect(root.visible).toBe(false);
+    // Links edited while hidden are kept, and come back with the switch.
+    gizmos.setLinks([{ key: 11, main: [1, 0, 0], child: [3, 0, 0] }], []);
+    expect(root.visible).toBe(false);
+    gizmos.setLinksVisible(true);
+    expect(root.visible).toBe(true);
+    expect(objectNamed<Points>(scene, "edit-link-pair-mains").visible).toBe(true);
+    gizmos.dispose();
+  });
 });

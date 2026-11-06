@@ -1,9 +1,10 @@
 // 中文：顶部工具栏：文件菜单、视图开关、编辑模式与编辑工具。
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import {
   Box,
   ChevronDown,
   Eraser,
+  Eye,
   FileDown,
   FilePlus2,
   FolderOpen,
@@ -70,7 +71,10 @@ interface TopToolbarProps {
   navmeshAvailable: boolean;
   navmeshVisible: boolean;
   gridVisible: boolean;
-  actorsVisible: boolean;
+  /** What the 临时显示开关 would act on right now. */
+  temporaryVisibility: TemporaryVisibilityToolbarState;
+  /** The 绑定关系 lines between connected actors. */
+  linksVisible?: boolean;
   zeroScaleGlassVisible?: boolean;
   editing: boolean;
   editDirty: boolean;
@@ -93,7 +97,9 @@ interface TopToolbarProps {
   onHome(): void;
   onToggleNavmesh(): void;
   onToggleGrid(): void;
-  onToggleActors(): void;
+  /** Hide the selection, show it if it is all hidden, or with nothing selected show everything hidden. */
+  onToggleTemporaryVisibility(): void;
+  onToggleLinks?(): void;
   onToggleZeroScaleGlass?(): void;
   onToggleEditing(): void;
   onTool(tool: EditTool): void;
@@ -105,8 +111,73 @@ interface TopToolbarProps {
   onExportData?(): void;
 }
 
+export interface TemporaryVisibilityToolbarState {
+  /** Editor ids selected; 0 means the button would show everything hidden. */
+  selectedCount: number;
+  /** Every selected id is already hidden, so the button would show them. */
+  selectionHidden: boolean;
+  /** Live editor ids currently hidden in this edit session. */
+  hiddenCount: number;
+  /** A streamed edit job or drag owns the selection. */
+  blocked?: boolean;
+}
+
+const TEMPORARY_VISIBILITY_LABEL = "临时显示开关";
+const VISIBILITY_COUNT_FORMATTER = new Intl.NumberFormat("zh-CN");
+
+// 中文：临时显示开关的提示、图标与可用状态——按当前选择决定隐藏还是恢复。
+// 中文：被隐藏状态的图标——原方块加一道斜线，与眼睛的「关」同一个约定。
+/** The Box icon struck through, for "what this button acts on is hidden". */
+function HiddenBoxIcon({ size = 17 }: { size?: number }) {
+  const maskId = `box-off-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
+  return <svg
+    xmlns="http://www.w3.org/2000/svg"
+    width={size}
+    height={size}
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth={2}
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    className="lucide lucide-box-off"
+    aria-hidden="true"
+  >
+    <mask id={maskId}>
+      <rect width="24" height="24" fill="white" stroke="none" />
+      <path d="m2 2 20 20" stroke="black" strokeWidth={5} />
+    </mask>
+    <g mask={`url(#${maskId})`}>
+      <path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z" />
+      <path d="m3.3 7 8.7 5 8.7-5" />
+      <path d="M12 22V12" />
+    </g>
+    <path d="m2 2 20 20" />
+  </svg>;
+}
+
+function temporaryVisibilityButton(state: TemporaryVisibilityToolbarState): {
+  title: string;
+  disabled: boolean;
+  /** What the button acts on is hidden: the selection, or with none, the session's hidden set. */
+  showsHidden: boolean;
+} {
+  const count = (value: number) => VISIBILITY_COUNT_FORMATTER.format(value);
+  if (state.selectedCount > 0) {
+    return state.selectionHidden
+      ? { title: `${TEMPORARY_VISIBILITY_LABEL}：所选 ${count(state.selectedCount)} 个已隐藏，点击显示`, disabled: Boolean(state.blocked), showsHidden: true }
+      : { title: `${TEMPORARY_VISIBILITY_LABEL}：临时隐藏所选 ${count(state.selectedCount)} 个（不保存，不进入撤销）`, disabled: Boolean(state.blocked), showsHidden: false };
+  }
+  if (state.hiddenCount > 0) {
+    return { title: `${TEMPORARY_VISIBILITY_LABEL}：显示全部 ${count(state.hiddenCount)} 个临时隐藏`, disabled: Boolean(state.blocked), showsHidden: true };
+  }
+  return { title: `${TEMPORARY_VISIBILITY_LABEL}：先选中游离结构体、对象或预制件`, disabled: true, showsHidden: false };
+}
+
 interface ToolButtonProps {
   title: string;
+  /** Accessible name, when the tooltip changes with state but the control does not. */
+  label?: string;
   active?: boolean;
   disabled?: boolean;
   /** Set when the button opens a dialog, and says whether that dialog is up. */
@@ -117,12 +188,12 @@ interface ToolButtonProps {
   children: React.ReactNode;
 }
 
-function ToolButton({ title, active, disabled, expanded, pressed, onClick, children }: ToolButtonProps) {
+function ToolButton({ title, label, active, disabled, expanded, pressed, onClick, children }: ToolButtonProps) {
   return <button
     type="button"
     className={`tool-button${active ? " is-active" : ""}`}
     title={title}
-    aria-label={title}
+    aria-label={label ?? title}
     aria-haspopup={expanded === undefined ? undefined : "dialog"}
     aria-expanded={expanded}
     aria-pressed={pressed}
@@ -138,6 +209,7 @@ export function TopToolbar(props: TopToolbarProps) {
   const fileMenuRootRef = useRef<HTMLDivElement>(null);
   const fileMenuTriggerRef = useRef<HTMLButtonElement>(null);
   const bindings = useShortcutStore((state) => state.bindings);
+  const visibility = temporaryVisibilityButton(props.temporaryVisibility);
   const inputMode = useInputInterfaceMode();
   const fileAccessMode = useMapFileAccessMode();
   const key = (command: ShortcutCommandId): string => shortcutLabel(command, bindings);
@@ -271,8 +343,15 @@ export function TopToolbar(props: TopToolbarProps) {
         <ToolButton title={commandTitle("返回默认视角", "home")} disabled={!props.hasScene} onClick={props.onHome}><Home size={17} /></ToolButton>
         <ToolButton title="NavMesh" active={props.navmeshVisible} disabled={!props.navmeshAvailable || props.prefabEditing} onClick={props.onToggleNavmesh}><Navigation size={17} /></ToolButton>
         <ToolButton title="网格" active={props.gridVisible} onClick={props.onToggleGrid}><Grid3X3 size={17} /></ToolButton>
-        <ToolButton title="Actor 占位对象" active={props.actorsVisible} onClick={props.onToggleActors}><Box size={17} /></ToolButton>
-        <ToolButton title="显示零厚度玻璃柱" active={props.zeroScaleGlassVisible === true} pressed={props.zeroScaleGlassVisible === true} onClick={() => props.onToggleZeroScaleGlass?.()}><PanelsTopLeft size={17} /></ToolButton>
+        <ToolButton
+          title={visibility.title}
+          label={TEMPORARY_VISIBILITY_LABEL}
+          active={props.temporaryVisibility.selectedCount > 0 || props.temporaryVisibility.hiddenCount > 0}
+          disabled={!props.hasScene || visibility.disabled}
+          onClick={props.onToggleTemporaryVisibility}
+        >{visibility.showsHidden ? <HiddenBoxIcon size={17} /> : <Box size={17} />}</ToolButton>
+        <ToolButton title="显示绑定关系连线" active={props.linksVisible !== false} onClick={() => props.onToggleLinks?.()}><Eye size={17} /></ToolButton>
+        <ToolButton title="显示零厚度玻璃柱（开启后，放置工具的选区里才有空气墙）" label="显示零厚度玻璃柱" active={props.zeroScaleGlassVisible === true} pressed={props.zeroScaleGlassVisible === true} onClick={() => props.onToggleZeroScaleGlass?.()}><PanelsTopLeft size={17} /></ToolButton>
       </div>
       {/* Editing sits in its own group next to the scene toggles rather than by
           the file commands: what it changes is what a click in the viewport

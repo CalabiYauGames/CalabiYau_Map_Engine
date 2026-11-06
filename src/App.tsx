@@ -111,6 +111,11 @@ import { usePaintBlockStore } from "./state/paintBlockStore";
 import { useSettingsStore } from "./state/settingsStore";
 import { shortcutMatches, useShortcutStore, type ShortcutCommandId } from "./state/shortcutStore";
 import { useViewPreferencesStore } from "./state/viewPreferencesStore";
+import {
+  resolveTemporaryHidden,
+  temporaryHiddenIsEmpty,
+  useTemporaryVisibilityStore,
+} from "./state/temporaryVisibilityStore";
 import { useViewerStore } from "./state/viewerStore";
 import { useWorkspaceStore } from "./state/workspaceStore";
 import { blockMaterialSurfaces } from "./tools/imageMap/blockBase";
@@ -146,7 +151,7 @@ import { SettingsDialog } from "./ui/SettingsDialog";
 import { contextualShortcuts, shortcutSections, shouldOpenShortcutHelp } from "./ui/shortcuts";
 import { StatusBar } from "./ui/StatusBar";
 import { Toast, type ToastNotice } from "./ui/Toast";
-import { TopToolbar } from "./ui/TopToolbar";
+import { TopToolbar, type TemporaryVisibilityToolbarState } from "./ui/TopToolbar";
 import { ToolsPanel } from "./ui/ToolsPanel";
 import { ImageToMapDialog, type ImageToMapSubmission } from "./ui/tools/ImageToMapDialog";
 import { MapOptimizationDialog, type MapOptimizationKind } from "./ui/tools/MapOptimizationDialog";
@@ -880,6 +885,15 @@ function editorIdsForProjectActors(
   return resolved;
 }
 
+// 中文：笔刷擦除/上色跳过临时隐藏的物件——看不见的东西不应被顺手改掉。
+/** Drop ids the 临时显示开关 has hidden: a brush acts on what the builder can see. */
+function withoutTemporaryHidden(model: EditorModel, ids: number[]): number[] {
+  const hidden = useTemporaryVisibilityStore.getState().hiddenFor(model);
+  if (temporaryHiddenIsEmpty(hidden)) return ids;
+  const resolved = resolveTemporaryHidden(model, hidden);
+  return ids.filter((id) => !resolved.has(id));
+}
+
 function actorProjectionForEditor(
   model: ProjectModel | null,
   editor: EditorModel | null,
@@ -1475,7 +1489,16 @@ export function App() {
   const navmeshVisible = useViewerStore((state) => state.navmeshVisible);
   const gridVisible = useViewPreferencesStore((state) => state.gridVisible);
   const zeroScaleGlassVisible = useViewPreferencesStore((state) => state.zeroScaleGlassVisible);
+  const linksVisible = useViewPreferencesStore((state) => state.linksVisible);
   const actorsVisible = useViewerStore((state) => state.actorsVisible);
+  const temporaryVisibilityRevision = useTemporaryVisibilityStore((state) => state.revision);
+  /**
+   * The read-only viewer's pick, promoted to its authoring owner (the whole
+   * Object or Prefab instance). Outside edit mode this, not the editor's
+   * selection, is what the 临时显示开关 acts on.
+   */
+  const [viewPickedIds, setViewPickedIds] = useState<readonly number[]>([]);
+  const viewPickedIdsRef = useRef<readonly number[]>([]);
   const error = useViewerStore((state) => state.error);
   const setPhase = useViewerStore((state) => state.setPhase);
   const setConfig = useViewerStore((state) => state.setConfig);
@@ -1490,7 +1513,6 @@ export function App() {
   const setNavmeshVisible = useViewerStore((state) => state.setNavmeshVisible);
   const setGridVisible = useViewPreferencesStore((state) => state.setGridVisible);
   const setZeroScaleGlassVisible = useViewPreferencesStore((state) => state.setZeroScaleGlassVisible);
-  const setActorsVisible = useViewerStore((state) => state.setActorsVisible);
   const setError = useViewerStore((state) => state.setError);
   const workspaceEntries = useWorkspaceStore((state) => state.maps);
   const workspaceOpen = useWorkspaceStore((state) => state.panelOpen);
@@ -2762,6 +2784,7 @@ export function App() {
       if (restored) controller.restoreCamera(restored);
       controller.setGridVisible(useViewPreferencesStore.getState().gridVisible);
       controller.setZeroScaleGlassVisible(useViewPreferencesStore.getState().zeroScaleGlassVisible);
+      controller.setLinksVisible(useViewPreferencesStore.getState().linksVisible);
       controller.setNavmeshVisible(useViewerStore.getState().navmeshVisible);
       controller.setActorsVisible(useViewerStore.getState().actorsVisible);
       sourceBytesRef.current = compiled.sourceBytes;
@@ -4087,6 +4110,10 @@ export function App() {
       }
 
       const delta = editor.takeRenderDelta();
+      // Resolved every sync rather than only when the hidden set changes: a
+      // hidden Prefab instance can gain members when its definition refreshes.
+      const temporaryHidden = resolveTemporaryHidden(model, useTemporaryVisibilityStore.getState().hiddenFor(model));
+      controller.setTemporaryHiddenIds(temporaryHidden);
       const incremental = controller.applyEditDelta(delta);
       if (!incremental) {
         const reset = controller.resetEditOverlay(
@@ -4094,6 +4121,7 @@ export function App() {
           model.revisions,
           model.overlayActors(),
           model.hiddenSourceIndices(),
+          temporaryHidden,
         );
         if (!reset) return;
       }
@@ -4133,9 +4161,13 @@ export function App() {
       }
       if (editorRenderStateChanged(state, previous)) schedule();
     });
+    const unsubscribeVisibility = useTemporaryVisibilityStore.subscribe((state, previous) => {
+      if (state.revision !== previous.revision) schedule();
+    });
     schedule();
     return () => {
       unsubscribe();
+      unsubscribeVisibility();
       if (frame !== 0) cancelAnimationFrame(frame);
     };
   }, [editModel]);
@@ -4713,7 +4745,7 @@ export function App() {
     }
     if (editor.tool === "erase") {
       const exactOnly = brushSettings?.shape === "point" && id !== null && !modifiers.repeat;
-      const ids = model.idsInCells(brushCells ?? [hit.hitCell], modifiers.repeat ? null : id, exactOnly);
+      const ids = withoutTemporaryHidden(model, model.idsInCells(brushCells ?? [hit.hitCell], modifiers.repeat ? null : id, exactOnly));
       if (ids.length) editor.mutate((current) => current.erase(ids));
       return;
     }
@@ -4726,7 +4758,7 @@ export function App() {
         return;
       }
       const exactOnly = brushSettings?.shape === "point" && id !== null && !modifiers.repeat;
-      const ids = model.idsInCells(brushCells ?? [hit.hitCell], modifiers.repeat ? null : id, exactOnly);
+      const ids = withoutTemporaryHidden(model, model.idsInCells(brushCells ?? [hit.hitCell], modifiers.repeat ? null : id, exactOnly));
       if (ids.length) editor.mutate((current) => current.paint(ids, [...editor.color]));
       return;
     }
@@ -5589,6 +5621,7 @@ export function App() {
       stage.model.revisions,
       stage.model.overlayActors(),
       stage.model.hiddenSourceIndices(),
+      resolveTemporaryHidden(stage.model, useTemporaryVisibilityStore.getState().hiddenFor(stage.model)),
     );
     controller.setEditSelection([]);
     controller.setEditLinks(stage.model.links);
@@ -5622,6 +5655,7 @@ export function App() {
           stage.mapModel.revisions,
           stage.mapModel.overlayActors(),
           stage.mapModel.hiddenSourceIndices(),
+          resolveTemporaryHidden(stage.mapModel, useTemporaryVisibilityStore.getState().hiddenFor(stage.mapModel)),
         );
       } else {
         controller.clearEditOverlay();
@@ -6456,6 +6490,8 @@ export function App() {
     editorState.mutate((current) => {
       if (current === editor) current.select(editorIds);
     });
+    // Outside edit mode the viewport pick and the tree are one selection.
+    if (!editorState.enabled) controllerRef.current?.clearViewSelection();
     setPrefabObjectPreviewTarget(target.kind === "prefab-instance-object" ? target : null);
   }, []);
 
@@ -7268,6 +7304,33 @@ export function App() {
     setEditMenu(point);
   }, [cancelPrefabPlacement]);
 
+  /**
+   * A read-only pick, widened to what the authoring model selects as a unit.
+   *
+   * Same promotion as an edit-mode click (Object members together, a Prefab
+   * instance whole). The viewport pick and the structure tree are one
+   * selection outside edit mode, so a pick replaces a tree selection.
+   */
+  const handleViewPick = useCallback((id: number | null) => {
+    const editor = useEditorStore.getState();
+    const model = editor.model;
+    let ids: readonly number[] = [];
+    if (id !== null && model && model.actor(id) !== null) {
+      const session = projectSessionRef.current;
+      ids = session?.model && session.editorModel === model
+        ? authoringSelectionForHit(session.model, model, session.actorProjection, id)
+        : [id];
+    }
+    viewPickedIdsRef.current = ids;
+    setViewPickedIds(ids);
+    if (ids.length === 0) return;
+    controllerRef.current?.setViewSelectionGroup(ids);
+    if (model && model.selectionSize > 0 && !editor.enabled) {
+      setPrefabObjectPreviewTarget(null);
+      editor.mutate((current) => current.clearSelection());
+    }
+  }, []);
+
   // 中文：把 App 的回调打包给 SceneController，避免其随渲染重建。
   const callbacks = useMemo<SceneControllerCallbacks>(() => ({
     onMetrics: setMetrics,
@@ -7283,7 +7346,8 @@ export function App() {
     onEditCommit: handleEditCommit,
     onEditMenu: openEditMenu,
     onTransformCommit: handleTransformCommit,
-  }), [handleEditCommit, handleEditDrag, handleEditHover, handleEditPick, handleTransformCommit, openEditMenu, setError, setMetrics, setSelectedActor]);
+    onViewPick: handleViewPick,
+  }), [handleEditCommit, handleEditDrag, handleEditHover, handleEditPick, handleTransformCommit, handleViewPick, openEditMenu, setError, setMetrics, setSelectedActor]);
 
   const toggleNavmesh = useCallback(() => {
     const next = !navmeshVisible;
@@ -7295,16 +7359,70 @@ export function App() {
     setGridVisible(next);
     controllerRef.current?.setGridVisible(next);
   }, [gridVisible, setGridVisible]);
-  const toggleActors = useCallback(() => {
-    const next = !actorsVisible;
-    setActorsVisible(next);
-    controllerRef.current?.setActorsVisible(next);
-  }, [actorsVisible, setActorsVisible]);
+  // No toolbar switch any more; kept as a whole-layer diagnostic (e2e) that
+  // the controller follows whenever the store changes.
+  useEffect(() => {
+    controllerRef.current?.setActorsVisible(actorsVisible);
+  }, [actorsVisible]);
+  /**
+   * The 临时显示开关.
+   *
+   * With a selection: hide it, or show it again when every selected id is
+   * already hidden. The selection is kept either way -- its outline marks
+   * where hidden actors stood -- so two presses are a round trip, and a
+   * hidden entity can also be selected again from the structure tree. With
+   * nothing selected: show everything this edit session hid.
+   * View state only -- never written to the file, never on the undo stack.
+   */
+  const toggleTemporaryVisibility = useCallback(() => {
+    const editor = useEditorStore.getState();
+    const model = editor.model;
+    if (!model || editor.drag || editor.editJobActive) return;
+    const visibility = useTemporaryVisibilityStore.getState();
+    const selection = model.selection.length > 0
+      ? model.selection
+      : viewPickedIdsRef.current.filter((id) => model.actor(id) !== null);
+    if (selection.length === 0) {
+      const revealed = visibility.showAll(model);
+      // Reselecting is the round trip in edit mode. Outside it the editor's
+      // selection is not drawn, so selecting there would arm the button with
+      // something the viewport does not show.
+      if (revealed.length > 0 && editor.enabled) editor.mutate((current) => current.select(revealed));
+      return;
+    }
+    const hidden = resolveTemporaryHidden(model, visibility.hiddenFor(model));
+    // A toggle on the selection, which survives both ways: the outline stays
+    // where the hidden actors stood, so the next press brings them back.
+    if (selection.every((id) => hidden.has(id))) visibility.show(model, selection);
+    else visibility.hide(model, selection);
+  }, []);
+  const temporaryVisibility = useMemo<TemporaryVisibilityToolbarState>(() => {
+    void editRevision;
+    void temporaryVisibilityRevision;
+    const selection = editModel && editModel.selectionSize > 0
+      ? editModel.selection
+      : viewPickedIds.filter((id) => editModel?.actor(id) != null);
+    const hidden = editModel
+      ? resolveTemporaryHidden(editModel, useTemporaryVisibilityStore.getState().hiddenFor(editModel))
+      : new Set<number>();
+    return {
+      selectedCount: selection.length,
+      selectionHidden: selection.length > 0 && hidden.size > 0 && selection.every((id) => hidden.has(id)),
+      hiddenCount: hidden.size,
+      blocked: editJobActive || editDrag !== null,
+    };
+  }, [editDrag, editJobActive, editModel, editRevision, temporaryVisibilityRevision, viewPickedIds]);
   const toggleZeroScaleGlass = useCallback(() => {
     const next = !zeroScaleGlassVisible;
     setZeroScaleGlassVisible(next);
     controllerRef.current?.setZeroScaleGlassVisible(next);
   }, [zeroScaleGlassVisible, setZeroScaleGlassVisible]);
+  const toggleLinks = useCallback(() => {
+    const store = useViewPreferencesStore.getState();
+    const next = !store.linksVisible;
+    store.setLinksVisible(next);
+    controllerRef.current?.setLinksVisible(next);
+  }, []);
 
   const items = useMemo(() => (itemCatalog ? [...itemCatalog.byId.values()] : null), [itemCatalog]);
   /**
@@ -7538,7 +7656,8 @@ export function App() {
       navmeshAvailable={navmeshAvailable}
       navmeshVisible={navmeshVisible}
       gridVisible={gridVisible}
-      actorsVisible={actorsVisible}
+      temporaryVisibility={temporaryVisibility}
+      linksVisible={linksVisible}
       zeroScaleGlassVisible={zeroScaleGlassVisible}
       editing={editing}
       editDirty={unsavedWork}
@@ -7557,7 +7676,8 @@ export function App() {
       onHome={() => controllerRef.current?.home()}
       onToggleNavmesh={toggleNavmesh}
       onToggleGrid={toggleGrid}
-      onToggleActors={toggleActors}
+      onToggleTemporaryVisibility={toggleTemporaryVisibility}
+      onToggleLinks={toggleLinks}
       onToggleZeroScaleGlass={toggleZeroScaleGlass}
       onToggleEditing={() => withoutActiveGesture(() => {
         if (prefabEditSessionRef.current) return;

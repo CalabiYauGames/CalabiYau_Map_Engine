@@ -213,10 +213,10 @@ describe("picker and directory surfaces stay separate", () => {
     const holder = mount(createElement("div", null,
       createElement(TopToolbar, {
         phase: "ready", hasScene: true, mapSettingsOpen: false, navmeshAvailable: false,
-        navmeshVisible: false, gridVisible: false, actorsVisible: true, editing: false,
+        navmeshVisible: false, gridVisible: false, temporaryVisibility: { selectedCount: 0, selectionHidden: false, hiddenCount: 0 }, editing: false,
         editDirty: true, canOverwrite: false, tool: "select", canUndo: false, canRedo: false,
         undoLabel: null, redoLabel: null, onOpen: vi.fn(), onMapSettings: vi.fn(), onRefresh: vi.fn(),
-        onHome: vi.fn(), onToggleNavmesh: vi.fn(), onToggleGrid: vi.fn(), onToggleActors: vi.fn(),
+        onHome: vi.fn(), onToggleNavmesh: vi.fn(), onToggleGrid: vi.fn(), onToggleTemporaryVisibility: vi.fn(),
         onToggleEditing: vi.fn(), onTool: vi.fn(), onUndo: vi.fn(), onRedo: vi.fn(), onSave: vi.fn(),
       }),
       createElement(SettingsDialog, {

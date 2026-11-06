@@ -210,6 +210,14 @@ export type TransformChange =
 export interface SceneControllerCallbacks {
   onMetrics(metrics: ViewerMetrics): void;
   onSelection(actor: ActorRecord | null): void;
+  /**
+   * View mode only: the editor id the read-only picker landed on, or null.
+   *
+   * Unlike `onSelection`, which can only describe a record of the loaded
+   * file, this names any drawn actor -- a newly placed one or a Prefab member
+   * too -- so the caller can resolve its Object or Prefab owner.
+   */
+  onViewPick?(id: number | null): void;
   onContextState(state: "lost" | "restored"): void;
   /** The adapter behind the main viewport's live WebGL context. */
   onGpuChanged?(report: GpuReport, accelerated: boolean): void;
@@ -390,6 +398,16 @@ interface ConfiguredRenderer {
   renderer: WebGLRenderer;
   accelerated: boolean;
   report: GpuReport;
+}
+
+const NO_IDS: ReadonlySet<number> = new Set();
+
+function sameIdSet(left: ReadonlySet<number>, right: ReadonlySet<number>): boolean {
+  if (left.size !== right.size) return false;
+  for (const id of left) {
+    if (!right.has(id)) return false;
+  }
+  return true;
 }
 
 function rendererRequest(settings: ViewerSettings): RendererRequest {
@@ -576,6 +594,21 @@ export class SceneController {
   private overlayRevisions: RevisionVector = { actors: 0, selection: 0, links: 0, header: 0 };
   /** Stored Actor IDs are used to keep pair-link styling stable. */
   private overlayActorIds = new Map<number, number>();
+  /**
+   * Editor ids the 临时显示开关 has taken off screen.
+   *
+   * A view filter laid over the model's own state: these ids are drawn as if
+   * absent -- no source instance, no overlay instance, no voxel, no pick
+   * target -- while the model, the file and the undo history keep them.
+   */
+  private temporaryHidden: ReadonlySet<number> = new Set();
+  /**
+   * Where each temporarily hidden actor stood when it went off screen.
+   *
+   * Hiding keeps the selection, and a selection outline around nothing
+   * would say nothing is selected; this is what the outline draws instead.
+   */
+  private hiddenBounds = new Map<number, Box3>();
   /** The libraries `load` was given, so the overlay can be rebuilt from them. */
   private assets: AssetLookup | null = null;
   private library: MeshLibrary | null = null;
@@ -1279,8 +1312,8 @@ export class SceneController {
       textures,
       catalog,
     });
-    for (const actor of this.sourceGlassActors) this.overlay.upsert(actor);
     this.overlay.setZeroScaleGlassVisible(this.zeroScaleGlassVisible);
+    for (const actor of this.sourceGlassActors) this.overlay.upsert(actor);
     this.overlay.setVisible(this.actorsVisible);
     this.overlaySession = null;
     this.overlayRevisions = { actors: 0, selection: 0, links: 0, header: 0 };
@@ -1551,6 +1584,8 @@ export class SceneController {
     this.overlaySession = null;
     this.overlayRevisions = { actors: 0, selection: 0, links: 0, header: 0 };
     this.overlayActorIds.clear();
+    this.temporaryHidden = new Set();
+    this.hiddenBounds.clear();
     this.invalidation.invalidateGeometry();
     this.updateDepthPass();
     this.clearSelection();
@@ -2238,16 +2273,66 @@ export class SceneController {
     this.invalidateHover();
   }
 
+  /**
+   * Replace the set of editor ids drawn as absent by the 临时显示开关.
+   *
+   * Showing an id again needs its model state, which only the caller has, so a
+   * change does not patch the scene here: it breaks overlay continuity, and the
+   * next `applyEditDelta` refuses, which sends the caller to `resetEditOverlay`.
+   * Returns whether the set changed.
+   */
+  setTemporaryHiddenIds(ids: ReadonlySet<number>): boolean {
+    if (sameIdSet(this.temporaryHidden ?? NO_IDS, ids)) return false;
+    this.adoptTemporaryHidden(ids);
+    this.overlaySession = null;
+    return true;
+  }
+
+  /** Take a new hidden set, remembering where each newly hidden actor stands. */
+  private adoptTemporaryHidden(next: ReadonlySet<number>): void {
+    const previous = this.temporaryHidden ?? NO_IDS;
+    // Measured before the set changes, while the actor is still drawn:
+    // `boundsOf` answers nothing for a hidden id.
+    for (const id of next) {
+      if (previous.has(id)) continue;
+      const box = new Box3();
+      if (this.boundsOf(id, box)) this.hiddenBounds.set(id, box);
+    }
+    for (const id of [...this.hiddenBounds.keys()]) {
+      if (!next.has(id)) this.hiddenBounds.delete(id);
+    }
+    this.temporaryHidden = new Set(next);
+  }
+
   /** Rebase the incremental renderer after a load, revision gap, or session switch. */
   resetEditOverlay(
     session: number,
     revisions: RevisionVector,
-    actors: readonly EditorActor[],
+    modelActors: readonly EditorActor[],
     hiddenSourceRecords: Iterable<number>,
+    /** The 临时显示开关's set for this model; omitted keeps the current one. */
+    temporaryHidden?: ReadonlySet<number>,
   ): boolean {
     const overlay = this.overlay;
     if (!overlay) return false;
+    if (temporaryHidden && !sameIdSet(this.temporaryHidden ?? NO_IDS, temporaryHidden)) this.adoptTemporaryHidden(temporaryHidden);
+    const viewHidden = this.temporaryHidden ?? NO_IDS;
+    // A temporarily hidden id is folded into the model's own absences: its
+    // source record joins the hidden records and its overlay actor is dropped,
+    // so every layer below -- batch, voxels, glass, pick indexes -- agrees.
     const hidden = [...hiddenSourceRecords];
+    let actors = modelActors;
+    if (viewHidden.size > 0) {
+      // Only an untouched source record needs adding. Added and projected
+      // actors live in the overlay alone -- projected Prefab ids are positive
+      // too, so the sign of an id cannot say which kind it is.
+      const known = new Set(hidden);
+      const overlayIds = new Set(modelActors.map((actor) => actor.id));
+      for (const id of viewHidden) {
+        if (id >= 0 && !known.has(id) && !overlayIds.has(id)) hidden.push(id);
+      }
+      actors = modelActors.filter((actor) => !viewHidden.has(actor.id));
+    }
     const useVoxelEdits = !this.prefabStageActive;
     try {
       // A standalone Prefab is intentionally tiny and must remain independent
@@ -2314,15 +2399,22 @@ export class SceneController {
     const show: number[] = [];
     const voxelizedBefore = new Set<number>();
     const useVoxelEdits = !this.prefabStageActive;
+    // A temporarily hidden id is drawn as absent before and after any edit, so
+    // its changes have nothing to do on screen until it is shown again, and
+    // showing it is a full reset from the model.
+    const viewHidden = this.temporaryHidden ?? NO_IDS;
+    const changes = viewHidden.size > 0
+      ? delta.actors.filter((change) => !viewHidden.has(change.id))
+      : delta.actors;
     let immediateGeometryChanged = false;
     try {
       if (useVoxelEdits && this.voxels) {
-        for (const change of delta.actors) {
+        for (const change of changes) {
           if (this.voxels.has(change.id)) voxelizedBefore.add(change.id);
         }
-        this.voxels.applyChanges(delta.actors);
+        this.voxels.applyChanges(changes);
       }
-      for (const change of delta.actors) {
+      for (const change of changes) {
         const voxelized = useVoxelEdits && (this.voxels?.has(change.id) ?? false);
         // Voxel ownership changes the world immediately but keeps the previous
         // GPU page visible until its Worker result commits. Ordinary source or
@@ -2365,7 +2457,7 @@ export class SceneController {
 
     this.actors.applyHiddenDiff(hide, show);
     this.overlayRevisions = { ...delta.to };
-    if (delta.actors.length > 0) {
+    if (changes.length > 0) {
       if (immediateGeometryChanged) {
         this.immediateEditGeometryRefreshes += 1;
         if (this.voxelEditJobActive) {
@@ -2517,7 +2609,7 @@ export class SceneController {
     const entries: SelectionPreviewEntry[] = [];
     ids.forEach((id, index) => {
       const box = new Box3();
-      if (!this.boundsOf(id, box)) return;
+      if (!this.selectionBoundsOf(id, box)) return;
       const actor = actors[index];
       const transform = actor?.transform;
       const parts = actor && transform?.mode !== 1 && transform?.scale.some((value) => value === 0)
@@ -2533,8 +2625,20 @@ export class SceneController {
     this.gizmos.setSelection(entries.map((entry) => entry.box));
   }
 
+  /** A selected actor's box: where it is drawn, or where it stood before it was hidden. */
+  private selectionBoundsOf(id: number, target: Box3): boolean {
+    if (this.boundsOf(id, target)) return true;
+    const stood = this.hiddenBounds?.get(id);
+    if (!stood) return false;
+    target.copy(stood);
+    return true;
+  }
+
   /** An actor's world box, from whichever batch is currently drawing it. */
   private boundsOf(id: number, target: Box3): boolean {
+    // A hidden actor is drawn by no batch. Its links and hover go with it;
+    // only a selection outline still marks the place (`selectionBoundsOf`).
+    if (this.temporaryHidden?.has(id)) return false;
     if (this.overlay?.boundsOf(id, target)) return true;
     const voxelCell = this.voxels?.cellOf(id);
     if (voxelCell) {
@@ -3190,6 +3294,10 @@ export class SceneController {
     this.overlay?.setZeroScaleGlassVisible(value);
     this.invalidation.invalidateGeometry();
   }
+  /** The 绑定关系 lines between connected actors (套件 pairs, patrol groups, orphans). */
+  setLinksVisible(value: boolean): void {
+    this.gizmos.setLinksVisible(value);
+  }
 
   setActorsVisible(value: boolean): void {
     if (this.actorsVisible === value) return;
@@ -3494,14 +3602,49 @@ export class SceneController {
     const freeHit = this.freeActors.raycastNearest(
       this.raycaster.ray,
       voxelHit?.distance ?? Number.POSITIVE_INFINITY,
-      this.prefabStageActive ? (id) => this.overlay?.has(id) === true : (id) => id >= 0,
+      this.prefabStageActive ? (id) => this.overlay?.has(id) === true : undefined,
     );
     const recordIndex = freeHit?.id ?? voxelHit?.id;
-    if (recordIndex === undefined || recordIndex < 0 || !this.boundsOf(recordIndex, this.scratchBox)) {
+    if (recordIndex === undefined || !this.boundsOf(recordIndex, this.scratchBox)) {
       this.clearSelection();
       return;
     }
     this.selectedIndex = recordIndex;
+    this.outlineViewSelection(this.scratchBox);
+    // Only a record of the loaded file has an inspector row. Placed actors
+    // run negative and projected Prefab members sit far past the record
+    // count, so both are picked and outlined but described as nothing.
+    const recordCount = readActorHeader(this.actorBuffer).count;
+    this.callbacks.onSelection(recordIndex >= 0 && recordIndex < recordCount
+      ? readActorRecord(this.actorBuffer, recordIndex)
+      : null);
+    this.callbacks.onViewPick?.(recordIndex);
+  }
+
+  /**
+   * Widen the read-only pick's outline to a whole authoring owner.
+   *
+   * The picker hits one actor; an Object or Prefab instance is selected and
+   * hidden as a unit, so its outline (and what F frames) should be the union.
+   */
+  setViewSelectionGroup(ids: readonly number[]): void {
+    if (this.selectedIndex === null) return;
+    const union = new Box3();
+    const member = new Box3();
+    for (const id of ids) {
+      if (this.boundsOf(id, member)) union.union(member);
+    }
+    if (union.isEmpty()) return;
+    this.outlineViewSelection(union);
+  }
+
+  /** Drop the read-only pick, e.g. once the 临时显示开关 has hidden it. */
+  clearViewSelection(): void {
+    if (this.selectedIndex !== null || this.selection.visible) this.clearSelection();
+  }
+
+  private outlineViewSelection(bounds: Box3): void {
+    this.scratchBox.copy(bounds);
     this.scratchBox.getCenter(this.scratchCenter);
     this.scratchBox.getSize(this.scratchExtent);
     // A hair larger than the asset so the outline reads against its own faces,
@@ -3519,7 +3662,6 @@ export class SceneController {
     this.selection.matrixWorldNeedsUpdate = true;
     this.selection.visible = true;
     this.selectionBounds.copy(this.scratchBox);
-    this.callbacks.onSelection(readActorRecord(this.actorBuffer, recordIndex));
   }
 
   private clearSelection(): void {
@@ -3527,6 +3669,7 @@ export class SceneController {
     this.selectionBounds.makeEmpty();
     this.selection.visible = false;
     this.callbacks.onSelection(null);
+    this.callbacks.onViewPick?.(null);
   }
 
   /** Advance the camera revision only when a pass-visible matrix really moved. */

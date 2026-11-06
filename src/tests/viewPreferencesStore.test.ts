@@ -75,6 +75,19 @@ describe("view preferences", () => {
     expect(module.useViewPreferencesStore.getState().showShortcutHints).toBe(true);
   });
 
+  it("shows link lines by default and persists only an explicit switch-off", async () => {
+    let module = await import("../state/viewPreferencesStore");
+    expect(module.useViewPreferencesStore.getState().linksVisible).toBe(true);
+    module.useViewPreferencesStore.getState().setLinksVisible(false);
+    expect(JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "null").state.linksVisible).toBe(false);
+
+    vi.resetModules();
+    module = await import("../state/viewPreferencesStore");
+    expect(module.useViewPreferencesStore.getState().linksVisible).toBe(false);
+    module.useViewPreferencesStore.getState().setLinksVisible(true);
+    expect(JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "null").state).not.toHaveProperty("linksVisible");
+  });
+
   it("starts with zero-thickness glass hidden and restores either saved choice", async () => {
     let module = await import("../state/viewPreferencesStore");
     expect(module.useViewPreferencesStore.getState().zeroScaleGlassVisible).toBe(false);

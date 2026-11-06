@@ -14,6 +14,9 @@ interface ViewPreferencesState {
    */
   zeroScaleGlassVisible: boolean;
   setZeroScaleGlassVisible(value: boolean): void;
+  /** The 绑定关系 lines between connected actors; on unless switched off. */
+  linksVisible: boolean;
+  setLinksVisible(value: boolean): void;
   showShortcutHints: boolean;
   setShowShortcutHints(value: boolean): void;
 }
@@ -29,6 +32,8 @@ export const useViewPreferencesStore = create<ViewPreferencesState>()(
       setGridVisible: (gridVisible) => set({ gridVisible }),
       zeroScaleGlassVisible: false,
       setZeroScaleGlassVisible: (zeroScaleGlassVisible) => set({ zeroScaleGlassVisible }),
+      linksVisible: true,
+      setLinksVisible: (linksVisible) => set({ linksVisible }),
       showShortcutHints: true,
       setShowShortcutHints: (showShortcutHints) => set({ showShortcutHints }),
     }),
@@ -38,18 +43,21 @@ export const useViewPreferencesStore = create<ViewPreferencesState>()(
       partialize: (state) => ({
         gridVisible: state.gridVisible,
         zeroScaleGlassVisible: state.zeroScaleGlassVisible,
+        ...(state.linksVisible ? {} : { linksVisible: false }),
         showShortcutHints: state.showShortcutHints,
       }),
       merge: (persisted, current) => {
         const saved = persisted as {
           gridVisible?: unknown;
           zeroScaleGlassVisible?: unknown;
+          linksVisible?: unknown;
           showShortcutHints?: unknown;
         } | null;
         return {
           ...current,
           gridVisible: saved?.gridVisible === true,
           zeroScaleGlassVisible: saved?.zeroScaleGlassVisible === true,
+          linksVisible: saved?.linksVisible !== false,
           showShortcutHints: typeof saved?.showShortcutHints === "boolean"
             ? saved.showShortcutHints
             : true,
