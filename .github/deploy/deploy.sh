@@ -1,18 +1,19 @@
 #!/usr/bin/env bash
-# Run over SSH. The deployment state is outside the public index directory.
+# Run over SSH. The deployment state is outside the public site directory.
 set -euo pipefail
 umask 022
 
 root=${1:?site root required}
+root=${root%/}
 release=${2:?release ID required}
 checksum=${3:?archive SHA-256 required}
-[[ "$root" == /*/index && "$root" != *"'"* ]] || exit 2
+[[ "$root" == /* && "$root" != / && "$root" != *"'"* ]] || exit 2
 [[ "$release" =~ ^[0-9]+-[0-9]+$ ]] || exit 2
 [[ "$checksum" =~ ^[a-f0-9]{64}$ ]] || exit 2
 test -d "$root/artifacts"
 test -s "$root/index.html"
 
-state="${root%/index}/.deploy"
+state="${root%/*}/.deploy"
 archive="$state/incoming/$release.tar.gz"
 stage="$state/releases/$release"
 mkdir -p "$state/releases"

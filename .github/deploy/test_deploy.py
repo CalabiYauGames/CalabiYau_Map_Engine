@@ -18,7 +18,7 @@ class DeploymentTest(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.site = Path(self.temp.name) / "site"
-        self.root = self.site / "index"
+        self.root = self.site / "klbqmap.miyo.wiki"
         for name in ("artifacts", "v1", "assets", ".well-known"):
             (self.root / name).mkdir(parents=True)
         self.preserved = {
@@ -100,6 +100,12 @@ fi
         self.assertEqual((self.site / ".deploy/releases/123-1/previous-index.html").read_bytes(), b"old index")
         self.assert_preserved()
         self.assertFalse(self.archive.exists())
+
+    def test_legacy_index_directory_is_supported(self):
+        legacy_root = self.site / "index"
+        self.root.rename(legacy_root)
+        self.root = legacy_root
+        self.test_publish_preserves_existing_content()
 
     def assert_file_mismatch_rolls_back(self, name):
         result = self.deploy(self.package(), corrupt_file=name)
