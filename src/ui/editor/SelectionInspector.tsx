@@ -165,7 +165,8 @@ export function SelectionInspector(props: SelectionInspectorProps) {
       <div className="editor-field">
         <label htmlFor="selection-color">统一涂装</label>
         <div className="editor-field-control">
-          <LinearColorInput id="selection-color" color={painted} onChange={props.onPaint} />
+          <LinearColorInput id="selection-color" color={painted} onChange={props.onPaint}
+            itemId={items.size === 1 ? [...items][0] : null} />
           <button
             type="button"
             className="icon-button"
@@ -272,7 +273,8 @@ export function SelectionInspector(props: SelectionInspectorProps) {
         {item !== null && !item.colorable
           ? <span className="editor-note">该物件不可涂色</span>
           : <>
-            <LinearColorInput id="actor-color" color={actor.color ?? DEFAULT_DYE_COLOR} onChange={props.onPaint} />
+            <LinearColorInput id="actor-color" color={actor.color ?? DEFAULT_DYE_COLOR} onChange={props.onPaint}
+              itemId={actor.itemId} />
             <button
               type="button"
               className="icon-button"

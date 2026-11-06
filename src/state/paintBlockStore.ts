@@ -147,3 +147,15 @@ export function usePaintSurface(itemId: number): PaintBlockSurface {
   const materials = usePaintBlockStore((state) => state.materialSurfaces);
   return overrides[itemId] ?? defaultSurface(baseColors, materials, itemId);
 }
+
+/**
+ * `usePaintSurface` for a block that may not be known.
+ *
+ * The 涂装 brush lands on whatever is clicked, and a mixed selection has no
+ * one block either; those pickers have no surface to solve against.
+ */
+// 中文：可能未指定方块时的涂装表面；未指定时返回 null。
+export function useOptionalPaintSurface(itemId: number | null): PaintBlockSurface | null {
+  const surface = usePaintSurface(itemId ?? -1);
+  return itemId === null ? null : surface;
+}

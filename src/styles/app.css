@@ -986,6 +986,38 @@ kbd { display: inline-block; min-width: 18px; padding: 1px 5px; border: 1px soli
 .build-limit-fields { display: grid; gap: 10px; min-width: 0; }
 .build-limit-title { color: #a7ece2; font-size: 11px; font-weight: 600; }
 .editor-hex { flex: 1 1 76px; width: auto; min-width: 0; text-align: left; text-transform: lowercase; }
+.color-wheel-toggle.is-active { border-color: #6fcfc2; background: #1f3a38; color: #bff3ea; }
+/* Channel captions match the field labels beside them (12px muted), not the
+   body size they used to inherit; the values keep the number font and read
+   from their first digit, since a float32 is usually wider than the box. */
+.linear-rgb { order: 2; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; width: 100%; }
+.linear-rgb-channel { display: grid; gap: 3px; min-width: 0; }
+.linear-rgb-channel > span { color: #8a9aa0; font-size: 11px; font-weight: 500; line-height: 1.2; }
+.linear-rgb-channel .setting-number { width: 100%; min-width: 0; box-sizing: border-box; padding: 0 6px; font-size: 12px; text-align: left; text-overflow: ellipsis; }
+/* 原色选择: laid out like the browser's own picker -- square, then eyedropper,
+   swatch and hue bar, then the numbers with their format cycle. */
+.dye-picker { position: fixed; z-index: 80; display: grid; gap: 10px; width: 248px; padding: 10px; box-sizing: border-box; border: 1px solid #3c4b52; border-radius: 6px; background: #1c242a; box-shadow: 0 12px 28px rgb(0 0 0 / .5); color: #dfe9ea; outline: none; }
+.dye-picker-head { display: flex; align-items: baseline; justify-content: space-between; }
+.dye-picker-head strong { color: #87cfc5; font-size: 11px; font-weight: 700; }
+.dye-picker-square { position: relative; height: 140px; border-radius: 4px; background-image: linear-gradient(to top, #000, rgb(0 0 0 / 0)), linear-gradient(to right, #fff, rgb(255 255 255 / 0)); box-shadow: inset 0 0 0 1px rgb(255 255 255 / .08); cursor: crosshair; touch-action: none; }
+.dye-picker-square:focus-visible { outline: 2px solid #6fcfc2; outline-offset: 2px; }
+.dye-picker-square-marker { position: absolute; width: 12px; height: 12px; border: 2px solid #fff; border-radius: 50%; box-shadow: 0 0 0 1px rgb(0 0 0 / .7); transform: translate(-50%, -50%); pointer-events: none; }
+.dye-picker-controls { display: grid; grid-template-columns: 28px 26px minmax(0, 1fr); align-items: center; gap: 8px; }
+.dye-picker-eyedropper, .dye-picker-format { display: inline-grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 1px solid #45545b; border-radius: 4px; background: #1b2429; color: #c4d1d4; cursor: pointer; }
+.dye-picker-eyedropper:hover:not(:disabled), .dye-picker-format:hover { border-color: #6fcfc2; color: #e7f6f3; }
+.dye-picker-eyedropper.is-active { border-color: #6fcfc2; background: #1f3a38; color: #bff3ea; }
+.dye-picker-eyedropper:disabled { opacity: .4; cursor: not-allowed; }
+.dye-picker-swatch { width: 26px; height: 26px; border-radius: 50%; box-shadow: 0 0 0 1px #45545b; }
+.dye-picker-hue { width: 100%; height: 10px; margin: 0; border-radius: 5px; background: linear-gradient(to right, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00); appearance: none; -webkit-appearance: none; cursor: pointer; }
+.dye-picker-hue::-webkit-slider-thumb { width: 14px; height: 14px; border: 2px solid #fff; border-radius: 50%; background: transparent; box-shadow: 0 0 0 1px rgb(0 0 0 / .7); -webkit-appearance: none; }
+.dye-picker-hue::-moz-range-thumb { width: 10px; height: 10px; border: 2px solid #fff; border-radius: 50%; background: transparent; }
+.dye-picker-fields { display: flex; align-items: flex-start; gap: 6px; }
+.dye-picker-field { display: grid; flex: 1 1 0; gap: 3px; min-width: 0; text-align: center; }
+.dye-picker-field .setting-number { width: 100%; min-width: 0; box-sizing: border-box; padding: 0 4px; text-align: center; }
+.dye-picker-field > span { color: #8a9aa0; font-size: 11px; }
+.dye-picker-notes { display: grid; gap: 3px; padding-top: 8px; border-top: 1px solid #2b353c; }
+.color-wheel-note { color: #8a9ca1; font-size: 11px; line-height: 1.45; }
+.color-wheel-note.is-warning { color: #f0c27a; }
 /* What the dye will really look like: the colour picker's value multiplied
    into the block's own, which is what the game draws. */
 .paint-preview { display: inline-flex; align-items: center; gap: 2px; margin-left: auto; color: #8a9ca1; font-size: 11px; white-space: nowrap; }
