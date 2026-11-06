@@ -128,6 +128,13 @@ async function main() {
     page.on("console", (message) => {
       if (message.type() === "error") failures.push(`console: ${message.text()}`);
     });
+    // The details checks below are about the click-anchored panel, so ask for
+    // it: the default puts the same contents in the resident right-hand column.
+    await page.addInitScript(() => {
+      localStorage.setItem("map-engine.settings.v2", JSON.stringify({
+        state: { settings: { selectionPanelTrigger: "context-menu" } }, version: 2,
+      }));
+    });
 
     await page.goto(ORIGIN, { timeout: NAVIGATION_MS, waitUntil: "domcontentloaded" });
     await page.waitForSelector(".app-shell", { timeout: NAVIGATION_MS });
@@ -159,10 +166,10 @@ async function main() {
 
     // Enter from the toolbar while the tools panel is still selected. Editing
     // owns the editor panel, so this also covers the automatic panel switch.
-    await page.locator('.top-toolbar button[title^="编辑模式"]').click();
-    const editorPanel = page.locator('.workspace-panel[aria-label="编辑器"]');
+    const editMode = page.locator('.top-toolbar button[title^="编辑模式"]');
+    if (!(await editMode.getAttribute("class"))?.includes("is-active")) await editMode.click();
+    const editorPanel = page.locator('.workspace-panel[aria-label="世界编辑器"]');
     await editorPanel.waitFor({ state: "visible", timeout: 10_000 });
-    await editorPanel.locator('button:has-text("退出编辑")').waitFor({ state: "visible", timeout: 10_000 });
 
     // The panel transition changes the viewport width. Frame only after it has
     // settled, then back away so one block and its transformer fit on screen.
@@ -559,6 +566,33 @@ async function main() {
       failures.push(`map settings did not keep the complete Scene key: ${JSON.stringify(sceneText)}`);
     }
     await page.locator('.map-settings-dialog button[aria-label="关闭"]').click();
+
+    // Clearing a selection must preserve both canvas display and render size.
+    await page.evaluate(async () => {
+      const { useSettingsStore } = await import("/src/state/settingsStore.ts");
+      useSettingsStore.getState().patch({ selectionPanelTrigger: "box-selection" });
+    });
+    await page.locator(".selection-sidebar-rail button").click();
+    await page.locator(".selection-sidebar").waitFor();
+    await page.waitForTimeout(300);
+    const residentSize = await canvas.evaluate((element) => [
+      element.clientWidth, element.clientHeight, element.width, element.height,
+    ]);
+    await page.keyboard.press("Escape");
+    await page.locator(".selection-sidebar .inspector-empty").waitFor();
+    const clearedSize = await canvas.evaluate((element) => [
+      element.clientWidth, element.clientHeight, element.width, element.height,
+    ]);
+    if (JSON.stringify(residentSize) !== JSON.stringify(clearedSize)) {
+      failures.push(`clearing selection resized the resident canvas: ${residentSize} -> ${clearedSize}`);
+    }
+    await page.getByRole("button", { name: "收起选中内容面板", exact: true }).click();
+    await page.locator(".selection-sidebar-rail").waitFor();
+    await page.mouse.click(at(...target).x, at(...target).y);
+    await page.waitForTimeout(300);
+    if (await page.locator(".selection-sidebar").count()) failures.push("selection reopened the collapsed column");
+    await page.locator(".selection-sidebar-rail button").click();
+    await page.locator(".selection-sidebar").waitFor();
 
     // Outside edit mode the same gesture is a compact read-only Actor
     // inspector. Re-pick first because the viewer and editor deliberately own

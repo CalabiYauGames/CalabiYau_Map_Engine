@@ -117,7 +117,7 @@ import { blockMaterialSurfaces } from "./tools/imageMap/blockBase";
 import type { BuildTarget, GeneratorAction } from "./tools/generatorOutput";
 import { mapFileName, mapNameError, mapSettingsEqual, copyMapName, headerPatchFor, showNameOf, DEFAULT_MAP_SETTINGS, PAYLOAD_MAP_NAME, type MapSettings } from "./tools/mapSettings";
 import { decodeMosaSettings, encodeMosaSettings, type MosaSettings } from "./tools/mosaSettings";
-import { X } from "lucide-react";
+import { PanelRightClose, PanelRightOpen } from "lucide-react";
 import { EditorPanel } from "./ui/EditorPanel";
 import { panelForEditState } from "./ui/editPanelNavigation";
 import { EditMenu } from "./ui/editor/EditMenu";
@@ -1562,9 +1562,11 @@ export function App() {
   /** Where the right-click panel is standing, or null when it is not up. */
   const [editMenu, setEditMenu] = useState<{ x: number; y: number } | null>(null);
   const [airWallPreviewFaces, setAirWallPreviewFaces] = useState<AirWallFaces | null>(null);
-  /** Whether the editor's right-hand selection column was put away by hand. */
-  const [selectionSidebarDismissed, setSelectionSidebarDismissed] = useState(false);
-  const [selectionSidebarWidth, setSelectionSidebarWidth] = useState(320);
+  /** The editor's right-hand selection column: expanded or collapsed by hand only, and persisted. */
+  const selectionSidebarOpen = useWorkspaceStore((state) => state.selectionPanelOpen);
+  const setSelectionSidebarOpen = useWorkspaceStore((state) => state.setSelectionPanelOpen);
+  const selectionSidebarWidth = useWorkspaceStore((state) => state.selectionPanelWidth);
+  const setSelectionSidebarWidth = useWorkspaceStore((state) => state.setSelectionPanelWidth);
   const selectionSidebarRef = useRef<HTMLElement>(null);
   const [pendingPrefabPlacement, setPendingPrefabPlacementState] = useState<PendingPrefabPlacement | null>(null);
   const pendingPrefabPlacementRef = useRef<PendingPrefabPlacement | null>(null);
@@ -2325,6 +2327,7 @@ export function App() {
     const closePanelsForNarrowViewport = () => {
       if (!narrowViewport.matches) return;
       setWorkspaceOpen(false);
+      useWorkspaceStore.getState().setSelectionPanelOpen(false);
     };
     closePanelsForNarrowViewport();
     narrowViewport.addEventListener("change", closePanelsForNarrowViewport);
@@ -7415,38 +7418,15 @@ export function App() {
   const hasSelectedContent = Boolean(
     selectedPrefabInstanceObject || selectedPrefabInstanceId || selectedProjectObject || selectedActors.length,
   );
-  const selectionSidebarRegionKey = regionBox
-    ? `box:${regionBox.min.join(",")}:${regionBox.max.join(",")}`
-    : "";
-  // A new selection or a freshly finished box is a request to see it; a column
-  // the user put away stays away for the same contents, but opens again for
-  // another pick or another box.
-  const selectionSidebarSelectionKey = !contextMenuPanel && editing
-    ? [
-      hasSelectedContent ? [
-        selectedActors.map((actor) => actor.id).join(","),
-        selectedPrefabInstanceObject?.key ?? "",
-        selectedPrefabInstanceId ?? "",
-        selectedProjectObject?.id ?? "",
-      ].join("|") : "",
-      selectionSidebarRegionKey,
-    ].filter(Boolean).join("~")
-    : "";
-  const selectionSidebarWasSelected = useRef("");
-  useEffect(() => {
-    if (selectionSidebarSelectionKey !== "" && selectionSidebarSelectionKey !== selectionSidebarWasSelected.current) {
-      setSelectionSidebarDismissed(false);
-    }
-    selectionSidebarWasSelected.current = selectionSidebarSelectionKey;
-  }, [selectionSidebarSelectionKey]);
-  // Switching the trigger is a request to use it; do not carry a dismissal
-  // from the other mode over to this one.
-  useEffect(() => { setSelectionSidebarDismissed(false); }, [contextMenuPanel]);
-  const showSelectionSidebar = !contextMenuPanel
-    && !selectionSidebarDismissed
-    && editing
-    && !projectReadOnly
-    && (hasSelectedContent || regionBox !== null);
+  // The column belongs to the edit layout, not to the selection: it stays
+  // mounted for the whole edit session and only the user expands or collapses
+  // it, the way the workspace column answers to the activity bar. Mounting it
+  // per selection resized the viewport -- and with it the canvas -- on every
+  // pick, delete and deselect.
+  // 中文：右侧栏在编辑期间常驻，只由用户手动展开/收起；选中、删除或取消选择都不再改变视口宽度。
+  const selectionSidebarAvailable = !contextMenuPanel && editing && !projectReadOnly;
+  const showSelectionSidebar = selectionSidebarAvailable && selectionSidebarOpen;
+  const selectionSidebarCount = selectedActors.length || (hasSelectedContent ? 1 : 0);
   const editorMenuProps = {
     editing: true as const,
     details: selectedPrefabInstanceObject ? <PrefabInstanceObjectDetail
@@ -7731,8 +7711,9 @@ export function App() {
         </div>
       </div>
       {/* The editor's own right-hand column. It is not the workspace sidebar:
-          it opens for a selection (or a right click) and closes without
-          touching whichever panel the activity bar is showing. */}
+          it is expanded and collapsed by hand, independently of whichever
+          panel the activity bar is showing, and collapsed it leaves a rail so
+          the viewport keeps the same width either way of a selection. */}
       {showSelectionSidebar ? <aside
         className="selection-sidebar"
         style={{ width: selectionSidebarWidth }}
@@ -7744,19 +7725,38 @@ export function App() {
           <button
             type="button"
             className="icon-button"
-            title="关闭"
-            aria-label="关闭选中内容面板"
-            onClick={() => { setSelectionSidebarDismissed(true); closeEditMenu(); }}
-          ><X size={14} aria-hidden="true" /></button>
+            title="收起"
+            aria-label="收起选中内容面板"
+            aria-expanded
+            onClick={() => { setSelectionSidebarOpen(false); closeEditMenu(); }}
+          ><PanelRightClose size={14} aria-hidden="true" /></button>
         </header>
-        <div className="selection-sidebar-body"><EditMenu {...editorMenuProps} docked /></div>
+        <div className="selection-sidebar-body"><EditMenu
+          {...editorMenuProps}
+          details={editorMenuProps.details ?? (editorMenuProps.regionBox
+            ? undefined
+            : <div className="inspector-empty">未选中内容。点击或框选方块后在这里查看和编辑属性。</div>)}
+          docked
+        /></div>
         <PanelResizer
           panelRef={selectionSidebarRef}
           edge="start"
           width={selectionSidebarWidth}
-          onWidthChange={(width) => setSelectionSidebarWidth(Math.min(520, Math.max(240, width)))}
+          onWidthChange={setSelectionSidebarWidth}
         />
-      </aside> : null}
+      </aside> : selectionSidebarAvailable ? <nav className="selection-sidebar-rail" aria-label="选中内容面板">
+        <button
+          type="button"
+          className="activity-button"
+          title={selectionSidebarCount ? `展开选中内容（已选 ${selectionSidebarCount} 个）` : "展开选中内容"}
+          aria-label={selectionSidebarCount ? `展开选中内容面板（已选 ${selectionSidebarCount} 个）` : "展开选中内容面板"}
+          aria-expanded={false}
+          onClick={() => setSelectionSidebarOpen(true)}
+        >
+          <PanelRightOpen size={19} aria-hidden="true" />
+          {selectionSidebarCount ? <span className="activity-badge">{selectionSidebarCount}</span> : null}
+        </button>
+      </nav> : null}
     </div>
     <StatusBar phase={phase} metrics={metrics} edit={hoverReadout} project={projectStatus}>
       {workspaceOpen && panelView === "edit" && (currentMap !== null || prefabEditSession !== null) ? <HistoryPanel

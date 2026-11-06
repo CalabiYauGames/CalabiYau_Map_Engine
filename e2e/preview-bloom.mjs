@@ -342,9 +342,9 @@ async function main() {
     await bloomToggle.setChecked(false);
     await closeSettings();
 
-    await page.locator('.activity-button[aria-label*="编辑器"]').click();
-    await page.waitForTimeout(500);
-    await page.locator('.workspace-panel button:has-text("进入编辑")').click();
+    const editMode = page.locator('.top-toolbar button[title^="编辑模式"]');
+    if (!(await editMode.getAttribute("class"))?.includes("is-active")) await editMode.click();
+    await page.locator('.workspace-panel[aria-label="世界编辑器"]').waitFor();
     await page.waitForTimeout(900);
     await page.locator('.top-toolbar .tool-button[aria-label^="放置"]').click();
     await page.waitForTimeout(300);
@@ -490,8 +490,10 @@ async function main() {
     await page.waitForTimeout(700);
     if (Number(await scaleFields.nth(1).inputValue()) !== 0) failures.push("scale editor did not retain zero");
     if (!((await details.textContent()) ?? "").includes("缩放为 0")) failures.push("selection details did not report the zero scale");
+    // The selection column is resident while editing, so Escape empties it
+    // rather than removing it: wait for the inspector, not the panel, to go.
     await page.keyboard.press("Escape");
-    await details.waitFor({ state: "hidden", timeout: 5_000 });
+    await scaleFields.first().waitFor({ state: "detached", timeout: 5_000 });
 
     // Exercise the exact full-screen chain from the report: game picture plus
     // six-level bloom, not browser fullscreen.

@@ -88,8 +88,12 @@ input, textarea, .mono, .inspector-section dd, .settings-facts dd { user-select:
 .activity-spacer { flex: 1; min-height: 8px; }
 .workspace-panel { position: relative; display: flex; grid-column: 2; flex-direction: column; min-width: 0; min-height: 0; border-right: 1px solid #303941; background: #171d22; }
 /* The selection editor's own column, at the viewport's right edge. It is not the
-   workspace sidebar: it exists while something is selected (or the viewport
-   asked for it) and answers to the editor, not to the file browser. */
+   workspace sidebar, but it is toggled the same way: it stays in the layout for
+   the whole edit session and only the user expands or collapses it. Collapsed,
+   it is a rail as narrow as the activity bar, so a selection coming or going
+   never changes the viewport's width. */
+.selection-sidebar-rail { display: flex; grid-column: 4; flex-direction: column; align-items: center; padding: 5px 0; border-left: 1px solid #303941; background: #13191d; }
+.selection-sidebar-rail .activity-button { padding-right: 0; padding-left: 2px; border-right: 2px solid transparent; border-left: 0; }
 .selection-sidebar { position: relative; display: flex; grid-column: 4; flex-direction: column; min-width: 0; min-height: 0; border-left: 1px solid #303941; background: #171d22; }
 .selection-sidebar-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 40px; padding: 0 6px 0 14px; border-bottom: 1px solid #303941; }
 .selection-sidebar-head h2 { margin: 0; color: #87cfc5; font-size: 11px; font-weight: 700; text-transform: uppercase; }
@@ -1185,6 +1189,7 @@ kbd { display: inline-block; min-width: 18px; padding: 1px 5px; border: 1px soli
   .workspace-drawer-scrim { position: absolute; z-index: 5; top: 0; right: 0; bottom: 0; left: 46px; display: block; padding: 0; border: 0; background: rgb(3 7 9 / 46%); cursor: pointer; }
   .workspace-panel { position: absolute; z-index: 6; top: 8px; bottom: 8px; left: 54px; grid-column: 1 / -1; width: min(320px, calc(100% - 62px)) !important; border: 1px solid #3e4d54; box-shadow: 0 10px 28px rgb(0 0 0 / 34%); }
   .selection-sidebar { position: absolute; z-index: 6; top: 8px; right: 8px; bottom: 8px; width: min(320px, calc(100% - 62px)) !important; border: 1px solid #3e4d54; border-radius: 6px; box-shadow: 0 10px 28px rgb(0 0 0 / 34%); }
+  .selection-sidebar-rail { position: absolute; z-index: 4; top: 44px; right: 8px; padding: 0; border: 1px solid #3e4d54; border-radius: 6px; box-shadow: 0 6px 18px rgb(0 0 0 / 30%); }
   .workspace-resizer { display: none; }
   .workspace-entry-close { opacity: 1; }
   .viewport-wrap { grid-column: 2; }
