@@ -75,6 +75,11 @@ interface EditorMenuProps extends MenuBaseProps {
   onPlaceBrushPolicy(policy: PlaceBrushPolicy): void;
   onRegionBox(box: CellBox | null, face?: RegionFace | null): void;
   onRegionApply(action: RegionAction): void;
+  /**
+   * Whether zero-thickness glass is being drawn. The 空气墙 block is offered
+   * only then, and only with 放置 armed: the walls it builds are that glass.
+   */
+  zeroScaleGlassVisible?: boolean;
   airWallDisabled?: boolean;
   onAirWallPreview?(faces: AirWallFaces | null, refreshKey?: string): void;
   onAirWallConfirm?(faces: AirWallFaces): void;
@@ -210,6 +215,7 @@ export function EditMenu(props: EditMenuProps) {
         grid={props.grid}
         onBox={props.onRegionBox}
         onApply={props.onRegionApply}
+        showAirWall={props.zeroScaleGlassVisible === true && props.tool === "place"}
         onAirWallPreview={props.onAirWallPreview}
         onAirWallConfirm={props.onAirWallConfirm}
         airWallDisabled={props.airWallDisabled}

@@ -7516,6 +7516,7 @@ export function App() {
       applyRegion("air-wall", undefined, faces);
       closeEditMenu();
     },
+    zeroScaleGlassVisible,
     airWallDisabled: !itemCatalog?.byId.has(63),
     onCopy: () => copySelection(),
     onCut: cutSelection,

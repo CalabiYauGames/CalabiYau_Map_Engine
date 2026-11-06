@@ -513,6 +513,8 @@ export class SceneController {
   private bloom = DEFAULT_SETTINGS.bloom;
   private actorsVisible = true;
   private navmeshVisible = false;
+  /** Remembered so every rebuilt overlay starts out drawing glass the way the toolbar says. */
+  private zeroScaleGlassVisible = false;
   /** Standalone Prefab editing keeps the shared renderer but hides map layers. */
   private prefabStageActive = false;
   /** Kept so a renderer swap can re-apply filtering to the same textures. */
@@ -1213,6 +1215,7 @@ export class SceneController {
       textures,
       catalog,
     });
+    this.overlay.setZeroScaleGlassVisible(this.zeroScaleGlassVisible);
     this.overlay.setVisible(this.actorsVisible);
     this.overlaySession = null;
     this.overlayRevisions = { actors: 0, selection: 0, links: 0, header: 0 };
@@ -1277,6 +1280,7 @@ export class SceneController {
       catalog,
     });
     for (const actor of this.sourceGlassActors) this.overlay.upsert(actor);
+    this.overlay.setZeroScaleGlassVisible(this.zeroScaleGlassVisible);
     this.overlay.setVisible(this.actorsVisible);
     this.overlaySession = null;
     this.overlayRevisions = { actors: 0, selection: 0, links: 0, header: 0 };
@@ -3182,6 +3186,7 @@ export class SceneController {
     this.navmesh.setVisible(value && !this.prefabStageActive);
   }
   setZeroScaleGlassVisible(value: boolean): void {
+    this.zeroScaleGlassVisible = value;
     this.overlay?.setZeroScaleGlassVisible(value);
     this.invalidation.invalidateGeometry();
   }

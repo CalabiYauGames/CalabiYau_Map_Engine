@@ -73,15 +73,11 @@ function button(holder: HTMLElement, label: string): HTMLButtonElement {
   return found;
 }
 
-function mountEditMenu(
-  tool: "place" | "paint" | "erase",
+function editMenuProps(
+  tool: "place" | "paint" | "erase" | "select",
   overrides: Partial<Parameters<typeof EditMenu>[0]> = {},
-) {
-  const holder = document.createElement("div");
-  document.body.append(holder);
-  const root = createRoot(holder);
-  roots.push(root);
-  act(() => root.render(createElement(EditMenu, {
+): Parameters<typeof EditMenu>[0] {
+  return {
     editing: true,
     x: 20,
     y: 20,
@@ -117,8 +113,34 @@ function mountEditMenu(
     onClearClipboard: vi.fn(),
     onClose: vi.fn(),
     ...overrides,
-  })));
+  } as Parameters<typeof EditMenu>[0];
+}
+
+function mountEditMenu(
+  tool: "place" | "paint" | "erase" | "select",
+  overrides: Partial<Parameters<typeof EditMenu>[0]> = {},
+) {
+  const holder = document.createElement("div");
+  document.body.append(holder);
+  const root = createRoot(holder);
+  roots.push(root);
+  act(() => root.render(createElement(EditMenu, editMenuProps(tool, overrides))));
   return holder;
+}
+
+function mountEditMenuRoot(
+  tool: "place" | "paint" | "erase" | "select",
+  overrides: Partial<Parameters<typeof EditMenu>[0]> = {},
+) {
+  const holder = document.createElement("div");
+  document.body.append(holder);
+  const root = createRoot(holder);
+  roots.push(root);
+  const render = (next: Partial<Parameters<typeof EditMenu>[0]>): void => {
+    act(() => root.render(createElement(EditMenu, editMenuProps(tool, { ...overrides, ...next }))));
+  };
+  render({});
+  return { holder, render };
 }
 
 function textButton(holder: HTMLElement, label: string): HTMLButtonElement {
@@ -623,5 +645,39 @@ describe("docked panel", () => {
     expect(menu?.style.left).toBe("");
     expect(menu?.style.top).toBe("");
     expect(menu?.textContent).toContain("笔刷");
+  });
+});
+
+describe("air wall block", () => {
+  const regionBox = { min: [2, 2, 1] as [number, number, number], max: [5, 5, 4] as [number, number, number] };
+
+  it("appears in the floating and docked panels only with zero-thickness glass shown and 放置 armed", () => {
+    for (const docked of [false, true]) {
+      expect(mountEditMenu("place", { docked, regionBox, zeroScaleGlassVisible: true }).textContent).toContain("空气墙");
+      expect(mountEditMenu("place", { docked, regionBox, zeroScaleGlassVisible: false }).textContent).not.toContain("空气墙");
+      expect(mountEditMenu("place", { docked, regionBox }).textContent).not.toContain("空气墙");
+      for (const tool of ["paint", "erase", "select"] as const) {
+        const holder = mountEditMenu(tool, { docked, regionBox, zeroScaleGlassVisible: true });
+        expect(holder.textContent).toContain("选区");
+        expect(holder.textContent).not.toContain("空气墙");
+      }
+    }
+  });
+
+  it("takes a running preview down when the glass is switched off", () => {
+    const onAirWallPreview = vi.fn();
+    const { holder, render } = mountEditMenuRoot("place", { regionBox, zeroScaleGlassVisible: true, onAirWallPreview });
+    act(() => textButton(holder, "预览").click());
+    expect(onAirWallPreview).toHaveBeenLastCalledWith(expect.any(Array));
+    render({ zeroScaleGlassVisible: false });
+    expect(holder.textContent).not.toContain("空气墙");
+    expect(onAirWallPreview).toHaveBeenLastCalledWith(null);
+  });
+
+  it("does not clear a preview it never started", () => {
+    const onAirWallPreview = vi.fn();
+    const { render } = mountEditMenuRoot("place", { regionBox, zeroScaleGlassVisible: true, onAirWallPreview });
+    render({ zeroScaleGlassVisible: false });
+    expect(onAirWallPreview).not.toHaveBeenCalled();
   });
 });

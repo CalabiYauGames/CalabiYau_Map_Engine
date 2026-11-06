@@ -272,7 +272,7 @@ export function TopToolbar(props: TopToolbarProps) {
         <ToolButton title="NavMesh" active={props.navmeshVisible} disabled={!props.navmeshAvailable || props.prefabEditing} onClick={props.onToggleNavmesh}><Navigation size={17} /></ToolButton>
         <ToolButton title="网格" active={props.gridVisible} onClick={props.onToggleGrid}><Grid3X3 size={17} /></ToolButton>
         <ToolButton title="Actor 占位对象" active={props.actorsVisible} onClick={props.onToggleActors}><Box size={17} /></ToolButton>
-        <ToolButton title="显示零厚度玻璃柱" active={props.zeroScaleGlassVisible !== false} onClick={() => props.onToggleZeroScaleGlass?.()}><PanelsTopLeft size={17} /></ToolButton>
+        <ToolButton title="显示零厚度玻璃柱" active={props.zeroScaleGlassVisible === true} pressed={props.zeroScaleGlassVisible === true} onClick={() => props.onToggleZeroScaleGlass?.()}><PanelsTopLeft size={17} /></ToolButton>
       </div>
       {/* Editing sits in its own group next to the scene toggles rather than by
           the file commands: what it changes is what a click in the viewport

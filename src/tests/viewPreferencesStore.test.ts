@@ -19,7 +19,7 @@ describe("view preferences", () => {
     module.useViewPreferencesStore.getState().setGridVisible(true);
 
     expect(JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "null")).toEqual({
-      state: { gridVisible: true, showShortcutHints: true },
+      state: { gridVisible: true, zeroScaleGlassVisible: false, showShortcutHints: true },
       version: 1,
     });
 
@@ -73,5 +73,35 @@ describe("view preferences", () => {
     vi.resetModules();
     module = await import("../state/viewPreferencesStore");
     expect(module.useViewPreferencesStore.getState().showShortcutHints).toBe(true);
+  });
+
+  it("starts with zero-thickness glass hidden and restores either saved choice", async () => {
+    let module = await import("../state/viewPreferencesStore");
+    expect(module.useViewPreferencesStore.getState().zeroScaleGlassVisible).toBe(false);
+    module.useViewPreferencesStore.getState().setZeroScaleGlassVisible(true);
+    expect(JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "null").state.zeroScaleGlassVisible).toBe(true);
+
+    vi.resetModules();
+    module = await import("../state/viewPreferencesStore");
+    expect(module.useViewPreferencesStore.getState().zeroScaleGlassVisible).toBe(true);
+    module.useViewPreferencesStore.getState().setZeroScaleGlassVisible(false);
+
+    vi.resetModules();
+    module = await import("../state/viewPreferencesStore");
+    expect(module.useViewPreferencesStore.getState().zeroScaleGlassVisible).toBe(false);
+  });
+
+  it("treats a missing or invalid saved glass choice as hidden", async () => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({
+      state: { gridVisible: true, zeroScaleGlassVisible: "yes" },
+      version: 1,
+    }));
+    let module = await import("../state/viewPreferencesStore");
+    expect(module.useViewPreferencesStore.getState().zeroScaleGlassVisible).toBe(false);
+
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ state: { gridVisible: true }, version: 1 }));
+    vi.resetModules();
+    module = await import("../state/viewPreferencesStore");
+    expect(module.useViewPreferencesStore.getState().zeroScaleGlassVisible).toBe(false);
   });
 });
