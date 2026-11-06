@@ -40,22 +40,24 @@ import {
  * operations a user repeats hundreds of times, and holding a chord for each is
  * what makes an editor tiring.
  *
- * The transformer is the odd one out and deliberately last: it does not change
- * what a click *creates*, it puts handles on what is already selected. It earns
- * a place beside the other four because it is the one mode in which a drag in
- * the viewport means "move this exactly", which is not a thing any of the other
- * four can be asked for.
+ * The transformer is the odd one out: it does not change what a click
+ * *creates*, it puts handles on what is already selected. It earns a place
+ * beside the other four because it is the one mode in which a drag in the
+ * viewport means "move this exactly", which is not a thing any of the other
+ * four can be asked for. It sits third, straight after the two tools that make
+ * a selection, because adjusting what was just picked or placed is the step
+ * that most often follows them; 涂装 and 删除 come after it.
  */
-// 中文：点击工具（选择/放置/涂装/删除/变换/连接）。
+// 中文：点击工具（选择/放置/变换/涂装/删除/连接）。
 export type EditTool = "select" | "place" | "paint" | "erase" | "transform" | "connect";
 
 // 中文：工具列表及各自的快捷键，供工具栏与快捷键绑定使用。
 export const EDIT_TOOLS: readonly { id: EditTool; label: string; key: string }[] = [
   { id: "select", label: "选择", key: "1" },
   { id: "place", label: "放置", key: "2" },
-  { id: "paint", label: "涂装", key: "3" },
-  { id: "erase", label: "删除", key: "4" },
-  { id: "transform", label: "变换器", key: "5" },
+  { id: "transform", label: "变换器", key: "3" },
+  { id: "paint", label: "涂装", key: "4" },
+  { id: "erase", label: "删除", key: "5" },
   { id: "connect", label: "连接", key: "6" },
 ];
 

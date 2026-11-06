@@ -63,6 +63,31 @@ describe("custom shortcut bindings", () => {
     expect(migrateShortcutState(legacy, 3)).toBe(legacy);
   });
 
+  it("moves untouched 3/4/5 tool keys to the 变换器-third order", () => {
+    const digit = (n: number) => [{ code: `Digit${n}`, primary: false, alt: false, shift: false }];
+    const legacy = {
+      bindings: {
+        ...DEFAULT_SHORTCUT_BINDINGS,
+        "tool-paint": digit(3),
+        "tool-erase": digit(4),
+        "tool-transform": digit(5),
+      },
+    };
+    const migrated = migrateShortcutState(legacy, 3) as typeof legacy;
+    expect(migrated.bindings["tool-transform"]).toEqual(digit(3));
+    expect(migrated.bindings["tool-paint"]).toEqual(digit(4));
+    expect(migrated.bindings["tool-erase"]).toEqual(digit(5));
+
+    // A key the user chose stays put, and a move that would collide with it is skipped.
+    const custom = { bindings: { ...legacy.bindings, "tool-erase": digit(3) } };
+    const kept = migrateShortcutState({ bindings: { ...legacy.bindings, "tool-paint": digit(9) } }, 3) as typeof legacy;
+    expect(kept.bindings["tool-paint"]).toEqual(digit(9));
+    expect(kept.bindings["tool-transform"]).toEqual(digit(3));
+    expect(kept.bindings["tool-erase"]).toEqual(digit(5));
+    expect(migrateShortcutState(custom, 3)).toBe(custom);
+    expect(migrateShortcutState(legacy, 4)).toBe(legacy);
+  });
+
   it("keeps legacy custom F1, G, and V bindings ahead of newly introduced defaults", () => {
     const legacy = {
       bindings: {
