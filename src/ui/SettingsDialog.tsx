@@ -752,7 +752,7 @@ export function SettingsDialog(props: SettingsDialogProps) {
   if (!open) return null;
 
   return (
-    <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (isPrimaryButton(event)) onClose(); }}>
+    <div className="modal-backdrop settings-backdrop" role="presentation" onMouseDown={(event) => { if (isPrimaryButton(event)) onClose(); }}>
       <section className="settings-dialog" role="dialog" aria-modal="true" aria-label="设置" onMouseDown={(event) => event.stopPropagation()}>
         <header className="dialog-header">
           <div><h2>设置</h2></div>

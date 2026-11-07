@@ -139,7 +139,7 @@ import { ErrorState } from "./ui/ErrorState";
 import { ActorInspector } from "./ui/Inspector";
 import { KeyboardHelpDialog } from "./ui/KeyboardHelpDialog";
 import { PanelResizer } from "./ui/PanelResizer";
-import { useInputInterfaceMode } from "./ui/inputInterface";
+import { currentInputInterfaceMode, useInputInterfaceMode } from "./ui/inputInterface";
 import { installKeyboardLock, viewportKeyboardBlocked } from "./ui/keyboardGuards";
 import { LoadingState } from "./ui/LoadingState";
 import { MapTabs } from "./ui/MapTabs";
@@ -2347,14 +2347,19 @@ export function App() {
 
   useEffect(() => {
     const narrowViewport = window.matchMedia("(max-width: 900px)");
+    const shortViewport = window.matchMedia("(max-height: 520px)");
     const closePanelsForNarrowViewport = () => {
-      if (!narrowViewport.matches) return;
+      if (!narrowViewport.matches && !(shortViewport.matches && currentInputInterfaceMode() === "touch")) return;
       setWorkspaceOpen(false);
       useWorkspaceStore.getState().setSelectionPanelOpen(false);
     };
     closePanelsForNarrowViewport();
     narrowViewport.addEventListener("change", closePanelsForNarrowViewport);
-    return () => narrowViewport.removeEventListener("change", closePanelsForNarrowViewport);
+    shortViewport.addEventListener("change", closePanelsForNarrowViewport);
+    return () => {
+      narrowViewport.removeEventListener("change", closePanelsForNarrowViewport);
+      shortViewport.removeEventListener("change", closePanelsForNarrowViewport);
+    };
   }, [setWorkspaceOpen]);
 
   /** Remember which file the open map can be written back to, if any. */
@@ -7881,7 +7886,7 @@ export function App() {
       </nav> : null}
     </div>
     <StatusBar phase={phase} metrics={metrics} edit={hoverReadout} project={projectStatus}>
-      {workspaceOpen && panelView === "edit" && (currentMap !== null || prefabEditSession !== null) ? <HistoryPanel
+      {(editing || (workspaceOpen && panelView === "edit")) && (currentMap !== null || prefabEditSession !== null) ? <HistoryPanel
         timeline={visibleHistory.timeline}
         cursor={visibleHistory.cursor}
         disabled={projectReadOnly || visibleHistory.requiresCoordinatedTraversal

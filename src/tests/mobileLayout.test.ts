@@ -25,7 +25,9 @@ describe("mobile workspace layout", () => {
 
   it("turns the side panel into a bounded drawer at phone-landscape widths", () => {
     expect(APP).toContain('matchMedia("(max-width: 900px)")');
+    expect(APP).toContain('shortViewport.matches && currentInputInterfaceMode() === "touch"');
     expect(APP).toContain('className="workspace-drawer-scrim"');
+    expect(APP).toContain('(editing || (workspaceOpen && panelView === "edit")) && (currentMap !== null || prefabEditSession !== null) ? <HistoryPanel');
     const compact = CSS.slice(CSS.indexOf("@media (max-width: 900px)"));
     expect(cssRule(compact, ".workspace")).toContain("grid-template-columns: 46px minmax(0, 1fr)");
     expect(cssRule(compact, ".workspace-panel")).toContain("calc(100% - 62px)");
@@ -79,12 +81,18 @@ describe("mobile workspace layout", () => {
       .toContain("grid-template-columns: minmax(0, 1fr)");
   });
 
-  it("keeps touch-mode command targets at least 44 pixels without widening hybrid PCs", () => {
+  it("uses compact phone targets while retaining larger touch targets on wider screens", () => {
     expect(CSS).not.toContain("@media (pointer: coarse)");
     expect(CSS).not.toContain("(any-pointer: coarse)");
     const button = cssRule(CSS, '.app-shell[data-input-mode="touch"] button');
-    expect(button).toContain("min-width: 44px !important");
-    expect(button).toContain("min-height: 44px !important");
-    expect(CSS).toContain('.app-shell[data-input-mode="touch"] .shortcut-reset-button { min-width: 44px; min-height: 44px; }');
+    expect(button).toContain("min-width: var(--touch-target-size) !important");
+    expect(button).toContain("min-height: var(--touch-target-size) !important");
+    expect(cssRule(CSS, '.app-shell[data-input-mode="touch"]')).toContain("--touch-target-size: 44px");
+    const phone = CSS.slice(CSS.indexOf("/* Phone chrome"));
+    expect(cssRule(phone, '.app-shell[data-input-mode="touch"]')).toContain("--touch-target-size: 36px");
+    expect(phone).toContain("@media (max-width: 900px), (max-height: 520px)");
+    expect(cssRule(phone, '.app-shell[data-input-mode="touch"] .map-tabs')).toContain("height: 32px");
+    expect(cssRule(phone, '.app-shell[data-input-mode="touch"] .map-tab-close')).toContain("min-height: 28px !important");
+    expect(cssRule(CSS, '.app-shell[data-input-mode="touch"] .editor-history-summary')).toContain("min-height: 0 !important");
   });
 });
