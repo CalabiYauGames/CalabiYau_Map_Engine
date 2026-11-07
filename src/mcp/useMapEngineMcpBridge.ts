@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import { McpBridgeClient, type McpCommandAdapter } from "./client";
+import { randomUuid } from "../api/randomUuid";
 import { useMcpStore } from "../state/mcpStore";
 
 const MCP_SESSION_KEY = "map-engine.mcp.tab-session-id";
@@ -15,7 +16,7 @@ export function useMapEngineMcpBridge(adapter: McpCommandAdapter): void {
     if (stored) {
       tabSessionId = stored;
     } else {
-      tabSessionId = crypto.randomUUID();
+      tabSessionId = randomUuid();
       localStorage.setItem(MCP_SESSION_KEY, tabSessionId);
     }
     

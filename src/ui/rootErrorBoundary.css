@@ -1,0 +1,39 @@
+.root-error {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+  max-width: 640px;
+  height: 100%;
+  margin: 0 auto;
+  padding: 32px 20px;
+  overflow: auto;
+  color: #dce5e7;
+  user-select: text;
+}
+
+.root-error h1 {
+  margin: 0;
+  font-size: 18px;
+}
+
+.root-error p {
+  margin: 0;
+  color: #a9b9bc;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.root-error pre {
+  box-sizing: border-box;
+  width: 100%;
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid #3b494f;
+  border-radius: 4px;
+  background: #141d22;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}

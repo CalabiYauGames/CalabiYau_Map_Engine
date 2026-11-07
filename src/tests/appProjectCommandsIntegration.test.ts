@@ -692,7 +692,7 @@ describe("App UGCP import integration", () => {
   it("tries reject first, then exposes mutually exclusive Replace, Fork, and Cancel paths", () => {
     expect(importFlow.match(/attempt\("reject"\)/g)).toHaveLength(1);
     expect(importFlow.match(/attempt\("replace"\)/g)).toHaveLength(1);
-    expect(importFlow.match(/attempt\("fork", crypto\.randomUUID\(\)\)/g)).toHaveLength(1);
+    expect(importFlow.match(/attempt\("fork", randomUuid\(\)\)/g)).toHaveLength(1);
     expectInOrder(importFlow, [
       'committed = await attempt("reject")',
       'caught.code !== "LINEAGE_CONTENT_CONFLICT"',
@@ -701,7 +701,7 @@ describe("App UGCP import integration", () => {
       'committed = await attempt("replace")',
       'title: "改为独立副本导入？"',
       "if (!fork || projectSessionRef.current !== session || session.model !== domain) return",
-      'committed = await attempt("fork", crypto.randomUUID())',
+      'committed = await attempt("fork", randomUuid())',
       "recordProjectExchangeHistory(",
       "publishProjectSession(session)",
     ]);
@@ -716,7 +716,7 @@ describe("App UGCP import integration", () => {
       /if \(replace\) \{[\s\S]*?attempt\("replace"\);[\s\S]*?\} else \{[\s\S]*?askConfirm\(/,
     );
     expect(conflictHandling).toMatch(
-      /if \(!fork \|\|[\s\S]*?\) return;[\s\S]*?attempt\("fork", crypto\.randomUUID\(\)\);/,
+      /if \(!fork \|\|[\s\S]*?\) return;[\s\S]*?attempt\("fork", randomUuid\(\)\);/,
     );
   });
 });

@@ -9,6 +9,7 @@ import { loadItemCatalog, type ItemLookup } from "./api/loadItemCatalog";
 import { loadMeshLibrary, type MeshLibrary } from "./api/loadMeshLibrary";
 import { loadTextureLibrary, type TextureLibrary } from "./api/loadTextureLibrary";
 import { sha256Hex } from "./api/sha256";
+import { randomUuid } from "./api/randomUuid";
 import { createMapEngineAdapter, MapEngineAdapterError } from "./mcp/adapter";
 import { useMapEngineMcpBridge } from "./mcp/useMapEngineMcpBridge";
 import type { ImportedMap, ItemCatalogEntry, MapLinks, MapSource, SourceListResponse } from "./api/contracts";
@@ -3360,7 +3361,7 @@ export function App() {
       // project Save uses. The expensive baseline work above remains in memory;
       // no viewport or workspace state changes until this write is confirmed.
       const snapshotRevision = authoringRevision(session);
-      const commitId = crypto.randomUUID();
+      const commitId = randomUuid();
       const versions = buildVersionManifest(session.release);
       setPhase("saving-project");
       const candidate = await encodeCugcProject(model, [], baseline, {
@@ -6349,7 +6350,7 @@ export function App() {
               cancelLabel: "取消导入",
             });
             if (!fork || projectSessionRef.current !== session || session.model !== domain) return;
-            committed = await attempt("fork", crypto.randomUUID());
+            committed = await attempt("fork", randomUuid());
           }
         }
         if (projectSessionRef.current !== session || session.model !== domain
@@ -6608,7 +6609,7 @@ export function App() {
     const livePlan = model.plan(useViewerStore.getState().itemCatalog?.itemParams);
     const editPlanChain = Object.freeze([...session.baseEditPlanChain, livePlan]);
     const snapshotRevision = authoringRevision(session);
-    const commitId = crypto.randomUUID();
+    const commitId = randomUuid();
     const versions = buildVersionManifest(session.release);
     const payloadOptions = {
       persistedRevision: snapshotRevision,

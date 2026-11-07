@@ -14,6 +14,7 @@ import {
   ueRotationToQuaternion,
   type Vector3,
 } from "../editor/transform";
+import { randomUuid as uuidV4 } from "../api/randomUuid";
 import { isBase64Bytes } from "./base64";
 import { isLinearRgb, linearRgb } from "../editor/linearColor";
 import { CUGC_SCHEMA_VERSION } from "./versionRegistry";
@@ -31,15 +32,10 @@ export type { NativeBaselineDescriptor, NativeBaselineSource } from "./nativeBas
 export type ProjectEntityId = string;
 export type IdFactory = () => ProjectEntityId;
 
-export const randomUuid: IdFactory = () => {
-  if (!globalThis.crypto?.randomUUID) {
-    throw new ProjectDomainError("PROJECT_ID_FACTORY_UNAVAILABLE", "crypto.randomUUID is unavailable");
-  }
-  return globalThis.crypto.randomUUID();
-};
+// 中文：也能在局域网 HTTP（非安全上下文）下生成 id。
+export const randomUuid: IdFactory = uuidV4;
 
 export type ProjectDomainErrorCode =
-  | "PROJECT_ID_FACTORY_UNAVAILABLE"
   | "PROJECT_DUPLICATE_ID"
   | "PROJECT_ENTITY_NOT_FOUND"
   | "PROJECT_INVALID_INPUT"
