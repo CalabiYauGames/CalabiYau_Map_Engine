@@ -110,7 +110,9 @@ import { editorRenderStateChanged, editorUiRevision } from "./state/editorSubscr
 import { useMapSettingsStore } from "./state/mapSettingsStore";
 import { usePaintBlockStore } from "./state/paintBlockStore";
 import { useSettingsStore } from "./state/settingsStore";
-import { shortcutMatches, useShortcutStore, type ShortcutCommandId } from "./state/shortcutStore";
+import { shortcutMatches, useShortcutStore, type ShortcutBindings, type ShortcutCommandId } from "./state/shortcutStore";
+import { shouldShowVirtualControls, useVirtualControlsStore } from "./state/virtualControlsStore";
+import { useVirtualInputStore, virtualModifierLatches } from "./state/virtualInputStore";
 import { useViewPreferencesStore } from "./state/viewPreferencesStore";
 import {
   resolveTemporaryHidden,
@@ -134,18 +136,21 @@ import { TransformToggle } from "./ui/editor/TransformToggle";
 import { SelectionInspector } from "./ui/editor/SelectionInspector";
 import { ConfirmDialog } from "./ui/ConfirmDialog";
 import { ContextShortcutHints } from "./ui/ContextShortcutHints";
+import { VirtualControls } from "./ui/virtual/VirtualControls";
+import { virtualCommandEvent, type EditorCommandEvent } from "./ui/virtual/virtualCommandEvent";
+import type { VirtualControlsActions, VirtualControlsContext } from "./ui/virtual/virtualControlTypes";
 import { CreateProjectDialog, type CreateProjectLocation } from "./ui/CreateProjectDialog";
 import { ErrorState } from "./ui/ErrorState";
 import { ActorInspector } from "./ui/Inspector";
 import { KeyboardHelpDialog } from "./ui/KeyboardHelpDialog";
 import { PanelResizer } from "./ui/PanelResizer";
-import { currentInputInterfaceMode, useInputInterfaceMode } from "./ui/inputInterface";
-import { installKeyboardLock, viewportKeyboardBlocked } from "./ui/keyboardGuards";
+import { currentInputInterfaceMode, useDefaultInputInterfaceMode, useInputInterfaceMode } from "./ui/inputInterface";
+import { installKeyboardLock, modalOpen, viewportKeyboardBlocked } from "./ui/keyboardGuards";
 import { LoadingState } from "./ui/LoadingState";
 import { MapTabs } from "./ui/MapTabs";
 import { importMobileMapSourcesSequentially } from "./ui/mobileMapImport";
 import { MapSettingsDialog } from "./ui/MapSettingsDialog";
-import { MobileFullscreenGuide } from "./ui/MobileFullscreenGuide";
+import { isMobileDevice, MobileFullscreenGuide } from "./ui/MobileFullscreenGuide";
 import { OpenMapDialog } from "./ui/OpenMapDialog";
 import { SceneViewport } from "./ui/SceneViewport";
 import { SettingsDialog } from "./ui/SettingsDialog";
@@ -1334,6 +1339,8 @@ export function App() {
   const controllerRef = useRef<SceneController | null>(null);
   /** Physical hold key used to select one member instead of its owning Object. */
   const selectionDrillHeldCodeRef = useRef<string | null>(null);
+  /** The editor keyboard's command body, reachable by the touch overlay's buttons. */
+  const virtualEditorCommandRef = useRef<((event: EditorCommandEvent, command: ShortcutCommandId) => void) | null>(null);
   const loadAbortRef = useRef<AbortController | null>(null);
   const importAbortRef = useRef<AbortController | null>(null);
   const sourceBrowseAbortRef = useRef<AbortController | null>(null);
@@ -4772,7 +4779,7 @@ export function App() {
     if (modifiers.repeat) return;
     const prefabStage = prefabEditSessionRef.current;
     const projectSession = projectSessionRef.current;
-    const drillIntoObject = selectionDrillHeldCodeRef.current !== null;
+    const drillIntoObject = selectionDrillHeldCodeRef.current !== null || useVirtualInputStore.getState().drill;
     const selection = prefabStage
       ? prefabEditorSelectionForHit(prefabStage, id, { drillIntoObject })
       : projectSession?.model
@@ -7058,13 +7065,19 @@ export function App() {
    * than inside it: these are commands against the model, and the camera has no
    * business knowing about a model. Transform mode uses Q/E/R, outside the
    * camera's WASD + Space/LAlt movement set, so one press has one owner.
+   *
+   * The touch overlay's command buttons reach the very same body through
+   * `virtualEditorCommandRef`, with a stand-in event that carries no key and
+   * names its command exactly -- so every gate below (read-only, live drag,
+   * edit job, edit mode) applies to a finger just as it does to a key.
    */
   useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (viewportKeyboardBlocked(event.target)) return;
+    const runCommand = (
+      event: EditorCommandEvent,
+      matches: (command: ShortcutCommandId) => boolean,
+      bindings: ShortcutBindings,
+    ): void => {
       const editor = useEditorStore.getState();
-      const bindings = useShortcutStore.getState().bindings;
-      const matches = (command: ShortcutCommandId): boolean => shortcutMatches(event, command, bindings);
       if (projectSessionRef.current?.readOnlyReason) {
         if (EDIT_GESTURE_BLOCKED_COMMANDS.find((command) => matches(command))) event.preventDefault();
         cancelPrefabPlacement();
@@ -7283,8 +7296,20 @@ export function App() {
         else editor.mutate((model) => model.move(selection, moveDelta));
       }
     };
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (viewportKeyboardBlocked(event.target)) return;
+      const bindings = useShortcutStore.getState().bindings;
+      runCommand(event, (command) => shortcutMatches(event, command, bindings), bindings);
+    };
+    const runVirtualCommand = (event: EditorCommandEvent, command: ShortcutCommandId): void => {
+      runCommand(event, (candidate) => candidate === command, useShortcutStore.getState().bindings);
+    };
+    virtualEditorCommandRef.current = runVirtualCommand;
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      if (virtualEditorCommandRef.current === runVirtualCommand) virtualEditorCommandRef.current = null;
+    };
   }, [
     applyRegion, cancelPrefabPlacement, closePrefabStage, combinedCanRedo, combinedCanUndo, copyProjectPrefabInstance, copyRegion, copySelection, cutSelection,
     deleteProjectPrefabInstance, openSelectionParameters, openTowerModuleSettings, runHistory, saveEdits, saveUgcpPrefabDraft,
@@ -7529,10 +7554,79 @@ export function App() {
     liveRegionBox, pasting, pendingPair, pendingPrefabPlacement, prefabEditSession, prefabStageStructure,
     projectSession, selectedActor, selectedActors.length, shortcutBindings, inputInterfaceMode,
   ]);
+  /**
+   * The touch overlay: shown by the capability-only device default (or the
+   * user's explicit choice), never by the live input vocabulary -- a single
+   * stray key or mouse press on a tablet must not make the stick vanish
+   * under the thumb that is holding it. A desktop on "auto" never mounts it.
+   */
+  const virtualCapabilityMode = useDefaultInputInterfaceMode();
+  const virtualControlsMode = useVirtualControlsStore((state) => state.mode);
+  const virtualControlsShown = shouldShowVirtualControls(virtualControlsMode, virtualCapabilityMode, isMobileDevice());
+  const virtualLayoutEditing = useVirtualInputStore((state) => state.layoutEditing);
   const shortcutReference = useMemo(
-    () => shortcutSections(shortcutBindings, inputInterfaceMode),
-    [shortcutBindings, inputInterfaceMode],
+    () => shortcutSections(shortcutBindings, inputInterfaceMode, virtualControlsShown),
+    [shortcutBindings, inputInterfaceMode, virtualControlsShown],
   );
+  const virtualControlsContext = useMemo<VirtualControlsContext>(() => ({
+    hasScene: currentMap !== null || prefabEditSession !== null,
+    editing,
+    editable: editing && !projectReadOnly,
+    editJobActive,
+    canToggleEditing: currentMap !== null && !projectReadOnly && prefabEditSession === null,
+    tool: editTool,
+    selectionCount: selectedActors.length,
+    hasRegion: liveRegionBox !== null,
+    regionAvailable: !pasting && pendingPrefabPlacement === null && pendingPair === null && connecting === null,
+    dragActive: editDrag !== null,
+    awaitingRegionPoint: editDrag?.kind === "region" && editDrag.awaitingSecondPoint,
+    canUndo: !editJobActive && historyAvailable(editDrag) && combinedCanUndo,
+    canRedo: !editJobActive && historyAvailable(editDrag) && combinedCanRedo,
+    canPaste: clipboardStamp !== null,
+    towerAvailable: canOpenTowerModuleSettings,
+    menuAvailable: settings.selectionPanelTrigger === "context-menu",
+    selectionPanelAvailable: settings.selectionPanelTrigger !== "context-menu" && editing && !projectReadOnly,
+    // `viewer-focus` acts on the viewer pick alone, which edit mode retires. A
+    // pick of a placed actor or Prefab member has no record row, so the
+    // projected ids count as well as `selectedActor`.
+    canFocus: !editing && (selectedActor !== null || viewPickedIds.length > 0),
+  }), [
+    canOpenTowerModuleSettings, clipboardStamp, combinedCanRedo, combinedCanUndo, connecting, currentMap, editDrag,
+    editJobActive, editTool, editing, liveRegionBox, pasting, pendingPair, pendingPrefabPlacement, prefabEditSession,
+    projectReadOnly, selectedActor, selectedActors.length, settings.selectionPanelTrigger, viewPickedIds.length,
+  ]);
+  const virtualControlsActions = useMemo<VirtualControlsActions>(() => ({
+    runCommand: (command, { repeat }) => {
+      if (useVirtualInputStore.getState().layoutEditing) return;
+      // A modal dialog owns the page exactly as it owns the keyboard.
+      if (modalOpen()) return;
+      if (command === "help") {
+        setShortcutHelpOpen(true);
+        return;
+      }
+      // The same two listeners a key reaches, in the same order: the viewport
+      // registered its window listener first (live nudge, lift, home, focus),
+      // then the editor's command body runs with all of its own gates.
+      controllerRef.current?.runViewportCommand(command);
+      virtualEditorCommandRef.current?.(virtualCommandEvent(repeat, virtualModifierLatches()), command);
+    },
+    openMenu: (point) => openEditMenu(point),
+    openHelp: () => setShortcutHelpOpen(true),
+    toggleSelectionPanel: () => {
+      const workspace = useWorkspaceStore.getState();
+      workspace.setSelectionPanelOpen(!workspace.selectionPanelOpen);
+    },
+  }), [openEditMenu]);
+
+  /** The editor latches belong to an editing session, like a held key does. */
+  useEffect(() => {
+    if (!editing) useVirtualInputStore.getState().resetEditLatches();
+  }, [editing]);
+
+  /** The layout editor lives in the overlay; with no overlay it must not stay latched. */
+  useEffect(() => {
+    if (!virtualControlsShown && virtualLayoutEditing) useVirtualInputStore.getState().setLayoutEditing(false);
+  }, [virtualControlsShown, virtualLayoutEditing]);
 
   // The former right-click panel has two homes, chosen in 设置 → 编辑与保存:
   // the original click-anchored popup, or the editor's own right-hand column
@@ -7654,7 +7748,11 @@ export function App() {
     onClose: closeEditMenu,
   };
 
-  return <div className="app-shell" data-input-mode={inputInterfaceMode}>
+  return <div
+    className="app-shell"
+    data-input-mode={inputInterfaceMode}
+    data-virtual-controls={virtualControlsShown ? "on" : undefined}
+  >
     <TopToolbar
       phase={phase}
       hasScene={currentMap !== null || prefabEditSession !== null}
@@ -7797,8 +7895,14 @@ export function App() {
           onSave={prefabEditSession.kind === "ugcp-preview" ? saveUgcpPrefabDraft : undefined}
           onCancel={() => { void closePrefabStage(); }}
         /> : null}
-        <div className="viewport-stage">
+        <div className={virtualControlsShown ? "viewport-stage has-virtual-controls" : "viewport-stage"}>
           <SceneViewport controllerRef={controllerRef} callbacks={callbacks} />
+          {/* The layout editor needs no map: it is the overlay's own screen. */}
+          {virtualControlsShown ? <VirtualControls
+            host={controllerRef}
+            context={virtualControlsContext}
+            actions={virtualControlsActions}
+          /> : null}
           <MobileFullscreenGuide />
           <LoadingState phase={phase} onCancel={cancelActiveLoad} />
           {/* Only while the viewport really is empty: opening anything at all,
@@ -7834,7 +7938,9 @@ export function App() {
             onSnapping={(snapping) => withoutActiveGesture(() => setTransformSnapping(snapping))}
             onMoveStep={(step) => withoutActiveGesture(() => setTransformMoveStep(step))}
           /> : null}
-          <ContextShortcutHints items={shortcutHints} onOpen={openShortcutHelp} />
+          {/* The virtual pad covers the strip's corner and lists every command
+              itself (更多 → 操作说明), so the strip stands down beside it. */}
+          {virtualControlsShown ? null : <ContextShortcutHints items={shortcutHints} onOpen={openShortcutHelp} />}
         </div>
       </div>
       {/* The editor's own right-hand column. It is not the workspace sidebar:
@@ -7943,6 +8049,7 @@ export function App() {
       onClose={() => setMapSettingsOpen(false)}
     />
     <SettingsDialog
+      virtualLayoutEditable={virtualControlsShown}
       open={settingsOpen}
       settings={settings}
       activeGpu={activeGpu}

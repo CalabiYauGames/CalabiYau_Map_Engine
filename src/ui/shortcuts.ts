@@ -62,7 +62,24 @@ function commandPointerShortcut(
 const pointer = (id: string, keys: readonly string[], action: string, note?: string) => shortcut(id, keys, action, note);
 
 /** Touch-only reference. Keyboard commands stay available but are not advertised here. */
-function touchShortcutSections(): readonly ShortcutSection[] {
+function touchShortcutSections(virtualControls: boolean): readonly ShortcutSection[] {
+  // Only where the overlay is actually on screen: a hybrid laptop on 自动, or a
+  // phone with 虚拟按键 关闭, must not be told about controls it cannot see.
+  const virtual: readonly ShortcutSection[] = virtualControls ? [{
+    id: "touch-virtual",
+    title: "虚拟按键",
+    entries: [
+      pointer("virtual-move", ["移动摇杆"], "前后左右飞行，推得越远越快"),
+      pointer("virtual-look", ["视角触控板"], "转动与俯仰视角；按住摇杆或触控板时单指拖动画面也可转动视角"),
+      pointer("virtual-fly", ["上升 / 下降 / 加速"], "垂直飞行与加速"),
+      pointer("virtual-speed", ["速度 − / +"], "临时调整飞行速度"),
+      pointer("virtual-region", ["区域 + 单指拖动"], "框选区域；或轻触两次定出两角"),
+      pointer("virtual-latch", ["修饰键锁定"], "相当于按住修饰键：加选、切换选取、吸色、暂停吸附"),
+      pointer("virtual-nudge", ["微调"], "逐格移动选择；拖动区域时抬高或平移框角"),
+      pointer("virtual-more", ["更多"], "全部操作，以及自定义按键位置、大小与透明度", "设置 → 相机与操作 中可开关虚拟按键或编辑布局"),
+      pointer("viewer-look", ["单指拖动（浏览时）"], "转动视角"),
+    ],
+  }] : [];
   return [
     {
       id: "touch-view",
@@ -84,6 +101,7 @@ function touchShortcutSections(): readonly ShortcutSection[] {
         pointer("transform-drag", ["单指拖动手柄"], "移动、旋转或缩放选择"),
       ],
     },
+    ...virtual,
     {
       id: "touch-controls",
       title: "界面控件",
@@ -101,8 +119,9 @@ function touchShortcutSections(): readonly ShortcutSection[] {
 export function shortcutSections(
   bindings: ShortcutBindings,
   mode: InputInterfaceMode = "desktop",
+  virtualControls = false,
 ): readonly ShortcutSection[] {
-  if (mode === "touch") return touchShortcutSections();
+  if (mode === "touch") return touchShortcutSections(virtualControls);
   return [
     {
       id: "view",

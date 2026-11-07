@@ -46,9 +46,19 @@ const TEXT_ENTRY_TYPES = new Set(["email", "number", "password", "search", "tel"
 const KEYED_CONTROLS = "a[href], button, details, input, select, summary, textarea, [contenteditable], [tabindex]";
 // 中文：控件自身处理按键时，视口的相机/编辑快捷键应让位。
 
+/**
+ * Touch-only on-screen controls (the virtual stick, look pad and command
+ * buttons). They drive the viewport rather than take keys of their own, and a
+ * thumb resting on one keeps it focused: counting them as keyed controls would
+ * freeze the camera for exactly as long as the stick is held.
+ */
+const VIRTUAL_CONTROLS = "[data-virtual-control]";
+
 /** Whether a control, rather than the map viewport, owns this keyboard target. */
 export function isKeyboardControl(target: EventTarget | null): boolean {
-  return target instanceof Element && target.closest(KEYED_CONTROLS) !== null;
+  return target instanceof Element
+    && target.closest(KEYED_CONTROLS) !== null
+    && target.closest(VIRTUAL_CONTROLS) === null;
 }
 
 /**
@@ -58,8 +68,34 @@ export function isKeyboardControl(target: EventTarget | null): boolean {
  * has focus, so both are checked. Dialog listeners still receive the event;
  * this only tells the camera and editor not to act on the map behind them.
  */
+/** Whether a modal dialog owns the page, and with it the keyboard and every viewport command. */
+export function modalOpen(): boolean {
+  return document.querySelector('[aria-modal="true"]') !== null;
+}
+
+/**
+ * The keys a focused button activates itself with.
+ *
+ * `isKeyboardControl` lets the viewport keep its keys while a virtual control
+ * has focus (a resting thumb must not freeze the camera), so a focused virtual
+ * button keeps back exactly these two itself: otherwise Enter would also reach
+ * 应用 (region-apply) and Space would also fly the camera up, on top of the
+ * button's own click.
+ */
+// 中文：按钮自身的激活键；获得焦点的虚拟按键独占 Enter/空格。
+export function isActivationKey(key: string): boolean {
+  return key === "Enter" || key === " ";
+}
+
+/** A focused virtual `<button>` receiving one of its own activation keys. */
+function virtualButtonActivation(event: GuardedKeystroke): boolean {
+  return isActivationKey(event.key)
+    && event.target instanceof HTMLButtonElement
+    && event.target.closest(VIRTUAL_CONTROLS) !== null;
+}
+
 export function viewportKeyboardBlocked(target: EventTarget | null): boolean {
-  return document.querySelector('[aria-modal="true"]') !== null
+  return modalOpen()
     || isKeyboardControl(target)
     || isKeyboardControl(document.activeElement);
 }
@@ -145,7 +181,10 @@ export function suppressesBrowserDefault(event: GuardedKeystroke): boolean {
   }
   if (control && event.code === "KeyC" && hasLiveSelection()) return false;
   if (control || event.altKey || FUNCTION_KEY.test(event.key)) return true;
-  return NAVIGATION_CODES.has(event.code) && !answersKeysItself(event.target);
+  // Space presses a focused virtual button just as it presses any other; the
+  // button stops the key reaching the viewport (see `usePress`), so leaving
+  // its default alone here cannot also fly the camera.
+  return NAVIGATION_CODES.has(event.code) && !answersKeysItself(event.target) && !virtualButtonActivation(event);
 }
 
 /**

@@ -35,6 +35,7 @@ export const APPROVED_E2E_SUITES = Object.freeze({
   icons: ["item-icons.mjs"],
   game: ["game-render.mjs", "ugc-material.mjs"],
   shortcuts: ["shortcut-ui.mjs"],
+  touch: ["touch-controls.mjs"],
   "character-silhouette": ["character-silhouette.mjs"],
   "preview-bloom": ["preview-bloom.mjs"],
   project: ["project-authoring.mjs", "legacy-project.mjs"],

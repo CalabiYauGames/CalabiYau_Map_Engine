@@ -81,7 +81,14 @@ export function installPointerGuards(): () => void {
     // never sees the key. A press on the scene canvas explicitly hands the
     // keyboard route back to the viewport before any gesture claims the event.
     // 中文：按下场景画布时主动 blur 残留控件，把键盘焦点交还给视口。
-    if (!(event.target instanceof HTMLCanvasElement) || !event.target.classList.contains("scene-canvas")) return;
+    // A touch on a virtual stick or button drives the viewport the same way,
+    // and it suppresses its own default action so it cannot take focus itself:
+    // a text field left focused beside it would otherwise keep the camera
+    // and every command frozen behind the keyboard guard.
+    // 中文：按下虚拟按键同样把焦点交还给视口。
+    const virtualControl = event.target instanceof Element && event.target.closest("[data-virtual-control]") !== null;
+    if (!virtualControl
+      && (!(event.target instanceof HTMLCanvasElement) || !event.target.classList.contains("scene-canvas"))) return;
     const active = document.activeElement;
     if (active instanceof HTMLElement && active !== document.body) active.blur();
   };

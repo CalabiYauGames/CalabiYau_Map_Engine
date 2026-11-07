@@ -1638,6 +1638,34 @@ kbd { display: inline-block; min-width: 18px; padding: 1px 5px; border: 1px soli
   .project-preview-entity-detail-actions { flex-wrap: wrap; }
 }
 
+/* Touch virtual controls. The pad itself is styled in virtualControls.css; the
+   rules here only move the app's own overlays out of the thumbs' way: the
+   transformer dock leaves the bottom-right corner (the look pad's) for the
+   top edge, centred in the band between the controls already there. The
+   overlay measures that band from its visible boxes and writes it onto the
+   stage as --virtual-dock-left / --virtual-dock-right; the dock scrolls
+   sideways when it is wider than the band rather than covering a button. */
+.viewport-stage.has-virtual-controls .viewport-dock {
+  --dock-band-left: var(--virtual-dock-left, 8px);
+  --dock-band-right: var(--virtual-dock-right, 8px);
+  top: 8px;
+  right: auto;
+  bottom: auto;
+  left: calc(var(--dock-band-left) + (100% - var(--dock-band-left) - var(--dock-band-right)) / 2);
+  max-width: calc(100% - var(--dock-band-left) - var(--dock-band-right));
+  overflow-x: auto;
+  transform: translateX(-50%);
+}
+/* On a phone the collapsed 选中内容 rail floats over the viewport's top-right
+   corner, under the virtual 速度 / Shift controls; the overlay's 详情 button
+   stands in for it there. Wider screens keep the rail in its own column. */
+@media (max-width: 900px), (max-height: 520px) {
+  .app-shell[data-input-mode="touch"][data-virtual-controls="on"] .selection-sidebar-rail { display: none; }
+}
+.settings-section h3.settings-subheading { margin-top: 18px; }
+.setting-copy > span { color: #dbe5e7; font-size: 13px; }
+.setting-control--actions { flex-wrap: wrap; }
+
 .settings-backdrop { padding: max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left)); }
 .settings-dialog > .dialog-header { padding: 8px 12px; }
 .settings-dialog > .dialog-footer { flex-direction: row; flex-wrap: wrap; align-items: center; padding: 8px 12px; background: #1a2126; }

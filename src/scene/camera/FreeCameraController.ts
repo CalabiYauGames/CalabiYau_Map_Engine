@@ -1,4 +1,4 @@
-// 中文：自由飞行相机控制——键盘移动、右键环视、滚轮调速与双指手势。
+// 中文：自由飞行相机控制——键盘移动、右键环视、滚轮调速、双指手势与虚拟摇杆/视角。
 import { Euler, MathUtils, PerspectiveCamera, Vector3 } from "three";
 import { shortcutMatches, useShortcutStore, type ShortcutCommandId } from "../../state/shortcutStore";
 import { viewportKeyboardBlocked } from "../../ui/keyboardGuards";
@@ -18,6 +18,13 @@ const MOTION_COMMANDS: readonly [ShortcutCommandId, CameraMotion][] = [
 ];
 
 interface TouchPoint {
+  x: number;
+  y: number;
+}
+
+/** The lone contact the virtual move stick turned into a look drag. */
+interface TouchLook {
+  pointerId: number;
   x: number;
   y: number;
 }
@@ -84,6 +91,15 @@ export class FreeCameraController {
   private invertY = false;
   private ctrlHeld = false;
   private metaHeld = false;
+  /** Analog travel from the touch overlay's move stick; strafe right, forward. */
+  private virtualMoveX = 0;
+  private virtualMoveZ = 0;
+  /** World-vertical travel while a 虚拟 fly button is held: -1, 0 or 1. */
+  private virtualVertical = 0;
+  private virtualBoost = false;
+  /** While the move stick is held, a lone new contact turns the view. */
+  private stickLookActive = false;
+  private touchLook: TouchLook | null = null;
   private readonly onKeyDown = (event: KeyboardEvent) => {
     this.ctrlHeld = event.ctrlKey;
     this.metaHeld = event.metaKey;
@@ -120,6 +136,24 @@ export class FreeCameraController {
       this.touchPoints.set(event.pointerId, { x: event.clientX, y: event.clientY });
       if (this.touchPoints.size === 1) this.touchPrimaryId = event.pointerId;
       this.capturePointer(event.pointerId);
+      // A finger that lands while the move stick is held turns the view instead
+      // of reaching the scene, so a resting thumb can never silently edit. A
+      // second contact hands the sequence back to the two-finger gesture below,
+      // exactly as if the first finger had never been looking.
+      if (this.touchLook !== null && this.touchPoints.size >= 2) {
+        this.touchLook = null;
+      } else if (
+        this.stickLookActive
+        && this.touchPoints.size === 1
+        && !this.touchSequenceActive
+        && !this.touchSequenceBlocked
+        && this.touchLook === null
+      ) {
+        this.touchLook = { pointerId: event.pointerId, x: event.clientX, y: event.clientY };
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        return;
+      }
       if (!this.touchSequenceActive && !this.touchSequenceBlocked && this.touchPoints.size >= 2) {
         if (this.callbacks.onTouchGestureStart?.() === false) {
           // Gesture recognition is locked to the first finger once it has
@@ -153,6 +187,15 @@ export class FreeCameraController {
     if (event.pointerType === "touch") {
       if (!this.touchPoints.has(event.pointerId)) return;
       this.touchPoints.set(event.pointerId, { x: event.clientX, y: event.clientY });
+      const look = this.touchLook;
+      if (look && look.pointerId === event.pointerId) {
+        this.lookBy(event.clientX - look.x, event.clientY - look.y, 1);
+        look.x = event.clientX;
+        look.y = event.clientY;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        return;
+      }
       if (this.touchSequenceBlocked) {
         if (event.pointerId !== this.touchPrimaryId) {
           event.preventDefault();
@@ -173,16 +216,16 @@ export class FreeCameraController {
     const deltaY = event.clientY - this.lastY;
     this.lastX = event.clientX;
     this.lastY = event.clientY;
-    const step = POINTER_SPEED * this.sensitivity;
-    this.euler.y -= deltaX * step;
-    this.euler.x -= (this.invertY ? -deltaY : deltaY) * step;
-    this.euler.x = MathUtils.clamp(this.euler.x, Math.PI / 2 - MAX_POLAR_ANGLE, Math.PI / 2 - MIN_POLAR_ANGLE);
-    this.camera.quaternion.setFromEuler(this.euler);
+    // Accumulates on the euler seeded at pointerdown; the held button owns the
+    // orientation for the whole drag.
+    this.turnBy(deltaX, deltaY, 1);
   };
   private readonly onPointerUp = (event: PointerEvent) => {
     if (event.pointerType === "touch") {
+      const looking = this.touchLook?.pointerId === event.pointerId;
+      if (looking) this.touchLook = null;
       const sceneOwned = this.touchSequenceBlocked && event.pointerId === this.touchPrimaryId;
-      const consumed = this.touchSequenceActive || (this.touchSequenceBlocked && !sceneOwned);
+      const consumed = looking || this.touchSequenceActive || (this.touchSequenceBlocked && !sceneOwned);
       this.touchPoints.delete(event.pointerId);
       this.releaseCapturedPointer(event.pointerId);
       if (event.pointerId === this.touchPrimaryId) this.touchPrimaryId = null;
@@ -229,7 +272,75 @@ export class FreeCameraController {
   }
 
   get currentSpeed(): number { return this.speed; }
-  get isDragging(): boolean { return this.pointerId !== null || this.touchSequenceActive; }
+  get isDragging(): boolean {
+    return this.pointerId !== null || this.touchSequenceActive || this.touchLook !== null;
+  }
+
+  /**
+   * Analog travel from the touch overlay, in the camera's horizontal frame.
+   *
+   * Kept apart from the keyboard motion set rather than folded into it: the
+   * keys are on/off and normalize to a unit vector, while a stick has to be
+   * able to ask for a quarter of the speed. Both default to nothing, so a
+   * desktop session never adds a term here.
+   */
+  // 中文：虚拟摇杆的模拟量移动（x 右平移、z 前进），各自限制在 [-1,1]。
+  setVirtualMove(x: number, z: number): void {
+    this.virtualMoveX = MathUtils.clamp(x, -1, 1);
+    this.virtualMoveZ = MathUtils.clamp(z, -1, 1);
+  }
+
+  setVirtualVertical(y: number): void { this.virtualVertical = MathUtils.clamp(y, -1, 1); }
+  setVirtualBoost(on: boolean): void { this.virtualBoost = on; }
+  setStickLookActive(active: boolean): void { this.stickLookActive = active; }
+
+  /**
+   * Turn the view by a pixel delta, with the mouse right-drag's own maths.
+   *
+   * The euler is re-seeded from the camera on every call because these deltas
+   * arrive one at a time from unrelated sources -- a look pad, a single-finger
+   * drag -- with camera moves and resets in between, and nothing here owns the
+   * orientation the way a held button does. The mouse path shares the maths
+   * (`turnBy`) but keeps accumulating on the euler its press seeded.
+   */
+  // 中文：按像素增量转动视角（虚拟视角盘/单指拖拽），每次都从相机重新取欧拉角。
+  lookBy(deltaX: number, deltaY: number, gain = 1): void {
+    this.euler.setFromQuaternion(this.camera.quaternion);
+    this.turnBy(deltaX, deltaY, gain);
+  }
+
+  /** Yaw and pitch the current euler by a pixel delta, clamp the pitch, and apply it. */
+  // 中文：右键拖动与虚拟视角共用的转向数学（不重新取欧拉角）。
+  private turnBy(deltaX: number, deltaY: number, gain: number): void {
+    const step = POINTER_SPEED * this.sensitivity * gain;
+    this.euler.y -= deltaX * step;
+    this.euler.x -= (this.invertY ? -deltaY : deltaY) * step;
+    this.euler.x = MathUtils.clamp(this.euler.x, Math.PI / 2 - MAX_POLAR_ANGLE, Math.PI / 2 - MIN_POLAR_ANGLE);
+    this.camera.quaternion.setFromEuler(this.euler);
+  }
+
+  /** Step travel speed by whole wheel notches; positive is faster. */
+  // 中文：以滚轮一格为单位调整飞行速度。
+  nudgeSpeed(steps: number): void {
+    this.speed = MathUtils.clamp(this.speed * Math.exp(steps * 0.15), MIN_SPEED, MAX_SPEED);
+  }
+
+  /**
+   * Adopt a contact the scene has already finished arbitrating.
+   *
+   * Used when the viewport decides, part way through a one-finger drag, that
+   * the drag means "turn the view": the pointer is still down and still
+   * captured here, so tracking continues exactly as if this controller had
+   * claimed it at pointerdown.
+   */
+  // 中文：接管场景已仲裁完毕的单指拖拽，转为视角拖拽。
+  beginTouchLook(pointerId: number, clientX: number, clientY: number): void {
+    if (this.touchSequenceActive || this.touchSequenceBlocked) return;
+    this.touchPoints.set(pointerId, { x: clientX, y: clientY });
+    if (this.touchPrimaryId === null) this.touchPrimaryId = pointerId;
+    this.touchLook = { pointerId, x: clientX, y: clientY };
+    this.capturePointer(pointerId);
+  }
 
   /**
    * Reset the base travel speed.
@@ -271,28 +382,44 @@ export class FreeCameraController {
     this.camera.updateProjectionMatrix();
   }
 
-  // 中文：每帧根据按键状态沿水平前方/右方/垂直方向平移。
+  // 中文：每帧根据按键与虚拟摇杆状态沿水平前方/右方/垂直方向平移。
   update(deltaSeconds: number, enabled = true): void {
     if (!enabled || viewportKeyboardBlocked(null)) {
       this.motions.clear();
       this.motionByCode.clear();
       return;
     }
-    if (this.ctrlHeld || this.metaHeld) return;
     const forward = this.camera.getWorldDirection(this.forward).setY(0);
     if (forward.lengthSq() < Number.EPSILON) forward.set(0, 0, -1);
     else forward.normalize();
     const right = this.right.crossVectors(forward, UP).normalize();
     const motion = this.motion.set(0, 0, 0);
-    if (this.motions.has("forward")) motion.add(forward);
-    if (this.motions.has("backward")) motion.sub(forward);
-    if (this.motions.has("right")) motion.add(right);
-    if (this.motions.has("left")) motion.sub(right);
-    if (this.motions.has("up")) motion.y += 1;
-    if (this.motions.has("down")) motion.y -= 1;
+    // A held Ctrl or Meta means the keys belong to a shortcut chord, not to
+    // travel. It says nothing about a thumb on the stick, which is why this is
+    // a guard on the keyboard terms rather than on the whole frame.
+    if (!this.ctrlHeld && !this.metaHeld) {
+      if (this.motions.has("forward")) motion.add(forward);
+      if (this.motions.has("backward")) motion.sub(forward);
+      if (this.motions.has("right")) motion.add(right);
+      if (this.motions.has("left")) motion.sub(right);
+      if (this.motions.has("up")) motion.y += 1;
+      if (this.motions.has("down")) motion.y -= 1;
+      // Normalized here, before any analog term, so a keyboard-only frame is
+      // the same arithmetic it always was: unit vector * speed * boost * dt.
+      if (motion.lengthSq() !== 0) motion.normalize();
+    }
+    if (this.virtualMoveZ !== 0 || this.virtualMoveX !== 0 || this.virtualVertical !== 0) {
+      motion.addScaledVector(forward, this.virtualMoveZ);
+      motion.addScaledVector(right, this.virtualMoveX);
+      motion.y += this.virtualVertical;
+      // Keys plus a stick can ask for more than full speed; the direction is
+      // kept and only the magnitude is capped.
+      const length = motion.length();
+      if (length > 1) motion.divideScalar(length);
+    }
     if (motion.lengthSq() === 0) return;
-    const fast = this.motions.has("boost");
-    this.camera.position.addScaledVector(motion.normalize(), this.speed * (fast ? this.boostMultiplier : 1) * deltaSeconds);
+    const fast = this.motions.has("boost") || this.virtualBoost;
+    this.camera.position.addScaledVector(motion, this.speed * (fast ? this.boostMultiplier : 1) * deltaSeconds);
   }
 
   dispose(): void {
@@ -303,6 +430,12 @@ export class FreeCameraController {
     this.touchSequenceActive = false;
     this.touchSequenceBlocked = false;
     this.touchPrimaryId = null;
+    this.touchLook = null;
+    this.stickLookActive = false;
+    this.virtualMoveX = 0;
+    this.virtualMoveZ = 0;
+    this.virtualVertical = 0;
+    this.virtualBoost = false;
     window.removeEventListener("keydown", this.onKeyDown);
     window.removeEventListener("keyup", this.onKeyUp);
     window.removeEventListener("blur", this.clearKeys);

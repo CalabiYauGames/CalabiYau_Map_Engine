@@ -82,6 +82,7 @@ import {
 import { partScaleResolver } from "./actors/partScale";
 import { DEFAULT_SETTINGS, type ViewerSettings } from "../state/settingsStore";
 import { shortcutMatches, useShortcutStore, type ShortcutCommandId } from "../state/shortcutStore";
+import { useVirtualInputStore, virtualBoostActive, virtualModifierLatches } from "../state/virtualInputStore";
 import { decodeActors } from "../workers/decodeActors";
 import type { DecodeResult } from "../workers/sceneDecoder.types";
 import { ActorBatch, DEPTH_PREPASS_LAYER, SHADOW_CASTER_LAYER } from "./actors/ActorBatch";
@@ -116,6 +117,7 @@ import { AmbientOcclusion } from "./ssao/AmbientOcclusion";
 import { VoxelScene } from "./voxels/VoxelScene";
 import { VoxelRenderRegistry } from "./voxels/voxelRenderRegistry";
 import { viewportKeyboardBlocked } from "../ui/keyboardGuards";
+import type { VirtualCameraHost } from "../ui/virtual/virtualControlTypes";
 import {
   buildPlaneSceneNormal,
   nearestBuildPlaneHit,
@@ -179,6 +181,15 @@ const MENU_SLOP_PIXELS = 4;
 const MENU_CLICK_LIMIT_MS = 500;
 /** A touch can wobble this far and remain a tap while a second contact is still possible. */
 const TOUCH_ACTION_SLOP_PIXELS = 6;
+/**
+ * How much faster the 虚拟 look pad turns than the same pixels of mouse drag.
+ *
+ * The pad is a small fixed square -- about 132 CSS px across -- so a thumb that
+ * crosses it end to end has far fewer pixels to spend than a mouse that can
+ * keep going. Above one the whole square is worth a useful part of a turn;
+ * raise it much further and a single flick overshoots.
+ */
+export const VIRTUAL_PAD_LOOK_GAIN = 1.6;
 
 /** Convert a scene-space face normal to the grid axis its brush plane pins. */
 function brushPlaneAxis(normal: { x: number; y: number; z: number }): 0 | 1 | 2 {
@@ -474,7 +485,7 @@ function captureFailure(message: string): Error {
 }
 
 // 中文：视口主控制器：持有渲染器/相机/各图层，并编排每帧命令。
-export class SceneController {
+export class SceneController implements VirtualCameraHost {
   private renderer: WebGLRenderer;
   private readonly scene = new Scene();
   private readonly camera = new PerspectiveCamera(58, 1, 0.01, 2500);
@@ -674,6 +685,22 @@ export class SceneController {
   private menuPress: { x: number; y: number; at: number; moved: boolean } | null = null;
   /** Whether Ctrl is down, which pins a drag to the layer it already has. */
   private pointerLocked = false;
+  /**
+   * The touch contact the 区域 latch claimed, standing in for a middle drag.
+   *
+   * `second-point` means a corner was already waiting when this finger left tap
+   * slop, so the finger is previewing the far corner and the box is finished
+   * where it lifts rather than where it started.
+   */
+  private touchRegion: { pointerId: number; mode: "press" | "second-point" } | null = null;
+  /** Virtual travel held by the overlay, re-applied to every new controller. */
+  private virtualMoveX = 0;
+  private virtualMoveZ = 0;
+  private virtualVertical = 0;
+  private virtualBoost = false;
+  private virtualStickActive = false;
+  /** Drops a waiting corner when the overlay's 区域 latch goes off. */
+  private readonly unsubscribeVirtualInput: () => void;
   /** The cursor last written to the canvas, so it is not set every frame. */
   private cursorName = "";
   private readonly liftForward = new Vector3();
@@ -691,6 +718,9 @@ export class SceneController {
     if (this.gesture || this.pointerId !== null || !this.touchPrimary.claimCamera()) return false;
     this.pendingPointer = null;
     this.menuPress = null;
+    // The camera consumes both contacts' remaining events, so this claim is the
+    // only notice the region latch gets that its finger is gone.
+    this.touchRegion = null;
     this.releasePointer();
     return true;
   };
@@ -706,37 +736,19 @@ export class SceneController {
       if (this.voxelEditJobActive) return;
       if (!regionGestureArmed(this.dragMode, event.button)) return;
       if (this.gesture || this.pointerId !== null || this.controls.isDragging || !this.mapGrid) return;
-      this.pendingPointer = { x: event.clientX, y: event.clientY };
-      this.pointerLocked = event.ctrlKey || event.metaKey;
-      // The temporary region owns this press even when it starts over a handle.
-      // Clear the old hover now so neither its highlight nor its grab cursor
-      // survives until the next pointer move.
-      this.hoveredHandle = null;
-      this.hoveredFace = null;
-      this.overRegion = false;
-      this.gizmos.setTransformHighlight(null, null);
-      this.refreshRegionBox();
-      this.setCursor("cell");
-      const hit = this.resolveHover(true);
-      const modifiers: EditModifiers = {
-        shift: event.shiftKey,
-        ctrl: event.ctrlKey || event.metaKey,
-        alt: event.altKey,
-        repeat: false,
-      };
-      // The second click names a real 3D cell of its own. It is deliberately
-      // not projected back onto the first point's drag plane: two clicked
-      // corners should be able to describe height as well as width and depth.
-      if (this.pointRegion) {
-        if (hit) this.finishPointRegion(hit, modifiers);
-        else this.showHover(hit);
-        return;
-      }
+      this.beginRegionPress(this.latchedPointerInput(event), true);
+      return;
+    }
+    // A phone has no middle button, so the overlay's 区域 latch lends the same
+    // gesture to a finger. Routed through the arbiter, which keeps a second
+    // contact's two-finger camera gesture winning inside tap slop, and placed
+    // ahead of the waiting-corner swallow below, which exists to protect that
+    // corner from the *tools* rather than from the region gesture itself.
+    if (event.pointerType === "touch" && event.button === 0 && this.touchRegionArmed()) {
+      event.preventDefault();
+      if (!this.touchPrimary.begin(this.latchedPointerInput(event))) return;
+      this.touchRegion = { pointerId: event.pointerId, mode: "press" };
       this.renderer.domElement.setPointerCapture?.(event.pointerId);
-      this.pointerId = event.pointerId;
-      this.gesture = this.beginRegion(hit, modifiers);
-      this.showRegion();
-      this.showHover(hit);
       return;
     }
     // While one corner is waiting, a primary click must not quietly edit the
@@ -754,7 +766,7 @@ export class SceneController {
     if (event.pointerType === "touch" && event.button === 0) {
       event.preventDefault();
       if (this.gesture || this.pointerId !== null || this.controls.isDragging) return;
-      if (!this.touchPrimary.begin(primaryPointerInput(event))) return;
+      if (!this.touchPrimary.begin(this.latchedPointerInput(event))) return;
       this.renderer.domElement.setPointerCapture?.(event.pointerId);
       return;
     }
@@ -767,8 +779,81 @@ export class SceneController {
         : null;
       return;
     }
-    this.beginPrimary(primaryPointerInput(event));
+    this.beginPrimary(this.latchedPointerInput(event));
   };
+
+  /**
+   * A press's modifiers, with whatever the overlay is latching folded in.
+   *
+   * Both latches default to off and only the touch overlay ever sets one, so a
+   * mouse press reads exactly the modifiers its event carried.
+   */
+  // 中文：读取按下时的修饰键，并叠加虚拟 Shift/Ctrl 锁存。
+  private latchedPointerInput(event: PointerEvent): PrimaryPointerInput {
+    const latches = virtualModifierLatches();
+    const input = primaryPointerInput(event);
+    return {
+      ...input,
+      shiftKey: input.shiftKey || latches.shift,
+      ctrlKey: input.ctrlKey || latches.ctrl,
+    };
+  }
+
+  /** Whether a layer lock is in force for this move: the key, or the 虚拟 Ctrl latch. */
+  private ctrlPressed(event: { ctrlKey: boolean; metaKey: boolean }): boolean {
+    return event.ctrlKey || event.metaKey || virtualModifierLatches().ctrl;
+  }
+
+  /** Whether a finger may start the region gesture the 区域 latch lends it. */
+  // 中文：触摸区域模式是否可用（与中键的守卫条件一致）。
+  private touchRegionArmed(): boolean {
+    if (!useVirtualInputStore.getState().regionMode) return false;
+    if (!this.editing || this.voxelEditJobActive || !this.mapGrid) return false;
+    if (!regionGestureArmed(this.dragMode, 1)) return false;
+    return !this.gesture && this.pointerId === null && !this.controls.isDragging;
+  }
+
+  /**
+   * The body of one region press, whatever pointed at it.
+   *
+   * Extracted from the middle-button branch so a finger under the 区域 latch
+   * runs the identical path; `capturePointer` is false only where the press is
+   * resolved after the browser has already ended implicit capture.
+   */
+  // 中文：区域手势按下的公共实现（中键与触摸区域模式共用）。
+  private beginRegionPress(input: PrimaryPointerInput, capturePointer: boolean): void {
+    this.pendingPointer = { x: input.clientX, y: input.clientY };
+    this.pointerLocked = input.ctrlKey || input.metaKey;
+    // The temporary region owns this press even when it starts over a handle.
+    // Clear the old hover now so neither its highlight nor its grab cursor
+    // survives until the next pointer move.
+    this.hoveredHandle = null;
+    this.hoveredFace = null;
+    this.overRegion = false;
+    this.gizmos.setTransformHighlight(null, null);
+    this.refreshRegionBox();
+    this.setCursor("cell");
+    const hit = this.resolveHover(true);
+    const modifiers: EditModifiers = {
+      shift: input.shiftKey,
+      ctrl: input.ctrlKey || input.metaKey,
+      alt: input.altKey,
+      repeat: false,
+    };
+    // The second click names a real 3D cell of its own. It is deliberately
+    // not projected back onto the first point's drag plane: two clicked
+    // corners should be able to describe height as well as width and depth.
+    if (this.pointRegion) {
+      if (hit) this.finishPointRegion(hit, modifiers);
+      else this.showHover(hit);
+      return;
+    }
+    if (capturePointer) this.renderer.domElement.setPointerCapture?.(input.pointerId);
+    this.pointerId = input.pointerId;
+    this.gesture = this.beginRegion(hit, modifiers);
+    this.showRegion();
+    this.showHover(hit);
+  }
 
   /** Begin the existing primary action once a touch has proved it is not a two-finger camera gesture. */
   private beginPrimary(input: PrimaryPointerInput, capturePointer = true): void {
@@ -874,8 +959,31 @@ export class SceneController {
       if (touchMove !== "ignored") {
         const current = { x: event.clientX, y: event.clientY };
         this.pendingPointer = current;
-        this.pointerLocked = event.ctrlKey || event.metaKey;
+        this.pointerLocked = this.ctrlPressed(event);
         if (touchMove === "pending") return;
+        // Viewer mode has nothing to drag, so beside the virtual controls a
+        // finger that leaves tap slop turns the view instead; the camera keeps
+        // the contact from here on, and a tap still picks because it never
+        // reaches this path. Without the overlay the old pick-on-drag stays.
+        if (!this.editing && useVirtualInputStore.getState().overlayMounted) {
+          this.touchPrimary.cancel(event.pointerId);
+          this.pendingPointer = null;
+          this.controls.beginTouchLook(event.pointerId, event.clientX, event.clientY);
+          return;
+        }
+        if (this.touchRegion?.pointerId === event.pointerId) {
+          // A corner already waiting means this finger is naming the far one:
+          // `advancePointRegion` follows `pendingPointer` every frame, and the
+          // box is finished where the finger lifts.
+          if (this.pointRegion) {
+            this.touchRegion.mode = "second-point";
+            return;
+          }
+          this.pendingPointer = { x: touchMove.input.clientX, y: touchMove.input.clientY };
+          this.beginRegionPress(touchMove.input, true);
+          this.pendingPointer = current;
+          return;
+        }
         // Resolve the press at the contact's actual starting point, then hand
         // the newest position to the once-per-frame gesture advance.
         this.pendingPointer = { x: touchMove.input.clientX, y: touchMove.input.clientY };
@@ -892,7 +1000,7 @@ export class SceneController {
     // Read live rather than off the press: it is a hold, not a chord. The
     // adoption it suppresses can only happen on a move, so the flag is always
     // as fresh as the decision that reads it.
-    this.pointerLocked = event.ctrlKey || event.metaKey;
+    this.pointerLocked = this.ctrlPressed(event);
   };
   /**
    * The wheel, while the pointer is on the region box.
@@ -919,12 +1027,20 @@ export class SceneController {
   private readonly onPointerUp = (event: PointerEvent) => {
     if (event.pointerType === "touch") {
       const touchEnd = this.touchPrimary.end(event.pointerId);
+      const region = this.touchRegion?.pointerId === event.pointerId ? this.touchRegion : null;
+      if (region && touchEnd !== "ignored") this.touchRegion = null;
       if (touchEnd !== "ignored" && touchEnd.kind === "tap") {
         this.pendingPointer = { x: touchEnd.input.clientX, y: touchEnd.input.clientY };
         // Pointerup has already ended implicit capture; the tap is committed
         // synchronously here and needs no new capture that the browser rejects.
-        this.beginPrimary(touchEnd.input, false);
+        if (region) this.beginRegionPress(touchEnd.input, false);
+        else this.beginPrimary(touchEnd.input, false);
         this.pendingPointer = { x: event.clientX, y: event.clientY };
+      } else if (region?.mode === "second-point" && this.pointRegion && touchEnd !== "ignored") {
+        // Only while the corner is still waiting: 取消 may have taken it down
+        // mid-drag, and a press with no corner would open a fresh one.
+        // The finger drove the far corner; where it lifts is the corner.
+        this.beginRegionPress(this.latchedPointerInput(event), false);
       }
     }
     // Pointer Events reports mouse release only when the last held button goes
@@ -1002,6 +1118,7 @@ export class SceneController {
   /** Cancellation is deliberately a preview teardown, never a release commit. */
   private handlePointerCancel(event: PointerEvent): void {
     this.menuPress = null;
+    if (this.touchRegion?.pointerId === event.pointerId) this.touchRegion = null;
     if (this.touchPrimary.cancel(event.pointerId)) {
       this.pendingPointer = null;
     }
@@ -1030,38 +1147,63 @@ export class SceneController {
   private handleKeyDown(event: KeyboardEvent): void {
     if (viewportKeyboardBlocked(event.target)) return;
     const bindings = useShortcutStore.getState().bindings;
+    this.handleViewportCommand(
+      (command) => shortcutMatches(event, command, bindings),
+      () => event.preventDefault(),
+    );
+  }
+
+  /**
+   * Run one viewport command for the touch overlay, with no key behind it.
+   *
+   * Shares `handleViewportCommand` with the keyboard so the two can never drift
+   * apart; the keyboard entry point keeps its own blocked-viewport guard, which
+   * is about a focused text field and therefore means nothing to a finger on a
+   * button the overlay only draws over the canvas.
+   */
+  // 中文：虚拟按键调用视口命令，与键盘共用同一处理逻辑。
+  // Every command routed here steps once per call, the live nudge included, so
+  // an auto-repeated button needs nothing more than being called again.
+  runViewportCommand(command: ShortcutCommandId): void {
+    this.handleViewportCommand((candidate) => candidate === command, () => {});
+  }
+
+  /** The viewport's own share of the command vocabulary. */
+  private handleViewportCommand(
+    matches: (command: ShortcutCommandId) => boolean,
+    preventDefault: () => void,
+  ): void {
     // Arrow keys offset the still-uncommitted preview. They never touch the
     // model here: release remains the single commit, and native key repeat is
     // therefore many preview steps inside one undo entry.
-    const nudge = this.editorMoveDelta(
-      (command) => shortcutMatches(event, command, bindings),
-      LIVE_NUDGE_COMMANDS,
-    );
+    const nudge = this.editorMoveDelta(matches, LIVE_NUDGE_COMMANDS);
     const nudgeable = this.pointRegion !== null
       || this.gesture?.kind === "region"
       || this.gesture?.kind === "face"
       || this.gesture?.kind === "move";
     if (nudge && nudgeable) {
-      event.preventDefault();
+      preventDefault();
       this.nudgeLivePreview(nudge);
       return;
     }
     // While a box or a move is being dragged, these raise and lower its far
     // corner; the app leaves them alone for as long as a drag is in progress,
     // so there is no question of both happening at once.
-    const lift = shortcutMatches(event, "editor-move-up", bindings) ? 1
-      : shortcutMatches(event, "editor-move-down", bindings) ? -1 : 0;
+    const lift = matches("editor-move-up") ? 1
+      : matches("editor-move-down") ? -1 : 0;
     if (this.gesture && this.gesture.kind !== "stroke" && lift !== 0) {
-      event.preventDefault();
+      preventDefault();
       this.liftGesture(lift);
       return;
     }
-    if (shortcutMatches(event, "home", bindings)) {
-      event.preventDefault();
+    // Deliberately not exclusive, as they have never been: a binding shared
+    // between 复位 and 聚焦 runs both, in this order.
+    if (matches("home")) {
+      preventDefault();
       this.home();
     }
-    if (shortcutMatches(event, "viewer-focus", bindings) && this.selectedIndex !== null) {
-      event.preventDefault();
+    if (matches("viewer-focus") && this.selectedIndex !== null) {
+      preventDefault();
       this.focusSelection();
     }
   }
@@ -1114,6 +1256,34 @@ export class SceneController {
     this.axes = new AxesLayer(this.scene);
     this.controls = new FreeCameraController(this.camera, this.renderer.domElement, {
       onTouchGestureStart: this.onTouchCameraStart,
+    });
+    // The 加速 latch is store state, read here rather than pushed by the
+    // overlay, so this controller -- however late it is built -- starts boosted
+    // exactly when the latch says so.
+    this.virtualBoost = virtualBoostActive(useVirtualInputStore.getState());
+    this.applyVirtualCameraState();
+    // A waiting corner belongs to the 区域 latch that opened it, so turning the
+    // latch off takes it down rather than leaving a preview no finger can
+    // finish. Every latch is off on desktop, so this never fires there.
+    this.unsubscribeVirtualInput = useVirtualInputStore.subscribe((state, previous) => {
+      const boost = virtualBoostActive(state);
+      if (boost !== this.virtualBoost) this.setVirtualBoost(boost);
+      if (!previous.regionMode || state.regionMode) return;
+      // A finger the latch already owns is let go of, not handed back: left
+      // pending in the arbiter, its lift would run the armed tool instead.
+      const owned = this.touchRegion;
+      this.touchRegion = null;
+      if (owned) {
+        if (this.touchPrimary.cancel(owned.pointerId)) this.pendingPointer = null;
+        if (this.pointerId === owned.pointerId) {
+          this.releasePointer();
+          if (this.gesture?.kind === "region") {
+            this.gesture = null;
+            this.clearDragVisuals();
+          }
+        }
+      }
+      this.cancelPointRegion();
     });
     // A centred unit cube, positioned and sized per selection from the picked
     // asset's own bounds. Assets stopped being uniform boxes once real geometry
@@ -1211,6 +1381,9 @@ export class SceneController {
     this.controls = new FreeCameraController(this.camera, this.renderer.domElement, {
       onTouchGestureStart: this.onTouchCameraStart,
     });
+    // The overlay pushes a held stick once and then says nothing until the
+    // thumb moves, so the replacement controller has to be told where it is.
+    this.applyVirtualCameraState();
     // The ceiling on anisotropy belongs to the renderer, so it is re-read here.
     if (this.textures) this.applyAnisotropy(this.textures);
     if (this.environmentLibrary) this.sharpen(this.environmentLibrary.byPath);
@@ -2159,6 +2332,7 @@ export class SceneController {
   private abortGesture(): void {
     this.menuPress = null;
     this.touchPrimary.clear();
+    this.touchRegion = null;
     this.releasePointer();
     const hadPointRegion = this.pointRegion !== null;
     this.pointRegion = null;
@@ -3324,6 +3498,42 @@ export class SceneController {
   }
   get navmeshAvailable(): boolean { return this.navmesh.available; }
   get speed(): number { return this.controls.currentSpeed; }
+
+  // 中文：虚拟按键的相机接口（VirtualCameraHost）：全部仅由触摸覆盖层驱动。
+  setVirtualMove(x: number, z: number): void {
+    this.virtualMoveX = x;
+    this.virtualMoveZ = z;
+    this.controls.setVirtualMove(x, z);
+  }
+
+  setVirtualVertical(y: number): void {
+    this.virtualVertical = y;
+    this.controls.setVirtualVertical(y);
+  }
+
+  private setVirtualBoost(on: boolean): void {
+    this.virtualBoost = on;
+    this.controls.setVirtualBoost(on);
+  }
+
+  setVirtualStickActive(active: boolean): void {
+    this.virtualStickActive = active;
+    this.controls.setStickLookActive(active);
+  }
+
+  virtualLook(deltaX: number, deltaY: number): void {
+    this.controls.lookBy(deltaX, deltaY, VIRTUAL_PAD_LOOK_GAIN);
+  }
+
+  nudgeCameraSpeed(steps: number): void { this.controls.nudgeSpeed(steps); }
+
+  /** Re-seat the overlay's held state on a freshly built controller. */
+  private applyVirtualCameraState(): void {
+    this.controls.setVirtualMove(this.virtualMoveX, this.virtualMoveZ);
+    this.controls.setVirtualVertical(this.virtualVertical);
+    this.controls.setVirtualBoost(this.virtualBoost);
+    this.controls.setStickLookActive(this.virtualStickActive);
+  }
   /** Whether the live context got the GPU it asked for. Diagnostics and e2e. */
   get gpuAccelerated(): boolean { return this.accelerated; }
 
@@ -3891,6 +4101,7 @@ export class SceneController {
     this.abortGesture();
     this.detachCanvas();
     window.removeEventListener("keydown", this.onKeyDown);
+    this.unsubscribeVirtualInput();
     this.controls.dispose();
     this.post.dispose();
     this.depth.dispose();
