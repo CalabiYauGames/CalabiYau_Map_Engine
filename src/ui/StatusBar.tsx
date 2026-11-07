@@ -52,21 +52,21 @@ export function StatusBar({
   project?: string | null;
   children?: ReactNode;
 }) {
+  const mcpSwitchedOn = useMcpStore((state) => state.preferences.switchedOn);
   const mcpStatus = useMcpStore((state) => state.status);
   const mcpError = useMcpStore((state) => state.error);
   
   // 确定状态指示灯的错误状态：场景错误或MCP非正常状态都会显示错误指示
-  // MCP正常状态只有connected和connecting，其他都算错误
-  const mcpHasError = mcpStatus !== "connected" && mcpStatus !== "connecting";
+  // MCP正常状态只有connected和connecting，其他都算错误；MCP 总开关关闭时完全不参与
+  const mcpHasError = mcpSwitchedOn && mcpStatus !== "connected" && mcpStatus !== "connecting";
   const hasError = phase === "error" || mcpHasError;
   
-  // 状态文本：场景状态 + MCP状态
+  // 状态文本：场景状态 + MCP状态（仅在使用 MCP 时显示）
   let statusText = phaseLabel[phase];
-  // 始终显示MCP状态
-  if (mcpError) {
-    statusText += ` | ${mcpStatusLabel[mcpStatus]}: ${mcpError}`;
-  } else {
-    statusText += ` | ${mcpStatusLabel[mcpStatus]}`;
+  if (mcpSwitchedOn) {
+    statusText += mcpError
+      ? ` | ${mcpStatusLabel[mcpStatus]}: ${mcpError}`
+      : ` | ${mcpStatusLabel[mcpStatus]}`;
   }
   
   // The camera metric is in scene space (Y-up); the readout speaks the game's
