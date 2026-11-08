@@ -239,6 +239,7 @@ import {
   SaveCoordinator,
   fingerprintSaveTarget,
   navigatorSaveExternalLock,
+  prepareSaveTarget,
   type SaveTarget,
   type TargetFingerprint,
 } from "./project/saveCoordinator";
@@ -3312,6 +3313,7 @@ export function App() {
     importAbortRef.current = abort;
     setError(null);
     setPhase("importing");
+    let scenePresented = false;
     try {
       // Without a mounted directory the project leaves through a download, so
       // the destination is chosen now: the baseline build and encode below can
@@ -3321,6 +3323,16 @@ export function App() {
         : await pickSaveFileTarget(cugcFileName(settings.mapName));
       if (!location.directoryId && !downloadTarget) {
         finishSourceListing();
+        return false;
+      }
+      const fileName = cugcFileName(settings.mapName);
+      const target = location.directoryId
+        ? newDirectoryCugcSaveTarget(location.directoryId, fileName)
+        : null;
+      // Check permission and name availability before building the new project.
+      if (target) await prepareSaveTarget(target);
+      if (abort.signal.aborted || !replacementCurrent(replacement)) {
+        if (importAbortRef.current === abort) settleCancelledReplacement();
         return false;
       }
       const baseline = await createNativeBaseline({
@@ -3358,10 +3370,6 @@ export function App() {
         editPlanChain: [],
         readOnlyReason: null,
       };
-      const fileName = cugcFileName(settings.mapName);
-      const target = location.directoryId
-        ? newDirectoryCugcSaveTarget(location.directoryId, fileName)
-        : null;
       let session = createAuthoringSession(prepared, {
         target,
         expectedFingerprint: null,
@@ -3418,6 +3426,7 @@ export function App() {
       model.commands.acknowledgeSaved(snapshotRevision);
 
       const loadOutcome = await presentCompiled(compiled, { canReplace: () => replacementCurrent(replacement) });
+      scenePresented = loadOutcome === "loaded";
       if (loadOutcome !== "loaded") {
         // The persisted project is still a successful creation and will appear
         // in the tree after refresh even if this device cannot build its scene.
@@ -3453,6 +3462,10 @@ export function App() {
       return true;
     } catch (caught) {
       if (abort.signal.aborted || isAbortError(caught)) return false;
+      if (!scenePresented && !replacementCurrent(replacement)) {
+        if (importAbortRef.current === abort) settleCancelledReplacement();
+        return false;
+      }
       setError(messageFor(caught));
       setPhase("error");
       return false;
@@ -6594,51 +6607,16 @@ export function App() {
     }
     if (mode === "overwrite" && !session.coordinator.dirty) return true;
     if (mode === "recovery" && (!session.recoveryTarget || session.recoveryProtected)) return false;
-    // A copy goes through the save picker, so the destination is chosen here --
-    // while the click that asked for it is still a live gesture -- rather than
-    // after the encode below, which can outlast that window.
-    const wantsCopyTarget = mode !== "recovery" && (mode === "copy" || !session.target);
-    const copyTarget = wantsCopyTarget
-      ? await pickSaveFileTarget(cugcFileName(session.suggestedFileName))
-      : null;
-    if (wantsCopyTarget && !copyTarget) return false;
-    const domainUndoDepthBeforeSync = session.model.undoDepth;
-    session.actorProjection = synchronizeProjectMaterialization(
-      session.model,
-      model,
-      session.actorProjection,
-    );
-    // A changed synchronization is a real Project branch commit and has
-    // already discarded ProjectModel's redo stack. Cover every retained Editor
-    // content transition immediately, before encoding or I/O, so a failed save
-    // cannot strand the hidden Project command outside unified Undo/Redo.
-    if (session.model.undoDepth !== domainUndoDepthBeforeSync) {
-      replaceProjectProjectionCoverage(projectHistoryBridgeRef.current, session, model);
-      publishProjectSession(session);
-    }
-    const contentRevision = model.contentRevision;
-    const domainRevision = session.model.currentRevision;
-    const livePlan = model.plan(useViewerStore.getState().itemCatalog?.itemParams);
-    const editPlanChain = Object.freeze([...session.baseEditPlanChain, livePlan]);
-    const snapshotRevision = authoringRevision(session);
-    const commitId = randomUuid();
-    const versions = buildVersionManifest(session.release);
-    const payloadOptions = {
-      persistedRevision: snapshotRevision,
-      commitId,
-      createdBy: {
-        app: "calabiyau-map-engine",
-        packageVersion: versions.packageVersion,
-        commit: import.meta.env.VITE_GIT_COMMIT || "development",
-      },
-      optionalEntries: session.optionalEntries,
-    };
     const background = options.background === true;
-    const sessionCurrent = (): boolean => projectSessionRef.current === session
+    const wantsCopyTarget = mode !== "recovery" && (mode === "copy" || !session.target);
+    if (background && wantsCopyTarget) return false;
+    const target = mode === "recovery" ? session.recoveryTarget : session.target;
+    const sameSession = (): boolean => projectSessionRef.current === session
       && useEditorStore.getState().model === model
       && useViewerStore.getState().currentMap?.sceneKey === map.sceneKey;
+    const sessionCurrent = (): boolean => sameSession()
+      && (wantsCopyTarget || (mode === "recovery" ? session.recoveryTarget : session.target) === target);
     saveInFlightRef.current = true;
-    setActiveSaveRevision(snapshotRevision);
     let settleSave = (): void => undefined;
     const settled = new Promise<void>((resolve) => { settleSave = resolve; });
     saveSettledRef.current = settled;
@@ -6648,6 +6626,57 @@ export function App() {
     }
     let journalUnavailable = false;
     try {
+      // Acquire a destination or directory grant while the save click is fresh,
+      // before synchronizing the scene or encoding a potentially large project.
+      const copyTarget = wantsCopyTarget
+        ? await pickSaveFileTarget(cugcFileName(session.suggestedFileName))
+        : null;
+      if (!sessionCurrent()) return false;
+      if (wantsCopyTarget && !copyTarget) {
+        if (!background) setPhase("ready");
+        return false;
+      }
+      if (!background && !wantsCopyTarget && target?.kind === "main") {
+        await prepareSaveTarget(target);
+      }
+      if (!sessionCurrent()) return false;
+      const currentEditor = useEditorStore.getState();
+      if (currentEditor.drag || currentEditor.editJobActive || prefabEditSessionRef.current) {
+        if (!background) setPhase("ready");
+        return false;
+      }
+      const domainUndoDepthBeforeSync = session.model.undoDepth;
+      session.actorProjection = synchronizeProjectMaterialization(
+        session.model,
+        model,
+        session.actorProjection,
+      );
+      // A changed synchronization is a real Project branch commit and has
+      // already discarded ProjectModel's redo stack. Cover every retained Editor
+      // content transition before encoding or writing, so a failed save cannot
+      // strand the hidden Project command outside unified Undo/Redo.
+      if (session.model.undoDepth !== domainUndoDepthBeforeSync) {
+        replaceProjectProjectionCoverage(projectHistoryBridgeRef.current, session, model);
+        publishProjectSession(session);
+      }
+      const contentRevision = model.contentRevision;
+      const domainRevision = session.model.currentRevision;
+      const livePlan = model.plan(useViewerStore.getState().itemCatalog?.itemParams);
+      const editPlanChain = Object.freeze([...session.baseEditPlanChain, livePlan]);
+      const snapshotRevision = authoringRevision(session);
+      setActiveSaveRevision(snapshotRevision);
+      const commitId = randomUuid();
+      const versions = buildVersionManifest(session.release);
+      const payloadOptions = {
+        persistedRevision: snapshotRevision,
+        commitId,
+        createdBy: {
+          app: "calabiyau-map-engine",
+          packageVersion: versions.packageVersion,
+          commit: import.meta.env.VITE_GIT_COMMIT || "development",
+        },
+        optionalEntries: session.optionalEntries,
+      };
       const candidate = await encodeCugcProject(session.model, editPlanChain, session.baseline, payloadOptions);
       if (!sessionCurrent()) return false;
       if (wantsCopyTarget && copyTarget) {
@@ -6657,13 +6686,13 @@ export function App() {
           candidate,
           download: async (bytes) => { await copyTarget.write(bytes); },
         });
+        if (!sessionCurrent()) return false;
         if (!background) setAutoSaveNotice({ text: "已导出 .cugc 副本；当前项目仍为 Dirty，且未绑定下载位置。" });
         setPhase("export-ready");
         window.setTimeout(() => { if (useViewerStore.getState().phase === "export-ready") setPhase("ready"); }, 1200);
         return true;
       }
 
-      const target = mode === "recovery" ? session.recoveryTarget : session.target;
       if (!target) return false;
       const result = await session.coordinator.save({
         snapshotRevision,
@@ -6742,6 +6771,9 @@ export function App() {
       if (saveSettledRef.current === settled) saveSettledRef.current = null;
       settleSave();
       setActiveSaveRevision(null);
+      if (!background && sameSession() && useViewerStore.getState().phase === "saving-project") {
+        setPhase("ready");
+      }
     }
   }, [adoptOrigin, openWorkspaceMap, pendingSaveJournal, publishProjectSession, setError, setPhase]);
 

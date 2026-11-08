@@ -16,15 +16,28 @@ import {
   createMapFile,
   deleteEntries,
   duplicateMapFile,
+  FileSystemSourceError,
   listDirectory,
   listRoots,
   parentDirectoryId,
+  prepareMapFileCreate,
+  prepareMapFileWrite,
   readMapFile,
   renameEntry,
   saveMapFile,
   transferEntries,
   writeAllowed,
+  writeMapFile,
 } from "../fs/mapRoots";
+import { existingCugcSaveTarget, newDirectoryCugcSaveTarget } from "../project/browserSaveTarget";
+import {
+  fingerprintSaveTarget,
+  SaveCoordinator,
+  SaveCoordinatorError,
+  type SaveCandidateIdentity,
+  type SaveTarget,
+  type TargetFingerprint,
+} from "../project/saveCoordinator";
 
 type Entry = {
   kind: "file" | "directory";
@@ -445,6 +458,203 @@ describe("directory permissions", () => {
   it("reports a directory that cannot be read at all rather than opening nothing", async () => {
     seedGrantingRoot([], "denied");
     await expect(readMapFile("R::alpha.data")).rejects.toThrow(/未获授权/);
+  });
+});
+
+describe("directory save error classification", () => {
+  const projectBytes = (revision: number) => new TextEncoder().encode(JSON.stringify({
+    projectId: "directory-save", persistedRevision: revision, commitId: `commit-${revision}`,
+  }));
+  const verify = (bytes: Uint8Array): SaveCandidateIdentity => JSON.parse(new TextDecoder().decode(bytes));
+
+  function fixture() {
+    const root = seedRoot();
+    type PermissionHandle = FileSystemDirectoryHandle & Required<Pick<FileSystemHandle, "queryPermission" | "requestPermission">>;
+    const handle = (store.get("R") as { handle: PermissionHandle }).handle;
+    const getFileHandle = vi.spyOn(handle, "getFileHandle");
+    const coordinator = new SaveCoordinator({ projectId: "directory-save", currentRevision: () => 1, verifier: verify });
+    return {
+      root, handle, getFileHandle, coordinator,
+      save: (target: SaveTarget, expectedFingerprint: TargetFingerprint | null = null) => coordinator.save({
+        snapshotRevision: 1,
+        commitId: "commit-1",
+        candidate: projectBytes(1),
+        target,
+        expectedFingerprint,
+      }),
+    };
+  }
+
+  it("prepares existing and new targets without reading bytes, opening streams or creating entries", async () => {
+    const f = fixture();
+    const existingHandle = await f.handle.getFileHandle("alpha.data");
+    const createWritable = vi.spyOn(existingHandle, "createWritable");
+    const getFile = vi.spyOn(existingHandle, "getFile");
+    f.getFileHandle.mockResolvedValue(existingHandle).mockClear();
+    const before = pathsOf(f.root);
+    await prepareMapFileWrite("R::alpha.data");
+    expect(f.getFileHandle).toHaveBeenCalledOnce();
+    expect(f.getFileHandle).toHaveBeenCalledWith("alpha.data");
+    await prepareMapFileCreate("R::", "alpha.cugc");
+    expect(f.getFileHandle).toHaveBeenCalledOnce();
+    expect(createWritable).not.toHaveBeenCalled();
+    expect(getFile).not.toHaveBeenCalled();
+    expect(pathsOf(f.root)).toEqual(before);
+  });
+
+  it.each(["required", "denied"] as const)("reports %s write permission during preparation before opening any file", async (mode) => {
+    const f = fixture();
+    vi.spyOn(f.handle, "queryPermission").mockResolvedValue("prompt");
+    const request = vi.spyOn(f.handle, "requestPermission");
+    const original = new DOMException("User activation is required", "SecurityError");
+    if (mode === "required") request.mockRejectedValue(original);
+    else request.mockResolvedValue("denied");
+    const target = newDirectoryCugcSaveTarget("R::", "alpha.data");
+    await expect(target.prepare!()).rejects.toMatchObject({
+      code: mode === "required" ? "WRITE_PERMISSION_REQUIRED" : "WRITE_PERMISSION_DENIED",
+      ...(mode === "required" ? { cause: original } : {}),
+    });
+    expect(f.getFileHandle).not.toHaveBeenCalled();
+    expect(f.root.children!.has("alpha.cugc")).toBe(false);
+    expect(target.createdSource()).toBeNull();
+  });
+
+  it("obtains permission during preparation so a later write needs no new gesture", async () => {
+    const f = fixture();
+    let gestureActive = true;
+    let granted = false;
+    vi.spyOn(f.handle, "queryPermission").mockImplementation(async (options) => options?.mode === "readwrite" && !granted ? "prompt" : "granted");
+    const request = vi.spyOn(f.handle, "requestPermission").mockImplementation(async () => {
+      if (!gestureActive) throw new DOMException("User activation is required", "SecurityError");
+      granted = true;
+      return "granted";
+    });
+    const target = newDirectoryCugcSaveTarget("R::", "alpha.data");
+    await target.prepare!();
+    expect(request).toHaveBeenCalledOnce();
+    expect(f.getFileHandle).not.toHaveBeenCalled();
+    expect(target.createdSource()).toBeNull();
+    gestureActive = false;
+    await target.write(projectBytes(1));
+    expect(request).toHaveBeenCalledOnce();
+    expect(target.createdSource()?.sourceId).toBe("R::alpha.cugc");
+    expect([...(f.root.children!.get("alpha.cugc")!.bytes!)]).toEqual([...projectBytes(1)]);
+  });
+
+  it("reports an existing filename during preparation without changing either file", async () => {
+    const f = fixture();
+    const oldBytes = projectBytes(0);
+    f.root.children!.set("alpha.cugc", fileEntry("alpha.cugc", oldBytes));
+    const target = newDirectoryCugcSaveTarget("R::", "alpha.data");
+    await expect(target.prepare!()).rejects.toMatchObject({ code: "NAME_TAKEN" });
+    expect(f.getFileHandle).not.toHaveBeenCalled();
+    expect(f.root.children!.get("alpha.cugc")!.bytes).toBe(oldBytes);
+    expect(target.createdSource()).toBeNull();
+  });
+
+  it("rechecks a new filename when another file appears after successful preparation", async () => {
+    const f = fixture();
+    const target = newDirectoryCugcSaveTarget("R::", "alpha.data");
+    await target.prepare!();
+    const externalBytes = projectBytes(0);
+    f.root.children!.set("alpha.cugc", fileEntry("alpha.cugc", externalBytes));
+    await expect(target.write(projectBytes(1))).rejects.toMatchObject({ code: "NAME_TAKEN" });
+    expect(f.getFileHandle).not.toHaveBeenCalled();
+    expect(f.root.children!.get("alpha.cugc")!.bytes).toBe(externalBytes);
+    expect(target.createdSource()).toBeNull();
+  });
+
+  it("rechecks permission if it is revoked after preparation", async () => {
+    const f = fixture();
+    const target = newDirectoryCugcSaveTarget("R::", "alpha.data");
+    await target.prepare!();
+    vi.spyOn(f.handle, "queryPermission").mockResolvedValue("denied");
+    vi.spyOn(f.handle, "requestPermission").mockResolvedValue("denied");
+    await expect(target.write(projectBytes(1))).rejects.toMatchObject({ code: "WRITE_PERMISSION_DENIED" });
+    expect(f.getFileHandle).not.toHaveBeenCalled();
+    expect(f.root.children!.has("alpha.cugc")).toBe(false);
+  });
+
+  it("checks a missing original file during preparation and again at write time", async () => {
+    const f = fixture();
+    await expect(prepareMapFileWrite("R::missing.cugc")).rejects.toMatchObject({ code: "DIRECTORY_CHANGED" });
+    await prepareMapFileWrite("R::alpha.data");
+    f.root.children!.delete("alpha.data");
+    await expect(writeMapFile("R::alpha.data", projectBytes(1))).rejects.toMatchObject({ code: "DIRECTORY_CHANGED" });
+    expect(f.root.children!.has("alpha.data")).toBe(false);
+  });
+
+  it("reports a colliding first-save filename without opening or changing the existing file", async () => {
+    const f = fixture();
+    const oldBytes = projectBytes(0);
+    f.root.children!.set("alpha.cugc", fileEntry("alpha.cugc", oldBytes));
+    await expect(f.save(newDirectoryCugcSaveTarget("R::", "alpha.data"))).rejects.toMatchObject({
+      name: "SaveCoordinatorError", code: "SAVE_TARGET_EXISTS", stage: "write",
+      cause: { name: "FileSystemSourceError", code: "NAME_TAKEN", message: "「alpha.cugc」已存在。" },
+    });
+    expect(f.getFileHandle).not.toHaveBeenCalled();
+    expect(f.root.children!.get("alpha.cugc")!.bytes).toBe(oldBytes);
+    expect(f.coordinator.dirty).toBe(true);
+    expect(f.coordinator.lastSavedRevision).toBeNull();
+  });
+
+  it("retains a gesture-related permission cause through a readable import and the first save", async () => {
+    const f = fixture();
+    const original = new DOMException("User activation is required", "SecurityError");
+    vi.spyOn(f.handle, "queryPermission").mockImplementation(async (options) => options?.mode === "readwrite" ? "prompt" : "granted");
+    const request = vi.spyOn(f.handle, "requestPermission").mockRejectedValue(original);
+    await expect(readMapFile("R::alpha.data")).resolves.toMatchObject({ name: "alpha" });
+    f.getFileHandle.mockClear();
+    const failure = await f.save(newDirectoryCugcSaveTarget("R::", "alpha.data")).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(SaveCoordinatorError);
+    expect(failure).toMatchObject({ code: "SAVE_PERMISSION_REQUIRED", stage: "write" });
+    const adapterFailure = (failure as SaveCoordinatorError).cause as FileSystemSourceError;
+    expect(adapterFailure).toBeInstanceOf(FileSystemSourceError);
+    expect(adapterFailure.code).toBe("WRITE_PERMISSION_REQUIRED");
+    expect(adapterFailure.cause).toBe(original);
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(f.getFileHandle).not.toHaveBeenCalled();
+    expect(f.root.children!.has("alpha.cugc")).toBe(false);
+    expect(f.coordinator.dirty).toBe(true);
+    expect(f.coordinator.lastSavedRevision).toBeNull();
+  });
+
+  it("reports denied write permission after a readable precondition without altering the old project", async () => {
+    const f = fixture();
+    const oldBytes = projectBytes(0);
+    f.root.children!.set("alpha.cugc", fileEntry("alpha.cugc", oldBytes));
+    vi.spyOn(f.handle, "queryPermission").mockImplementation(async (options) => options?.mode === "readwrite" ? "denied" : "granted");
+    const request = vi.spyOn(f.handle, "requestPermission").mockResolvedValue("denied");
+    const target = existingCugcSaveTarget("R::alpha.cugc");
+    const fingerprint = await fingerprintSaveTarget(target, verify);
+    f.getFileHandle.mockClear();
+    await expect(f.save(target, fingerprint)).rejects.toMatchObject({
+      code: "SAVE_PERMISSION_DENIED", stage: "write",
+      cause: { name: "FileSystemSourceError", code: "WRITE_PERMISSION_DENIED" },
+    });
+    // The only file handle is the precondition read; write permission fails
+    // before writeMapFile can open a handle for writing.
+    expect(f.getFileHandle).toHaveBeenCalledOnce();
+    expect(request).toHaveBeenCalledOnce();
+    expect(f.root.children!.get("alpha.cugc")!.bytes).toBe(oldBytes);
+    expect(f.coordinator.dirty).toBe(true);
+    expect(f.coordinator.lastSavedRevision).toBeNull();
+  });
+
+  it.each([
+    ["removed-root", "SAVE_TARGET_UNAVAILABLE", "DIRECTORY_NOT_FOUND"],
+    ["missing-directory", "SAVE_TARGET_UNAVAILABLE", "DIRECTORY_CHANGED"],
+    ["unsupported-browser", "SAVE_WRITE_UNSUPPORTED", "UNSUPPORTED"],
+  ] as const)("classifies %s before any file creation", async (scenario, code, causeCode) => {
+    const f = fixture();
+    if (scenario === "removed-root") store.delete("R");
+    if (scenario === "unsupported-browser") Reflect.deleteProperty(f.handle, "requestPermission");
+    const target = newDirectoryCugcSaveTarget(scenario === "missing-directory" ? "R::missing" : "R::", "alpha.data");
+    await expect(f.save(target)).rejects.toMatchObject({ code, stage: "write", cause: { code: causeCode } });
+    expect(f.getFileHandle).not.toHaveBeenCalled();
+    expect(f.root.children!.has("alpha.cugc")).toBe(false);
+    expect(f.coordinator.dirty).toBe(true);
+    expect(f.coordinator.lastSavedRevision).toBeNull();
   });
 });
 

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { MapSource } from "../api/contracts";
 import {
   cugcFileName,
@@ -58,6 +58,50 @@ class FakeMapFiles {
 }
 
 describe("browser CUGC SaveTarget adapters", () => {
+  it("prepares an existing source without reading or writing its contents", async () => {
+    const fake = new FakeMapFiles();
+    const prepareMapFileWrite = vi.fn(async () => undefined);
+    const target = existingCugcSaveTarget("R::world.cugc", { ...fake.dependencies, prepareMapFileWrite });
+    await target.prepare!();
+    expect(prepareMapFileWrite).toHaveBeenCalledOnce();
+    expect(prepareMapFileWrite).toHaveBeenCalledWith("R::world.cugc");
+    expect(fake.files.size).toBe(0);
+    expect(fake.creates).toEqual([]);
+    expect(fake.writes).toEqual([]);
+  });
+
+  it("prepares a new filename and then the created source on later saves", async () => {
+    const fake = new FakeMapFiles();
+    const prepareMapFileCreate = vi.fn(async () => undefined);
+    const prepareMapFileWrite = vi.fn(async () => undefined);
+    const target = newDirectoryCugcSaveTarget("R::folder", "world.data", {
+      ...fake.dependencies, prepareMapFileCreate, prepareMapFileWrite,
+    });
+    await target.prepare!();
+    expect(prepareMapFileCreate).toHaveBeenCalledOnce();
+    expect(prepareMapFileCreate).toHaveBeenCalledWith("R::folder", "world.cugc");
+    expect(prepareMapFileWrite).not.toHaveBeenCalled();
+    expect(fake.creates).toEqual([]);
+    expect(target.createdSource()).toBeNull();
+
+    await target.write(Uint8Array.of(1, 2));
+    await target.prepare!();
+    expect(prepareMapFileCreate).toHaveBeenCalledOnce();
+    expect(prepareMapFileWrite).toHaveBeenCalledOnce();
+    expect(prepareMapFileWrite).toHaveBeenCalledWith("R::folder/world.cugc");
+    expect(fake.creates).toHaveLength(1);
+    expect(fake.writes).toEqual([]);
+  });
+
+  it("does not access real filesystem preparation when injected dependencies omit it", async () => {
+    const fake = new FakeMapFiles();
+    await expect(existingCugcSaveTarget("R::world.cugc", fake.dependencies).prepare!()).resolves.toBeUndefined();
+    await expect(newDirectoryCugcSaveTarget("R::", "world", fake.dependencies).prepare!()).resolves.toBeUndefined();
+    expect(fake.files.size).toBe(0);
+    expect(fake.creates).toEqual([]);
+    expect(fake.writes).toEqual([]);
+  });
+
   it("adapts an existing sourceId with stable identity and copied reads/writes", async () => {
     const fake = new FakeMapFiles();
     const sourceId = "R::projects/world.cugc";

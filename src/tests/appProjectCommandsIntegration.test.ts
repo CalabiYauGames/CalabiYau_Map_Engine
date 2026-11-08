@@ -630,9 +630,10 @@ describe("App location-first project creation", () => {
     const create = appCallback("createNewProject", "activateWorkspaceMap");
     expectInOrder(create, [
       "pickSaveFileTarget(cugcFileName(settings.mapName))",
+      "newDirectoryCugcSaveTarget",
+      "await prepareSaveTarget(target)",
       "buildBlankNativeBaseline",
       "materializeProjectData",
-      "newDirectoryCugcSaveTarget",
       "encodeCugcProject",
       "session.coordinator.save",
       "target.createdSource()",

@@ -7,6 +7,7 @@ export interface SaveCandidateIdentity {
   readonly commitId: string;
 }
 
+/** Validate the supplied content; its identity is reusable for identical bytes. */
 export type SaveCandidateVerifier = (
   bytes: Uint8Array,
 ) => SaveCandidateIdentity | Promise<SaveCandidateIdentity>;
@@ -24,6 +25,11 @@ export interface SaveTargetSnapshot {
 export interface SaveTarget {
   readonly kind: SaveTargetKind;
   readonly identity: string;
+  /**
+   * Optional advisory permission/name check, called before expensive encoding.
+   * Must not write. Success does not replace the final CAS and write checks.
+   */
+  prepare?(): Promise<void>;
   /** `null` means the selected target does not exist yet. */
   read(): Promise<SaveTargetSnapshot | null>;
   /** Resolves only after the platform adapter's write/close boundary. */
@@ -44,7 +50,11 @@ export type SaveCoordinatorErrorCode =
   | "SAVE_REVISION_INVALID"
   | "SAVE_TARGET_EXTERNALLY_MODIFIED"
   | "SAVE_TARGET_IDENTITY_CHANGED"
+  | "SAVE_TARGET_EXISTS"
+  | "SAVE_TARGET_UNAVAILABLE"
+  | "SAVE_PERMISSION_REQUIRED"
   | "SAVE_PERMISSION_DENIED"
+  | "SAVE_WRITE_UNSUPPORTED"
   | "SAVE_TARGET_LOCKED"
   | "SAVE_COMMIT_VERIFY_FAILED"
   | "SAVE_RACE_DETECTED"
@@ -103,6 +113,23 @@ function domErrorName(error: unknown): string | undefined {
 function classifyPlatformFailure(error: unknown, stage: SaveStage): never {
   if (error instanceof SaveCoordinatorError) throw error;
   const name = domErrorName(error);
+  // Adapters can reject before opening a write stream. Keep those known causes
+  // distinct from an unknown write/close result, without importing browser I/O.
+  if (name === "FileSystemSourceError" && typeof error === "object" && error !== null && "code" in error) {
+    switch (error.code) {
+      case "WRITE_PERMISSION_REQUIRED":
+        saveFailure("SAVE_PERMISSION_REQUIRED", "Save target write permission requires a new user action.", stage, error);
+      case "WRITE_PERMISSION_DENIED":
+        saveFailure("SAVE_PERMISSION_DENIED", "Save target permission was denied or revoked.", stage, error);
+      case "NAME_TAKEN":
+        saveFailure("SAVE_TARGET_EXISTS", "A file with the requested save name already exists.", stage, error);
+      case "DIRECTORY_CHANGED":
+      case "DIRECTORY_NOT_FOUND":
+        saveFailure("SAVE_TARGET_UNAVAILABLE", "The save target directory or file is no longer available.", stage, error);
+      case "UNSUPPORTED":
+        saveFailure("SAVE_WRITE_UNSUPPORTED", "This browser does not support writing to the save target.", stage, error);
+    }
+  }
   if (name === "NotAllowedError" || name === "SecurityError") {
     saveFailure("SAVE_PERMISSION_DENIED", "Save target permission was denied or revoked.", stage, error);
   }
@@ -124,8 +151,23 @@ function classifyPlatformFailure(error: unknown, stage: SaveStage): never {
   saveFailure("SAVE_COMMIT_UNCERTAIN", "The save target could not be verified.", stage, error);
 }
 
-async function digest(bytes: Uint8Array): Promise<string> {
-  return sha256Hex(copiedBytes(bytes).buffer);
+/** Every caller owns these bytes; external verifiers/targets only receive copies. */
+async function digest(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
+  const buffer = bytes.buffer instanceof ArrayBuffer
+    && bytes.byteOffset === 0
+    && bytes.byteLength === bytes.buffer.byteLength
+    ? bytes.buffer
+    : copiedBytes(bytes).buffer;
+  return sha256Hex(buffer);
+}
+
+/** Authorize/check early while preserving the adapter's actionable failure. */
+export async function prepareSaveTarget(target: SaveTarget): Promise<void> {
+  try {
+    await target.prepare?.();
+  } catch (error) {
+    classifyPlatformFailure(error, "precondition");
+  }
 }
 
 /** mtime is a hint; stable identity + length + strong content digest decide equality. */
@@ -458,24 +500,14 @@ export class SaveCoordinator {
     if (bytes.byteLength !== candidate.bytes.byteLength || hash !== candidate.sha256) {
       saveFailure("SAVE_RACE_DETECTED", "Readback contains third-party or partial bytes.", "post-verify");
     }
-    const identity = await verifiedIdentity(this.#verifier, bytes, "post-verify");
-    if (
-      identity.projectId !== candidate.identity.projectId
-      || identity.persistedRevision !== candidate.identity.persistedRevision
-      || identity.commitId !== candidate.identity.commitId
-    ) {
-      saveFailure(
-        "SAVE_COMMIT_VERIFY_FAILED",
-        "Readback projectId/revision/commitId differs from the candidate.",
-        "post-verify",
-      );
-    }
+    // Full readback length + SHA-256 match the already validated frozen bytes.
+    // Reuse their content identity instead of decoding/verifying them again.
     return Object.freeze({
       identity: snapshot.identity,
       byteLength: bytes.byteLength,
       lastModifiedHint: snapshot.lastModifiedHint ?? null,
       sha256: hash,
-      ...identity,
+      ...candidate.identity,
     });
   }
 

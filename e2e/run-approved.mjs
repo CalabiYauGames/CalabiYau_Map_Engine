@@ -38,7 +38,7 @@ export const APPROVED_E2E_SUITES = Object.freeze({
   touch: ["touch-controls.mjs"],
   "character-silhouette": ["character-silhouette.mjs"],
   "preview-bloom": ["preview-bloom.mjs"],
-  project: ["project-authoring.mjs", "legacy-project.mjs"],
+  project: ["project-authoring.mjs", "legacy-project.mjs", "save-preflight.mjs"],
 });
 
 function fail(message) {
