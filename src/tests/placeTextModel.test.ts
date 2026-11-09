@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ActorBatch } from "../data/compileInWorker";
-import type { PixelData } from "../tools/textToModel/computeText";
+import type { PixelData } from "../tools/textToModel/textToRects";
 import type { PaintCandidate } from "../tools/imageMap/paintFormula";
 import { PLATE_ITEM_ID } from "../tools/imageMap/plate";
 import { placeTextModel, type TextPlacementRequest } from "../tools/textToModel/placeTextModel";
@@ -40,6 +40,13 @@ function plates(plan: ReturnType<typeof placeTextModel>): Extract<ActorBatch, { 
     if (batch.kind !== "plates") throw new Error(`expected a plate batch, got ${batch.kind}`);
     return batch;
   });
+}
+
+function blockBatch(plan: ReturnType<typeof placeTextModel>): Extract<ActorBatch, { kind: "blocks" }> {
+  if (Array.isArray(plan.batch) || plan.batch.kind !== "blocks") {
+    throw new Error("expected a single block batch");
+  }
+  return plan.batch;
 }
 
 describe("placeTextModel in plate mode", () => {
@@ -143,8 +150,103 @@ describe("placeTextModel in plate mode", () => {
     expect(plan.blocks).toBe(0);
     expect(plan.batch).toEqual([]);
   });
+});
 
-  it("keeps the block mode unimplemented for now", () => {
-    expect(() => placeTextModel(request({ mode: "block" }))).toThrow(/尚未实现/);
+describe("placeTextModel in block mode", () => {
+  it("places one block per opaque pixel on the grid", () => {
+    const plan = placeTextModel(request({ mode: "block" }));
+    const batch = blockBatch(plan);
+
+    // 4x2 canvas: row 0 is the top row and lands at z=31, row 1 at z=30.
+    expect(plan.blocks).toBe(8);
+    expect(plan.span).toEqual({ x: 4, y: 1, z: 2 });
+    expect(batch.rotation).toBe(0);
+    expect([...batch.cells]).toEqual([
+      10, 20, 31, 11, 20, 31, 12, 20, 31, 13, 20, 31,
+      10, 20, 30, 11, 20, 30, 12, 20, 30, 13, 20, 30,
+    ]);
+  });
+
+  it("stacks depth layers along the normal", () => {
+    const plan = placeTextModel(request({
+      mode: "block",
+      depth: 2,
+      pixelData: { data: [{ x1: 0, y1: 0, x2: 1, y2: 1 }], width: 4, height: 2 },
+    }));
+    const batch = blockBatch(plan);
+
+    expect(plan.blocks).toBe(2);
+    expect(plan.span).toEqual({ x: 4, y: 2, z: 2 });
+    expect([...batch.cells]).toEqual([10, 20, 31, 10, 21, 31]);
+  });
+
+  it("mirrors columns when flipHorizontal is set", () => {
+    const pixelData: PixelData = {
+      data: [{ x1: 0, y1: 0, x2: 1, y2: 1 }],
+      width: 4,
+      height: 2,
+    };
+    const normal = placeTextModel(request({ mode: "block", pixelData }));
+    const flipped = placeTextModel(request({ mode: "block", pixelData, flipHorizontal: true }));
+
+    expect([...blockBatch(normal).cells]).toEqual([10, 20, 31]);
+    expect([...blockBatch(flipped).cells]).toEqual([13, 20, 31]);
+  });
+
+  it("uses the floor orientation's axes", () => {
+    const plan = placeTextModel(request({ mode: "block", orientation: "floor-xy" }));
+    const batch = blockBatch(plan);
+
+    expect(plan.span).toEqual({ x: 4, y: 2, z: 1 });
+    expect([...batch.cells.slice(0, 3)]).toEqual([10, 21, 30]);
+  });
+
+  it("uses the wall-yz orientation's axes", () => {
+    const plan = placeTextModel(request({ mode: "block", orientation: "wall-yz" }));
+    const batch = blockBatch(plan);
+
+    expect(plan.span).toEqual({ x: 1, y: 4, z: 2 });
+    expect([...batch.cells.slice(0, 3)]).toEqual([10, 20, 31]);
+  });
+
+  it("solves the dye and item from the palette", () => {
+    const custom: PaintCandidate = {
+      itemId: 42,
+      surface: { base: [255, 255, 255], mask: 1 },
+    };
+    const plan = placeTextModel(request({
+      mode: "block",
+      palette: [custom],
+      color: [255, 0, 0],
+    }));
+    const batch = blockBatch(plan);
+
+    expect(batch.colors[0]).toBeCloseTo(1);
+    expect(batch.colors[1]).toBeCloseTo(0);
+    expect(batch.colors[2]).toBeCloseTo(0);
+    expect([...new Set(batch.itemIds)]).toEqual([42]);
+    expect(plan.mix).toEqual([{ itemId: 42, count: plan.blocks }]);
+  });
+
+  it("requires an integer origin and integer depth", () => {
+    expect(() => placeTextModel(request({ mode: "block", origin: { x: 10.5, y: 20, z: 30 } })))
+      .toThrow(/整数/);
+    expect(() => placeTextModel(request({ mode: "block", depth: 1.5 })))
+      .toThrow(/整数/);
+  });
+
+  it("rejects text that does not fit the map", () => {
+    expect(() => placeTextModel(request({ mode: "block", origin: { x: 125, y: 20, z: 30 } })))
+      .toThrow(/超出地图边界/);
+  });
+
+  it("returns an empty plan for an empty canvas", () => {
+    const plan = placeTextModel(request({
+      mode: "block",
+      pixelData: { data: [], width: 4, height: 2 },
+    }));
+
+    expect(plan.blocks).toBe(0);
+    expect(plan.batch).toEqual([]);
   });
 });

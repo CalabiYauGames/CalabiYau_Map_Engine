@@ -5,8 +5,7 @@
  * 界面把用户设置整理成 `TextPlacementRequest`，调用 `placeTextModel`，
  * 再把返回的 `TextPlan` 用于预览、统计和底部的生成按钮。
  *
- * `placeTextModel` 目前实现了 `plate` 分支，`block` 分支仍待补全。
- * 完整契约如下：
+ * `placeTextModel` 按 `mode` 选择拼法，完整契约如下：
  * 1. 校验 `origin`、`depth`、`grid` 能否容纳 `pixelData` 与 `size`，不能容纳时抛出
  *    `Error`（消息会直接显示在弹窗里）；
  * 2. 按 `mode` 选择图元：`block` 逐像素放整格方块；`plate` 每个合并矩形
@@ -17,14 +16,14 @@
  * 5. 返回批次、块数、占用范围，以及可选的预览与统计字段。
  */
 
-// 中文：文字摆放契约——UI 输入类型、输出方案类型与斜板摆放入口。
+// 中文：文字摆放契约——UI 输入类型、输出方案类型与摆放入口。
 
 import type { ActorBatch } from "../../data/compileInWorker";
 import type { MapGrid } from "../../data/mapGrid";
-import { solveBest, unionReachableRange, type PaintCandidate, type Rgb, type ToneMapping } from "../imageMap/paintFormula";
+import { solveBest, unionReachableRange, type ChosenPixel, type PaintCandidate, type Rgb, type ToneMapping } from "../imageMap/paintFormula";
 import { PLATE_AIM, PLATE_ITEM_ID, PLATE_THICKNESS, plateCentre, plateScale } from "../imageMap/plate";
-import type { Orientation } from "../imageMap/planImage";
-import type { PixelData } from "./computeText";
+import { cellFor, type Orientation } from "../imageMap/planImage";
+import type { PixelData, Rect } from "./textToRects";
 
 /** 文字生成的拼法。 */
 // 中文：拼法：逐像素整格方块，或每个合并矩形一块斜板。
@@ -108,11 +107,14 @@ export interface TextPlan {
  * 同步函数即可：文字量远小于模型体素化，界面会在输入停顿后直接调用。
  * 失败时抛出 `Error`，错误消息会原样显示在弹窗的预览区。
  */
-// 中文：摆放入口——校验输入，把每个合并矩形写成按实际尺寸缩放的斜板。
+// 中文：摆放入口——按拼法分派到整格方块或缩放斜板。
 export function placeTextModel(request: TextPlacementRequest): TextPlan {
-  if (request.mode !== "plate") {
-    throw new Error("方块模式尚未实现");
-  }
+  assertCanvas(request.pixelData);
+  return request.mode === "plate" ? placeTextPlates(request) : placeTextBlocks(request);
+}
+
+// 中文：斜板拼法——每个合并矩形一块按实际尺寸缩放的斜板。
+function placeTextPlates(request: TextPlacementRequest): TextPlan {
   assertPlatePlacement(request);
 
   const { pixelData, orientation, origin, size, depth, flipHorizontal, palette, color, mapping } = request;
@@ -122,8 +124,7 @@ export function placeTextModel(request: TextPlacementRequest): TextPlan {
 
   const plate = palette.find((candidate) => candidate.itemId === PLATE_ITEM_ID);
   if (!plate) throw new Error(`斜板模式需要调色板包含斜板（物品 ${PLATE_ITEM_ID}）。`);
-  const range = unionReachableRange([plate]);
-  const solved = solveBest([plate], color, mapping, range);
+  const { solved, range, errorSum } = solveText([plate], color, mapping);
 
   // Image pixels are square tiles in the target plane; a merged rectangle spans
   // several of them and becomes one plate sized to that full extent.
@@ -155,17 +156,8 @@ export function placeTextModel(request: TextPlacementRequest): TextPlan {
       groups.set(key, group);
     }
     group.positions.push(centre[0], centre[1], centre[2]);
-
-    for (let py = y1; py < y2; py += 1) {
-      for (let px = x1; px < x2; px += 1) {
-        const at = (py * width + px) * 4;
-        preview[at] = solved.rendered[0];
-        preview[at + 1] = solved.rendered[1];
-        preview[at + 2] = solved.rendered[2];
-        preview[at + 3] = 255;
-      }
-    }
   }
+  fillPreview(preview, data, width, solved.rendered);
 
   const batch: ActorBatch[] = [];
   for (const group of groups.values()) {
@@ -188,10 +180,6 @@ export function placeTextModel(request: TextPlacementRequest): TextPlan {
     });
   }
 
-  const errorSum = Math.abs(solved.rendered[0] - color[0])
-    + Math.abs(solved.rendered[1] - color[1])
-    + Math.abs(solved.rendered[2] - color[2]);
-
   return {
     batch,
     blocks: data.length,
@@ -206,25 +194,89 @@ export function placeTextModel(request: TextPlacementRequest): TextPlan {
   };
 }
 
-// 中文：斜板摆放的输入校验——尺寸、厚度、锚点与地图边界。
-function assertPlatePlacement(request: TextPlacementRequest): void {
-  const { pixelData, size, depth, orientation, origin, grid } = request;
+// 中文：整格方块拼法——每个不透明像素按 depth 层放置紧凑方块。
+function placeTextBlocks(request: TextPlacementRequest): TextPlan {
+  const { pixelData, orientation, origin, depth, flipHorizontal, palette, color, mapping } = request;
+  const { data, width, height } = pixelData;
+  const span = assertBlockPlacement(request);
+  if (data.length === 0) return { batch: [], blocks: 0, span };
+
+  const { solved, range, errorSum } = solveText(palette, color, mapping);
+
+  let pixels = 0;
+  for (const rect of data) pixels += (rect.x2 - rect.x1) * (rect.y2 - rect.y1);
+  const blocks = pixels * depth;
+
+  const cells = new Uint16Array(blocks * 3);
+  const colors = new Float32Array(blocks * 3);
+  const itemIds = new Uint16Array(blocks);
+  let index = 0;
+  for (const rect of data) {
+    for (let row = rect.y1; row < rect.y2; row += 1) {
+      for (let column = rect.x1; column < rect.x2; column += 1) {
+        // Mirror before mapping, exactly like the picture-to-blocks path.
+        const placed = cellFor(
+          orientation,
+          origin,
+          flipHorizontal ? width - 1 - column : column,
+          row,
+          height,
+        );
+        for (let layer = 0; layer < depth; layer += 1) {
+          const [x, y, z] = layerCell(orientation, placed, layer);
+          cells[index * 3] = x;
+          cells[index * 3 + 1] = y;
+          cells[index * 3 + 2] = z;
+          colors[index * 3] = solved.input[0];
+          colors[index * 3 + 1] = solved.input[1];
+          colors[index * 3 + 2] = solved.input[2];
+          itemIds[index] = solved.itemId;
+          index += 1;
+        }
+      }
+    }
+  }
+
+  const preview = new Uint8ClampedArray(width * height * 4);
+  fillPreview(preview, data, width, solved.rendered);
+
+  return {
+    batch: { kind: "blocks", cells, colors, itemIds, rotation: 0 },
+    blocks,
+    span,
+    preview,
+    previewWidth: width,
+    previewHeight: height,
+    mix: [{ itemId: solved.itemId, count: blocks }],
+    meanError: errorSum / 3,
+    clipped: solved.clipped ? blocks : 0,
+    reachable: range,
+  };
+}
+
+// 中文：文字画布必须是正整数尺寸。
+function assertCanvas(pixelData: PixelData): void {
   if (!Number.isInteger(pixelData.width) || !Number.isInteger(pixelData.height)
     || pixelData.width < 1 || pixelData.height < 1) {
     throw new Error("文字画布尺寸必须是不小于 1 的整数。");
   }
-  if (!Number.isFinite(size.width) || !Number.isFinite(size.height) || size.width <= 0 || size.height <= 0) {
-    throw new Error("成品尺寸必须大于 0。");
-  }
-  if (!Number.isFinite(depth) || depth <= 0) {
-    throw new Error("厚度必须大于 0。");
-  }
-  const span = sizeTransform(size.width, size.height, depth, orientation);
+}
+
+// 中文：锚点与占用范围必须落在地图网格内。
+function assertBounds(
+  origin: { x: number; y: number; z: number },
+  span: { x: number; y: number; z: number },
+  grid: MapGrid,
+  integerOrigin: boolean,
+): void {
   const axes: [keyof MapGrid, string][] = [["x", "X"], ["y", "Y"], ["z", "Z"]];
   for (const [axis, label] of axes) {
     const start = origin[axis];
     if (!Number.isFinite(start) || start < 0) {
       throw new Error(`${label} 起点必须是不小于 0 的数值。`);
+    }
+    if (integerOrigin && !Number.isInteger(start)) {
+      throw new Error(`${label} 起点必须是整数。`);
     }
     if (start + span[axis] > grid[axis] + 1e-6) {
       throw new Error(
@@ -232,6 +284,75 @@ function assertPlatePlacement(request: TextPlacementRequest): void {
       );
     }
   }
+}
+
+// 中文：斜板摆放的输入校验——尺寸、厚度、锚点与地图边界。
+function assertPlatePlacement(request: TextPlacementRequest): void {
+  const { size, depth, orientation, origin, grid } = request;
+  if (!Number.isFinite(size.width) || !Number.isFinite(size.height) || size.width <= 0 || size.height <= 0) {
+    throw new Error("成品尺寸必须大于 0。");
+  }
+  if (!Number.isFinite(depth) || depth <= 0) {
+    throw new Error("厚度必须大于 0。");
+  }
+  assertBounds(origin, sizeTransform(size.width, size.height, depth, orientation), grid, false);
+}
+
+// 中文：方块摆放的输入校验——厚度是整数层数，锚点必须是整格。
+function assertBlockPlacement(request: TextPlacementRequest): { x: number; y: number; z: number } {
+  const { pixelData, depth, orientation, origin, grid } = request;
+  if (!Number.isInteger(depth) || depth < 1) {
+    throw new Error("方块模式的厚度必须是不小于 1 的整数。");
+  }
+  const span = sizeTransform(pixelData.width, pixelData.height, depth, orientation);
+  assertBounds(origin, span, grid, true);
+  return span;
+}
+
+// 中文：反解目标色的染料，并给出可复用的统计量。
+function solveText(
+  candidates: readonly PaintCandidate[],
+  color: Rgb,
+  mapping: ToneMapping,
+): { solved: ChosenPixel; range: [number, number]; errorSum: number } {
+  if (candidates.length === 0) throw new Error("至少要选择一种方块。");
+  const range = unionReachableRange(candidates);
+  const solved = solveBest(candidates, color, mapping, range);
+  const errorSum = Math.abs(solved.rendered[0] - color[0])
+    + Math.abs(solved.rendered[1] - color[1])
+    + Math.abs(solved.rendered[2] - color[2]);
+  return { solved, range, errorSum };
+}
+
+// 中文：把合并矩形填进 RGBA 预览，透明像素保持 0。
+function fillPreview(
+  preview: Uint8ClampedArray<ArrayBuffer>,
+  data: readonly Rect[],
+  width: number,
+  rendered: Rgb,
+): void {
+  for (const rect of data) {
+    for (let row = rect.y1; row < rect.y2; row += 1) {
+      for (let column = rect.x1; column < rect.x2; column += 1) {
+        const at = (row * width + column) * 4;
+        preview[at] = rendered[0];
+        preview[at + 1] = rendered[1];
+        preview[at + 2] = rendered[2];
+        preview[at + 3] = 255;
+      }
+    }
+  }
+}
+
+// 中文：沿文字平面正法线把整格方块推出一层。
+function layerCell(
+  orientation: Orientation,
+  cell: [number, number, number],
+  layer: number,
+): [number, number, number] {
+  if (orientation === "wall-xz") return [cell[0], cell[1] + layer, cell[2]];
+  if (orientation === "wall-yz") return [cell[0] + layer, cell[1], cell[2]];
+  return [cell[0], cell[1], cell[2] + layer];
 }
 
 function sizeTransform(width: number, height: number, depth: number, orientation: Orientation): {x:number,y:number,z:number}{

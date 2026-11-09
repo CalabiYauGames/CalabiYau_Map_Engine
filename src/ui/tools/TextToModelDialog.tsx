@@ -14,7 +14,7 @@ import type { Rgb, ToneMapping } from "../../tools/imageMap/paintFormula";
 import { ORIENTATION_LABELS, type Orientation } from "../../tools/imageMap/planImage";
 import { PLATE_ITEM_ID } from "../../tools/imageMap/plate";
 import { placeTextModel, type TextBuildMode, type TextPlan } from "../../tools/textToModel/placeTextModel";
-import type { PixelData } from "../../tools/textToModel/computeText";
+import type { PixelData } from "../../tools/textToModel/textToRects";
 import { textToRects } from "../../tools/textToModel/textToRects";
 import { isPrimaryButton } from "../pointerGuards";
 import { hexOf, PaintBlockSection, rgbOf, usePaintPalette } from "./PaintBlockSection";
