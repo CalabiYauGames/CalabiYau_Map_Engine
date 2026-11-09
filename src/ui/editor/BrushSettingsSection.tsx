@@ -83,7 +83,7 @@ export function BrushSettingsSection(props: BrushSettingsSectionProps) {
     props.onSettings(adjusted);
   };
 
-  return <section className="workspace-section" aria-labelledby={`${id}-heading`}>
+  return <section className="workspace-section editor-brush-settings" aria-labelledby={`${id}-heading`}>
     <h3 id={`${id}-heading`}>笔刷</h3>
     <div className="editor-fields">
       <div className="editor-field">

@@ -9,6 +9,7 @@ import { loadItemCatalog, type ItemLookup } from "./api/loadItemCatalog";
 import { loadMeshLibrary, type MeshLibrary } from "./api/loadMeshLibrary";
 import { loadTextureLibrary, type TextureLibrary } from "./api/loadTextureLibrary";
 import { sha256Hex } from "./api/sha256";
+import { randomUuid } from "./api/randomUuid";
 import { createMapEngineAdapter, MapEngineAdapterError } from "./mcp/adapter";
 import { useMapEngineMcpBridge } from "./mcp/useMapEngineMcpBridge";
 import type { ImportedMap, ItemCatalogEntry, MapLinks, MapSource, SourceListResponse } from "./api/contracts";
@@ -110,15 +111,22 @@ import { editorRenderStateChanged, editorUiRevision } from "./state/editorSubscr
 import { useMapSettingsStore } from "./state/mapSettingsStore";
 import { usePaintBlockStore } from "./state/paintBlockStore";
 import { useSettingsStore } from "./state/settingsStore";
-import { shortcutMatches, useShortcutStore, type ShortcutCommandId } from "./state/shortcutStore";
+import { shortcutMatches, useShortcutStore, type ShortcutBindings, type ShortcutCommandId } from "./state/shortcutStore";
+import { shouldShowVirtualControls, useVirtualControlsStore } from "./state/virtualControlsStore";
+import { useVirtualInputStore, virtualModifierLatches } from "./state/virtualInputStore";
 import { useViewPreferencesStore } from "./state/viewPreferencesStore";
+import {
+  resolveTemporaryHidden,
+  temporaryHiddenIsEmpty,
+  useTemporaryVisibilityStore,
+} from "./state/temporaryVisibilityStore";
 import { useViewerStore } from "./state/viewerStore";
 import { useWorkspaceStore } from "./state/workspaceStore";
 import { blockMaterialSurfaces } from "./tools/imageMap/blockBase";
 import type { BuildTarget, GeneratorAction } from "./tools/generatorOutput";
 import { mapFileName, mapNameError, mapSettingsEqual, copyMapName, headerPatchFor, showNameOf, DEFAULT_MAP_SETTINGS, PAYLOAD_MAP_NAME, type MapSettings } from "./tools/mapSettings";
 import { decodeMosaSettings, encodeMosaSettings, type MosaSettings } from "./tools/mosaSettings";
-import { X } from "lucide-react";
+import { PanelRightClose, PanelRightOpen } from "lucide-react";
 import { EditorPanel } from "./ui/EditorPanel";
 import { panelForEditState } from "./ui/editPanelNavigation";
 import { EditMenu } from "./ui/editor/EditMenu";
@@ -129,25 +137,28 @@ import { TransformToggle } from "./ui/editor/TransformToggle";
 import { SelectionInspector } from "./ui/editor/SelectionInspector";
 import { ConfirmDialog } from "./ui/ConfirmDialog";
 import { ContextShortcutHints } from "./ui/ContextShortcutHints";
+import { VirtualControls } from "./ui/virtual/VirtualControls";
+import { virtualCommandEvent, type EditorCommandEvent } from "./ui/virtual/virtualCommandEvent";
+import type { VirtualControlsActions, VirtualControlsContext } from "./ui/virtual/virtualControlTypes";
 import { CreateProjectDialog, type CreateProjectLocation } from "./ui/CreateProjectDialog";
 import { ErrorState } from "./ui/ErrorState";
 import { ActorInspector } from "./ui/Inspector";
 import { KeyboardHelpDialog } from "./ui/KeyboardHelpDialog";
 import { PanelResizer } from "./ui/PanelResizer";
-import { useInputInterfaceMode } from "./ui/inputInterface";
-import { installKeyboardLock, viewportKeyboardBlocked } from "./ui/keyboardGuards";
+import { currentInputInterfaceMode, useDefaultInputInterfaceMode, useInputInterfaceMode } from "./ui/inputInterface";
+import { installKeyboardLock, modalOpen, viewportKeyboardBlocked } from "./ui/keyboardGuards";
 import { LoadingState } from "./ui/LoadingState";
 import { MapTabs } from "./ui/MapTabs";
 import { importMobileMapSourcesSequentially } from "./ui/mobileMapImport";
 import { MapSettingsDialog } from "./ui/MapSettingsDialog";
-import { MobileFullscreenGuide } from "./ui/MobileFullscreenGuide";
+import { isMobileDevice, MobileFullscreenGuide } from "./ui/MobileFullscreenGuide";
 import { OpenMapDialog } from "./ui/OpenMapDialog";
 import { SceneViewport } from "./ui/SceneViewport";
 import { SettingsDialog } from "./ui/SettingsDialog";
 import { contextualShortcuts, shortcutSections, shouldOpenShortcutHelp } from "./ui/shortcuts";
 import { StatusBar } from "./ui/StatusBar";
 import { Toast, type ToastNotice } from "./ui/Toast";
-import { TopToolbar } from "./ui/TopToolbar";
+import { TopToolbar, type TemporaryVisibilityToolbarState } from "./ui/TopToolbar";
 import { ToolsPanel } from "./ui/ToolsPanel";
 import { ImageToMapDialog, type ImageToMapSubmission } from "./ui/tools/ImageToMapDialog";
 import { MapOptimizationDialog, type MapOptimizationKind } from "./ui/tools/MapOptimizationDialog";
@@ -230,6 +241,7 @@ import {
   SaveCoordinator,
   fingerprintSaveTarget,
   navigatorSaveExternalLock,
+  prepareSaveTarget,
   type SaveTarget,
   type TargetFingerprint,
 } from "./project/saveCoordinator";
@@ -882,6 +894,15 @@ function editorIdsForProjectActors(
   return resolved;
 }
 
+// 中文：笔刷擦除/上色跳过临时隐藏的物件——看不见的东西不应被顺手改掉。
+/** Drop ids the 临时显示开关 has hidden: a brush acts on what the builder can see. */
+function withoutTemporaryHidden(model: EditorModel, ids: number[]): number[] {
+  const hidden = useTemporaryVisibilityStore.getState().hiddenFor(model);
+  if (temporaryHiddenIsEmpty(hidden)) return ids;
+  const resolved = resolveTemporaryHidden(model, hidden);
+  return ids.filter((id) => !resolved.has(id));
+}
+
 function actorProjectionForEditor(
   model: ProjectModel | null,
   editor: EditorModel | null,
@@ -1321,6 +1342,8 @@ export function App() {
   const controllerRef = useRef<SceneController | null>(null);
   /** Physical hold key used to select one member instead of its owning Object. */
   const selectionDrillHeldCodeRef = useRef<string | null>(null);
+  /** The editor keyboard's command body, reachable by the touch overlay's buttons. */
+  const virtualEditorCommandRef = useRef<((event: EditorCommandEvent, command: ShortcutCommandId) => void) | null>(null);
   const loadAbortRef = useRef<AbortController | null>(null);
   const importAbortRef = useRef<AbortController | null>(null);
   const sourceBrowseAbortRef = useRef<AbortController | null>(null);
@@ -1478,7 +1501,16 @@ export function App() {
   const navmeshVisible = useViewerStore((state) => state.navmeshVisible);
   const gridVisible = useViewPreferencesStore((state) => state.gridVisible);
   const zeroScaleGlassVisible = useViewPreferencesStore((state) => state.zeroScaleGlassVisible);
+  const linksVisible = useViewPreferencesStore((state) => state.linksVisible);
   const actorsVisible = useViewerStore((state) => state.actorsVisible);
+  const temporaryVisibilityRevision = useTemporaryVisibilityStore((state) => state.revision);
+  /**
+   * The read-only viewer's pick, promoted to its authoring owner (the whole
+   * Object or Prefab instance). Outside edit mode this, not the editor's
+   * selection, is what the 临时显示开关 acts on.
+   */
+  const [viewPickedIds, setViewPickedIds] = useState<readonly number[]>([]);
+  const viewPickedIdsRef = useRef<readonly number[]>([]);
   const error = useViewerStore((state) => state.error);
   const setPhase = useViewerStore((state) => state.setPhase);
   const setConfig = useViewerStore((state) => state.setConfig);
@@ -1493,7 +1525,6 @@ export function App() {
   const setNavmeshVisible = useViewerStore((state) => state.setNavmeshVisible);
   const setGridVisible = useViewPreferencesStore((state) => state.setGridVisible);
   const setZeroScaleGlassVisible = useViewPreferencesStore((state) => state.setZeroScaleGlassVisible);
-  const setActorsVisible = useViewerStore((state) => state.setActorsVisible);
   const setError = useViewerStore((state) => state.setError);
   const workspaceEntries = useWorkspaceStore((state) => state.maps);
   const workspaceOpen = useWorkspaceStore((state) => state.panelOpen);
@@ -1565,9 +1596,11 @@ export function App() {
   /** Where the right-click panel is standing, or null when it is not up. */
   const [editMenu, setEditMenu] = useState<{ x: number; y: number } | null>(null);
   const [airWallPreviewFaces, setAirWallPreviewFaces] = useState<AirWallFaces | null>(null);
-  /** Whether the editor's right-hand selection column was put away by hand. */
-  const [selectionSidebarDismissed, setSelectionSidebarDismissed] = useState(false);
-  const [selectionSidebarWidth, setSelectionSidebarWidth] = useState(320);
+  /** The editor's right-hand selection column: expanded or collapsed by hand only, and persisted. */
+  const selectionSidebarOpen = useWorkspaceStore((state) => state.selectionPanelOpen);
+  const setSelectionSidebarOpen = useWorkspaceStore((state) => state.setSelectionPanelOpen);
+  const selectionSidebarWidth = useWorkspaceStore((state) => state.selectionPanelWidth);
+  const setSelectionSidebarWidth = useWorkspaceStore((state) => state.setSelectionPanelWidth);
   const selectionSidebarRef = useRef<HTMLElement>(null);
   const [pendingPrefabPlacement, setPendingPrefabPlacementState] = useState<PendingPrefabPlacement | null>(null);
   const pendingPrefabPlacementRef = useRef<PendingPrefabPlacement | null>(null);
@@ -2325,13 +2358,19 @@ export function App() {
 
   useEffect(() => {
     const narrowViewport = window.matchMedia("(max-width: 900px)");
+    const shortViewport = window.matchMedia("(max-height: 520px)");
     const closePanelsForNarrowViewport = () => {
-      if (!narrowViewport.matches) return;
+      if (!narrowViewport.matches && !(shortViewport.matches && currentInputInterfaceMode() === "touch")) return;
       setWorkspaceOpen(false);
+      useWorkspaceStore.getState().setSelectionPanelOpen(false);
     };
     closePanelsForNarrowViewport();
     narrowViewport.addEventListener("change", closePanelsForNarrowViewport);
-    return () => narrowViewport.removeEventListener("change", closePanelsForNarrowViewport);
+    shortViewport.addEventListener("change", closePanelsForNarrowViewport);
+    return () => {
+      narrowViewport.removeEventListener("change", closePanelsForNarrowViewport);
+      shortViewport.removeEventListener("change", closePanelsForNarrowViewport);
+    };
   }, [setWorkspaceOpen]);
 
   /** Remember which file the open map can be written back to, if any. */
@@ -2762,6 +2801,7 @@ export function App() {
       if (restored) controller.restoreCamera(restored);
       controller.setGridVisible(useViewPreferencesStore.getState().gridVisible);
       controller.setZeroScaleGlassVisible(useViewPreferencesStore.getState().zeroScaleGlassVisible);
+      controller.setLinksVisible(useViewPreferencesStore.getState().linksVisible);
       controller.setNavmeshVisible(useViewerStore.getState().navmeshVisible);
       controller.setActorsVisible(useViewerStore.getState().actorsVisible);
       sourceBytesRef.current = compiled.sourceBytes;
@@ -3276,6 +3316,7 @@ export function App() {
     importAbortRef.current = abort;
     setError(null);
     setPhase("importing");
+    let scenePresented = false;
     try {
       // Without a mounted directory the project leaves through a download, so
       // the destination is chosen now: the baseline build and encode below can
@@ -3285,6 +3326,16 @@ export function App() {
         : await pickSaveFileTarget(cugcFileName(settings.mapName));
       if (!location.directoryId && !downloadTarget) {
         finishSourceListing();
+        return false;
+      }
+      const fileName = cugcFileName(settings.mapName);
+      const target = location.directoryId
+        ? newDirectoryCugcSaveTarget(location.directoryId, fileName)
+        : null;
+      // Check permission and name availability before building the new project.
+      if (target) await prepareSaveTarget(target);
+      if (abort.signal.aborted || !replacementCurrent(replacement)) {
+        if (importAbortRef.current === abort) settleCancelledReplacement();
         return false;
       }
       const baseline = await createNativeBaseline({
@@ -3322,10 +3373,6 @@ export function App() {
         editPlanChain: [],
         readOnlyReason: null,
       };
-      const fileName = cugcFileName(settings.mapName);
-      const target = location.directoryId
-        ? newDirectoryCugcSaveTarget(location.directoryId, fileName)
-        : null;
       let session = createAuthoringSession(prepared, {
         target,
         expectedFingerprint: null,
@@ -3337,7 +3384,7 @@ export function App() {
       // project Save uses. The expensive baseline work above remains in memory;
       // no viewport or workspace state changes until this write is confirmed.
       const snapshotRevision = authoringRevision(session);
-      const commitId = crypto.randomUUID();
+      const commitId = randomUuid();
       const versions = buildVersionManifest(session.release);
       setPhase("saving-project");
       const candidate = await encodeCugcProject(model, [], baseline, {
@@ -3382,6 +3429,7 @@ export function App() {
       model.commands.acknowledgeSaved(snapshotRevision);
 
       const loadOutcome = await presentCompiled(compiled, { canReplace: () => replacementCurrent(replacement) });
+      scenePresented = loadOutcome === "loaded";
       if (loadOutcome !== "loaded") {
         // The persisted project is still a successful creation and will appear
         // in the tree after refresh even if this device cannot build its scene.
@@ -3417,6 +3465,10 @@ export function App() {
       return true;
     } catch (caught) {
       if (abort.signal.aborted || isAbortError(caught)) return false;
+      if (!scenePresented && !replacementCurrent(replacement)) {
+        if (importAbortRef.current === abort) settleCancelledReplacement();
+        return false;
+      }
       setError(messageFor(caught));
       setPhase("error");
       return false;
@@ -4087,6 +4139,10 @@ export function App() {
       }
 
       const delta = editor.takeRenderDelta();
+      // Resolved every sync rather than only when the hidden set changes: a
+      // hidden Prefab instance can gain members when its definition refreshes.
+      const temporaryHidden = resolveTemporaryHidden(model, useTemporaryVisibilityStore.getState().hiddenFor(model));
+      controller.setTemporaryHiddenIds(temporaryHidden);
       const incremental = controller.applyEditDelta(delta);
       if (!incremental) {
         const reset = controller.resetEditOverlay(
@@ -4094,6 +4150,7 @@ export function App() {
           model.revisions,
           model.overlayActors(),
           model.hiddenSourceIndices(),
+          temporaryHidden,
         );
         if (!reset) return;
       }
@@ -4133,9 +4190,13 @@ export function App() {
       }
       if (editorRenderStateChanged(state, previous)) schedule();
     });
+    const unsubscribeVisibility = useTemporaryVisibilityStore.subscribe((state, previous) => {
+      if (state.revision !== previous.revision) schedule();
+    });
     schedule();
     return () => {
       unsubscribe();
+      unsubscribeVisibility();
       if (frame !== 0) cancelAnimationFrame(frame);
     };
   }, [editModel]);
@@ -4713,7 +4774,7 @@ export function App() {
     }
     if (editor.tool === "erase") {
       const exactOnly = brushSettings?.shape === "point" && id !== null && !modifiers.repeat;
-      const ids = model.idsInCells(brushCells ?? [hit.hitCell], modifiers.repeat ? null : id, exactOnly);
+      const ids = withoutTemporaryHidden(model, model.idsInCells(brushCells ?? [hit.hitCell], modifiers.repeat ? null : id, exactOnly));
       if (ids.length) editor.mutate((current) => current.erase(ids));
       return;
     }
@@ -4726,7 +4787,7 @@ export function App() {
         return;
       }
       const exactOnly = brushSettings?.shape === "point" && id !== null && !modifiers.repeat;
-      const ids = model.idsInCells(brushCells ?? [hit.hitCell], modifiers.repeat ? null : id, exactOnly);
+      const ids = withoutTemporaryHidden(model, model.idsInCells(brushCells ?? [hit.hitCell], modifiers.repeat ? null : id, exactOnly));
       if (ids.length) editor.mutate((current) => current.paint(ids, [...editor.color]));
       return;
     }
@@ -4734,7 +4795,7 @@ export function App() {
     if (modifiers.repeat) return;
     const prefabStage = prefabEditSessionRef.current;
     const projectSession = projectSessionRef.current;
-    const drillIntoObject = selectionDrillHeldCodeRef.current !== null;
+    const drillIntoObject = selectionDrillHeldCodeRef.current !== null || useVirtualInputStore.getState().drill;
     const selection = prefabStage
       ? prefabEditorSelectionForHit(prefabStage, id, { drillIntoObject })
       : projectSession?.model
@@ -5636,6 +5697,7 @@ export function App() {
       stage.model.revisions,
       stage.model.overlayActors(),
       stage.model.hiddenSourceIndices(),
+      resolveTemporaryHidden(stage.model, useTemporaryVisibilityStore.getState().hiddenFor(stage.model)),
     );
     controller.setEditSelection([]);
     controller.setEditLinks(stage.model.links);
@@ -5669,6 +5731,7 @@ export function App() {
           stage.mapModel.revisions,
           stage.mapModel.overlayActors(),
           stage.mapModel.hiddenSourceIndices(),
+          resolveTemporaryHidden(stage.mapModel, useTemporaryVisibilityStore.getState().hiddenFor(stage.mapModel)),
         );
       } else {
         controller.clearEditOverlay();
@@ -6364,7 +6427,7 @@ export function App() {
               cancelLabel: "取消导入",
             });
             if (!fork || projectSessionRef.current !== session || session.model !== domain) return;
-            committed = await attempt("fork", crypto.randomUUID());
+            committed = await attempt("fork", randomUuid());
           }
         }
         if (projectSessionRef.current !== session || session.model !== domain
@@ -6505,6 +6568,8 @@ export function App() {
     editorState.mutate((current) => {
       if (current === editor) current.select(editorIds);
     });
+    // Outside edit mode the viewport pick and the tree are one selection.
+    if (!editorState.enabled) controllerRef.current?.clearViewSelection();
     setPrefabObjectPreviewTarget(target.kind === "prefab-instance-object" ? target : null);
   }, []);
 
@@ -6594,51 +6659,16 @@ export function App() {
     }
     if (mode === "overwrite" && !session.coordinator.dirty) return true;
     if (mode === "recovery" && (!session.recoveryTarget || session.recoveryProtected)) return false;
-    // A copy goes through the save picker, so the destination is chosen here --
-    // while the click that asked for it is still a live gesture -- rather than
-    // after the encode below, which can outlast that window.
-    const wantsCopyTarget = mode !== "recovery" && (mode === "copy" || !session.target);
-    const copyTarget = wantsCopyTarget
-      ? await pickSaveFileTarget(cugcFileName(session.suggestedFileName))
-      : null;
-    if (wantsCopyTarget && !copyTarget) return false;
-    const domainUndoDepthBeforeSync = session.model.undoDepth;
-    session.actorProjection = synchronizeProjectMaterialization(
-      session.model,
-      model,
-      session.actorProjection,
-    );
-    // A changed synchronization is a real Project branch commit and has
-    // already discarded ProjectModel's redo stack. Cover every retained Editor
-    // content transition immediately, before encoding or I/O, so a failed save
-    // cannot strand the hidden Project command outside unified Undo/Redo.
-    if (session.model.undoDepth !== domainUndoDepthBeforeSync) {
-      replaceProjectProjectionCoverage(projectHistoryBridgeRef.current, session, model);
-      publishProjectSession(session);
-    }
-    const contentRevision = model.contentRevision;
-    const domainRevision = session.model.currentRevision;
-    const livePlan = model.plan(useViewerStore.getState().itemCatalog?.itemParams);
-    const editPlanChain = Object.freeze([...session.baseEditPlanChain, livePlan]);
-    const snapshotRevision = authoringRevision(session);
-    const commitId = crypto.randomUUID();
-    const versions = buildVersionManifest(session.release);
-    const payloadOptions = {
-      persistedRevision: snapshotRevision,
-      commitId,
-      createdBy: {
-        app: "calabiyau-map-engine",
-        packageVersion: versions.packageVersion,
-        commit: import.meta.env.VITE_GIT_COMMIT || "development",
-      },
-      optionalEntries: session.optionalEntries,
-    };
     const background = options.background === true;
-    const sessionCurrent = (): boolean => projectSessionRef.current === session
+    const wantsCopyTarget = mode !== "recovery" && (mode === "copy" || !session.target);
+    if (background && wantsCopyTarget) return false;
+    const target = mode === "recovery" ? session.recoveryTarget : session.target;
+    const sameSession = (): boolean => projectSessionRef.current === session
       && useEditorStore.getState().model === model
       && useViewerStore.getState().currentMap?.sceneKey === map.sceneKey;
+    const sessionCurrent = (): boolean => sameSession()
+      && (wantsCopyTarget || (mode === "recovery" ? session.recoveryTarget : session.target) === target);
     saveInFlightRef.current = true;
-    setActiveSaveRevision(snapshotRevision);
     let settleSave = (): void => undefined;
     const settled = new Promise<void>((resolve) => { settleSave = resolve; });
     saveSettledRef.current = settled;
@@ -6648,6 +6678,57 @@ export function App() {
     }
     let journalUnavailable = false;
     try {
+      // Acquire a destination or directory grant while the save click is fresh,
+      // before synchronizing the scene or encoding a potentially large project.
+      const copyTarget = wantsCopyTarget
+        ? await pickSaveFileTarget(cugcFileName(session.suggestedFileName))
+        : null;
+      if (!sessionCurrent()) return false;
+      if (wantsCopyTarget && !copyTarget) {
+        if (!background) setPhase("ready");
+        return false;
+      }
+      if (!background && !wantsCopyTarget && target?.kind === "main") {
+        await prepareSaveTarget(target);
+      }
+      if (!sessionCurrent()) return false;
+      const currentEditor = useEditorStore.getState();
+      if (currentEditor.drag || currentEditor.editJobActive || prefabEditSessionRef.current) {
+        if (!background) setPhase("ready");
+        return false;
+      }
+      const domainUndoDepthBeforeSync = session.model.undoDepth;
+      session.actorProjection = synchronizeProjectMaterialization(
+        session.model,
+        model,
+        session.actorProjection,
+      );
+      // A changed synchronization is a real Project branch commit and has
+      // already discarded ProjectModel's redo stack. Cover every retained Editor
+      // content transition before encoding or writing, so a failed save cannot
+      // strand the hidden Project command outside unified Undo/Redo.
+      if (session.model.undoDepth !== domainUndoDepthBeforeSync) {
+        replaceProjectProjectionCoverage(projectHistoryBridgeRef.current, session, model);
+        publishProjectSession(session);
+      }
+      const contentRevision = model.contentRevision;
+      const domainRevision = session.model.currentRevision;
+      const livePlan = model.plan(useViewerStore.getState().itemCatalog?.itemParams);
+      const editPlanChain = Object.freeze([...session.baseEditPlanChain, livePlan]);
+      const snapshotRevision = authoringRevision(session);
+      setActiveSaveRevision(snapshotRevision);
+      const commitId = randomUuid();
+      const versions = buildVersionManifest(session.release);
+      const payloadOptions = {
+        persistedRevision: snapshotRevision,
+        commitId,
+        createdBy: {
+          app: "calabiyau-map-engine",
+          packageVersion: versions.packageVersion,
+          commit: import.meta.env.VITE_GIT_COMMIT || "development",
+        },
+        optionalEntries: session.optionalEntries,
+      };
       const candidate = await encodeCugcProject(session.model, editPlanChain, session.baseline, payloadOptions);
       if (!sessionCurrent()) return false;
       if (wantsCopyTarget && copyTarget) {
@@ -6657,13 +6738,13 @@ export function App() {
           candidate,
           download: async (bytes) => { await copyTarget.write(bytes); },
         });
+        if (!sessionCurrent()) return false;
         if (!background) setAutoSaveNotice({ text: "已导出 .cugc 副本；当前项目仍为 Dirty，且未绑定下载位置。" });
         setPhase("export-ready");
         window.setTimeout(() => { if (useViewerStore.getState().phase === "export-ready") setPhase("ready"); }, 1200);
         return true;
       }
 
-      const target = mode === "recovery" ? session.recoveryTarget : session.target;
       if (!target) return false;
       const result = await session.coordinator.save({
         snapshotRevision,
@@ -6742,6 +6823,9 @@ export function App() {
       if (saveSettledRef.current === settled) saveSettledRef.current = null;
       settleSave();
       setActiveSaveRevision(null);
+      if (!background && sameSession() && useViewerStore.getState().phase === "saving-project") {
+        setPhase("ready");
+      }
     }
   }, [adoptOrigin, openWorkspaceMap, pendingSaveJournal, publishProjectSession, setError, setPhase]);
 
@@ -7065,13 +7149,19 @@ export function App() {
    * than inside it: these are commands against the model, and the camera has no
    * business knowing about a model. Transform mode uses Q/E/R, outside the
    * camera's WASD + Space/LAlt movement set, so one press has one owner.
+   *
+   * The touch overlay's command buttons reach the very same body through
+   * `virtualEditorCommandRef`, with a stand-in event that carries no key and
+   * names its command exactly -- so every gate below (read-only, live drag,
+   * edit job, edit mode) applies to a finger just as it does to a key.
    */
   useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (viewportKeyboardBlocked(event.target)) return;
+    const runCommand = (
+      event: EditorCommandEvent,
+      matches: (command: ShortcutCommandId) => boolean,
+      bindings: ShortcutBindings,
+    ): void => {
       const editor = useEditorStore.getState();
-      const bindings = useShortcutStore.getState().bindings;
-      const matches = (command: ShortcutCommandId): boolean => shortcutMatches(event, command, bindings);
       if (projectSessionRef.current?.readOnlyReason) {
         if (EDIT_GESTURE_BLOCKED_COMMANDS.find((command) => matches(command))) event.preventDefault();
         cancelPrefabPlacement();
@@ -7290,8 +7380,20 @@ export function App() {
         else editor.mutate((model) => model.move(selection, moveDelta));
       }
     };
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (viewportKeyboardBlocked(event.target)) return;
+      const bindings = useShortcutStore.getState().bindings;
+      runCommand(event, (command) => shortcutMatches(event, command, bindings), bindings);
+    };
+    const runVirtualCommand = (event: EditorCommandEvent, command: ShortcutCommandId): void => {
+      runCommand(event, (candidate) => candidate === command, useShortcutStore.getState().bindings);
+    };
+    virtualEditorCommandRef.current = runVirtualCommand;
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      if (virtualEditorCommandRef.current === runVirtualCommand) virtualEditorCommandRef.current = null;
+    };
   }, [
     applyRegion, cancelPrefabPlacement, closePrefabStage, combinedCanRedo, combinedCanUndo, copyProjectPrefabInstance, copyRegion, copySelection, cutSelection,
     deleteProjectPrefabInstance, openSelectionParameters, openTowerModuleSettings, runHistory, saveEdits, saveUgcpPrefabDraft,
@@ -7317,6 +7419,33 @@ export function App() {
     setEditMenu(point);
   }, [cancelPrefabPlacement]);
 
+  /**
+   * A read-only pick, widened to what the authoring model selects as a unit.
+   *
+   * Same promotion as an edit-mode click (Object members together, a Prefab
+   * instance whole). The viewport pick and the structure tree are one
+   * selection outside edit mode, so a pick replaces a tree selection.
+   */
+  const handleViewPick = useCallback((id: number | null) => {
+    const editor = useEditorStore.getState();
+    const model = editor.model;
+    let ids: readonly number[] = [];
+    if (id !== null && model && model.actor(id) !== null) {
+      const session = projectSessionRef.current;
+      ids = session?.model && session.editorModel === model
+        ? authoringSelectionForHit(session.model, model, session.actorProjection, id)
+        : [id];
+    }
+    viewPickedIdsRef.current = ids;
+    setViewPickedIds(ids);
+    if (ids.length === 0) return;
+    controllerRef.current?.setViewSelectionGroup(ids);
+    if (model && model.selectionSize > 0 && !editor.enabled) {
+      setPrefabObjectPreviewTarget(null);
+      editor.mutate((current) => current.clearSelection());
+    }
+  }, []);
+
   // 中文：把 App 的回调打包给 SceneController，避免其随渲染重建。
   const callbacks = useMemo<SceneControllerCallbacks>(() => ({
     onMetrics: setMetrics,
@@ -7332,7 +7461,8 @@ export function App() {
     onEditCommit: handleEditCommit,
     onEditMenu: openEditMenu,
     onTransformCommit: handleTransformCommit,
-  }), [handleEditCommit, handleEditDrag, handleEditHover, handleEditPick, handleTransformCommit, openEditMenu, setError, setMetrics, setSelectedActor]);
+    onViewPick: handleViewPick,
+  }), [handleEditCommit, handleEditDrag, handleEditHover, handleEditPick, handleTransformCommit, handleViewPick, openEditMenu, setError, setMetrics, setSelectedActor]);
 
   const toggleNavmesh = useCallback(() => {
     const next = !navmeshVisible;
@@ -7344,16 +7474,70 @@ export function App() {
     setGridVisible(next);
     controllerRef.current?.setGridVisible(next);
   }, [gridVisible, setGridVisible]);
-  const toggleActors = useCallback(() => {
-    const next = !actorsVisible;
-    setActorsVisible(next);
-    controllerRef.current?.setActorsVisible(next);
-  }, [actorsVisible, setActorsVisible]);
+  // No toolbar switch any more; kept as a whole-layer diagnostic (e2e) that
+  // the controller follows whenever the store changes.
+  useEffect(() => {
+    controllerRef.current?.setActorsVisible(actorsVisible);
+  }, [actorsVisible]);
+  /**
+   * The 临时显示开关.
+   *
+   * With a selection: hide it, or show it again when every selected id is
+   * already hidden. The selection is kept either way -- its outline marks
+   * where hidden actors stood -- so two presses are a round trip, and a
+   * hidden entity can also be selected again from the structure tree. With
+   * nothing selected: show everything this edit session hid.
+   * View state only -- never written to the file, never on the undo stack.
+   */
+  const toggleTemporaryVisibility = useCallback(() => {
+    const editor = useEditorStore.getState();
+    const model = editor.model;
+    if (!model || editor.drag || editor.editJobActive) return;
+    const visibility = useTemporaryVisibilityStore.getState();
+    const selection = model.selection.length > 0
+      ? model.selection
+      : viewPickedIdsRef.current.filter((id) => model.actor(id) !== null);
+    if (selection.length === 0) {
+      const revealed = visibility.showAll(model);
+      // Reselecting is the round trip in edit mode. Outside it the editor's
+      // selection is not drawn, so selecting there would arm the button with
+      // something the viewport does not show.
+      if (revealed.length > 0 && editor.enabled) editor.mutate((current) => current.select(revealed));
+      return;
+    }
+    const hidden = resolveTemporaryHidden(model, visibility.hiddenFor(model));
+    // A toggle on the selection, which survives both ways: the outline stays
+    // where the hidden actors stood, so the next press brings them back.
+    if (selection.every((id) => hidden.has(id))) visibility.show(model, selection);
+    else visibility.hide(model, selection);
+  }, []);
+  const temporaryVisibility = useMemo<TemporaryVisibilityToolbarState>(() => {
+    void editRevision;
+    void temporaryVisibilityRevision;
+    const selection = editModel && editModel.selectionSize > 0
+      ? editModel.selection
+      : viewPickedIds.filter((id) => editModel?.actor(id) != null);
+    const hidden = editModel
+      ? resolveTemporaryHidden(editModel, useTemporaryVisibilityStore.getState().hiddenFor(editModel))
+      : new Set<number>();
+    return {
+      selectedCount: selection.length,
+      selectionHidden: selection.length > 0 && hidden.size > 0 && selection.every((id) => hidden.has(id)),
+      hiddenCount: hidden.size,
+      blocked: editJobActive || editDrag !== null,
+    };
+  }, [editDrag, editJobActive, editModel, editRevision, temporaryVisibilityRevision, viewPickedIds]);
   const toggleZeroScaleGlass = useCallback(() => {
     const next = !zeroScaleGlassVisible;
     setZeroScaleGlassVisible(next);
     controllerRef.current?.setZeroScaleGlassVisible(next);
   }, [zeroScaleGlassVisible, setZeroScaleGlassVisible]);
+  const toggleLinks = useCallback(() => {
+    const store = useViewPreferencesStore.getState();
+    const next = !store.linksVisible;
+    store.setLinksVisible(next);
+    controllerRef.current?.setLinksVisible(next);
+  }, []);
 
   const items = useMemo(() => (itemCatalog ? [...itemCatalog.byId.values()] : null), [itemCatalog]);
   /**
@@ -7454,10 +7638,79 @@ export function App() {
     liveRegionBox, pasting, pendingPair, pendingPrefabPlacement, prefabEditSession, prefabStageStructure,
     projectSession, selectedActor, selectedActors.length, shortcutBindings, inputInterfaceMode,
   ]);
+  /**
+   * The touch overlay: shown by the capability-only device default (or the
+   * user's explicit choice), never by the live input vocabulary -- a single
+   * stray key or mouse press on a tablet must not make the stick vanish
+   * under the thumb that is holding it. A desktop on "auto" never mounts it.
+   */
+  const virtualCapabilityMode = useDefaultInputInterfaceMode();
+  const virtualControlsMode = useVirtualControlsStore((state) => state.mode);
+  const virtualControlsShown = shouldShowVirtualControls(virtualControlsMode, virtualCapabilityMode, isMobileDevice());
+  const virtualLayoutEditing = useVirtualInputStore((state) => state.layoutEditing);
   const shortcutReference = useMemo(
-    () => shortcutSections(shortcutBindings, inputInterfaceMode),
-    [shortcutBindings, inputInterfaceMode],
+    () => shortcutSections(shortcutBindings, inputInterfaceMode, virtualControlsShown),
+    [shortcutBindings, inputInterfaceMode, virtualControlsShown],
   );
+  const virtualControlsContext = useMemo<VirtualControlsContext>(() => ({
+    hasScene: currentMap !== null || prefabEditSession !== null,
+    editing,
+    editable: editing && !projectReadOnly,
+    editJobActive,
+    canToggleEditing: currentMap !== null && !projectReadOnly && prefabEditSession === null,
+    tool: editTool,
+    selectionCount: selectedActors.length,
+    hasRegion: liveRegionBox !== null,
+    regionAvailable: !pasting && pendingPrefabPlacement === null && pendingPair === null && connecting === null,
+    dragActive: editDrag !== null,
+    awaitingRegionPoint: editDrag?.kind === "region" && editDrag.awaitingSecondPoint,
+    canUndo: !editJobActive && historyAvailable(editDrag) && combinedCanUndo,
+    canRedo: !editJobActive && historyAvailable(editDrag) && combinedCanRedo,
+    canPaste: clipboardStamp !== null,
+    towerAvailable: canOpenTowerModuleSettings,
+    menuAvailable: settings.selectionPanelTrigger === "context-menu",
+    selectionPanelAvailable: settings.selectionPanelTrigger !== "context-menu" && editing && !projectReadOnly,
+    // `viewer-focus` acts on the viewer pick alone, which edit mode retires. A
+    // pick of a placed actor or Prefab member has no record row, so the
+    // projected ids count as well as `selectedActor`.
+    canFocus: !editing && (selectedActor !== null || viewPickedIds.length > 0),
+  }), [
+    canOpenTowerModuleSettings, clipboardStamp, combinedCanRedo, combinedCanUndo, connecting, currentMap, editDrag,
+    editJobActive, editTool, editing, liveRegionBox, pasting, pendingPair, pendingPrefabPlacement, prefabEditSession,
+    projectReadOnly, selectedActor, selectedActors.length, settings.selectionPanelTrigger, viewPickedIds.length,
+  ]);
+  const virtualControlsActions = useMemo<VirtualControlsActions>(() => ({
+    runCommand: (command, { repeat }) => {
+      if (useVirtualInputStore.getState().layoutEditing) return;
+      // A modal dialog owns the page exactly as it owns the keyboard.
+      if (modalOpen()) return;
+      if (command === "help") {
+        setShortcutHelpOpen(true);
+        return;
+      }
+      // The same two listeners a key reaches, in the same order: the viewport
+      // registered its window listener first (live nudge, lift, home, focus),
+      // then the editor's command body runs with all of its own gates.
+      controllerRef.current?.runViewportCommand(command);
+      virtualEditorCommandRef.current?.(virtualCommandEvent(repeat, virtualModifierLatches()), command);
+    },
+    openMenu: (point) => openEditMenu(point),
+    openHelp: () => setShortcutHelpOpen(true),
+    toggleSelectionPanel: () => {
+      const workspace = useWorkspaceStore.getState();
+      workspace.setSelectionPanelOpen(!workspace.selectionPanelOpen);
+    },
+  }), [openEditMenu]);
+
+  /** The editor latches belong to an editing session, like a held key does. */
+  useEffect(() => {
+    if (!editing) useVirtualInputStore.getState().resetEditLatches();
+  }, [editing]);
+
+  /** The layout editor lives in the overlay; with no overlay it must not stay latched. */
+  useEffect(() => {
+    if (!virtualControlsShown && virtualLayoutEditing) useVirtualInputStore.getState().setLayoutEditing(false);
+  }, [virtualControlsShown, virtualLayoutEditing]);
 
   // The former right-click panel has two homes, chosen in 设置 → 编辑与保存:
   // the original click-anchored popup, or the editor's own right-hand column
@@ -7467,38 +7720,15 @@ export function App() {
   const hasSelectedContent = Boolean(
     selectedPrefabInstanceObject || selectedPrefabInstanceId || selectedProjectObject || selectedActors.length,
   );
-  const selectionSidebarRegionKey = regionBox
-    ? `box:${regionBox.min.join(",")}:${regionBox.max.join(",")}`
-    : "";
-  // A new selection or a freshly finished box is a request to see it; a column
-  // the user put away stays away for the same contents, but opens again for
-  // another pick or another box.
-  const selectionSidebarSelectionKey = !contextMenuPanel && editing
-    ? [
-      hasSelectedContent ? [
-        selectedActors.map((actor) => actor.id).join(","),
-        selectedPrefabInstanceObject?.key ?? "",
-        selectedPrefabInstanceId ?? "",
-        selectedProjectObject?.id ?? "",
-      ].join("|") : "",
-      selectionSidebarRegionKey,
-    ].filter(Boolean).join("~")
-    : "";
-  const selectionSidebarWasSelected = useRef("");
-  useEffect(() => {
-    if (selectionSidebarSelectionKey !== "" && selectionSidebarSelectionKey !== selectionSidebarWasSelected.current) {
-      setSelectionSidebarDismissed(false);
-    }
-    selectionSidebarWasSelected.current = selectionSidebarSelectionKey;
-  }, [selectionSidebarSelectionKey]);
-  // Switching the trigger is a request to use it; do not carry a dismissal
-  // from the other mode over to this one.
-  useEffect(() => { setSelectionSidebarDismissed(false); }, [contextMenuPanel]);
-  const showSelectionSidebar = !contextMenuPanel
-    && !selectionSidebarDismissed
-    && editing
-    && !projectReadOnly
-    && (hasSelectedContent || regionBox !== null);
+  // The column belongs to the edit layout, not to the selection: it stays
+  // mounted for the whole edit session and only the user expands or collapses
+  // it, the way the workspace column answers to the activity bar. Mounting it
+  // per selection resized the viewport -- and with it the canvas -- on every
+  // pick, delete and deselect.
+  // 中文：右侧栏在编辑期间常驻，只由用户手动展开/收起；选中、删除或取消选择都不再改变视口宽度。
+  const selectionSidebarAvailable = !contextMenuPanel && editing && !projectReadOnly;
+  const showSelectionSidebar = selectionSidebarAvailable && selectionSidebarOpen;
+  const selectionSidebarCount = selectedActors.length || (hasSelectedContent ? 1 : 0);
   const editorMenuProps = {
     editing: true as const,
     details: selectedPrefabInstanceObject ? <PrefabInstanceObjectDetail
@@ -7588,6 +7818,7 @@ export function App() {
       applyRegion("air-wall", undefined, faces);
       closeEditMenu();
     },
+    zeroScaleGlassVisible,
     airWallDisabled: !itemCatalog?.byId.has(63),
     onCopy: () => copySelection(),
     onCut: cutSelection,
@@ -7601,7 +7832,11 @@ export function App() {
     onClose: closeEditMenu,
   };
 
-  return <div className="app-shell" data-input-mode={inputInterfaceMode}>
+  return <div
+    className="app-shell"
+    data-input-mode={inputInterfaceMode}
+    data-virtual-controls={virtualControlsShown ? "on" : undefined}
+  >
     <TopToolbar
       phase={phase}
       hasScene={currentMap !== null || prefabEditSession !== null}
@@ -7609,7 +7844,8 @@ export function App() {
       navmeshAvailable={navmeshAvailable}
       navmeshVisible={navmeshVisible}
       gridVisible={gridVisible}
-      actorsVisible={actorsVisible}
+      temporaryVisibility={temporaryVisibility}
+      linksVisible={linksVisible}
       zeroScaleGlassVisible={zeroScaleGlassVisible}
       editing={editing}
       editDirty={unsavedWork}
@@ -7628,7 +7864,8 @@ export function App() {
       onHome={() => controllerRef.current?.home()}
       onToggleNavmesh={toggleNavmesh}
       onToggleGrid={toggleGrid}
-      onToggleActors={toggleActors}
+      onToggleTemporaryVisibility={toggleTemporaryVisibility}
+      onToggleLinks={toggleLinks}
       onToggleZeroScaleGlass={toggleZeroScaleGlass}
       onToggleEditing={() => withoutActiveGesture(() => {
         if (prefabEditSessionRef.current) return;
@@ -7743,8 +7980,14 @@ export function App() {
           onSave={prefabEditSession.kind === "ugcp-preview" ? saveUgcpPrefabDraft : undefined}
           onCancel={() => { void closePrefabStage(); }}
         /> : null}
-        <div className="viewport-stage">
+        <div className={virtualControlsShown ? "viewport-stage has-virtual-controls" : "viewport-stage"}>
           <SceneViewport controllerRef={controllerRef} callbacks={callbacks} />
+          {/* The layout editor needs no map: it is the overlay's own screen. */}
+          {virtualControlsShown ? <VirtualControls
+            host={controllerRef}
+            context={virtualControlsContext}
+            actions={virtualControlsActions}
+          /> : null}
           <MobileFullscreenGuide />
           <LoadingState phase={phase} onCancel={cancelActiveLoad} />
           {/* Only while the viewport really is empty: opening anything at all,
@@ -7780,12 +8023,15 @@ export function App() {
             onSnapping={(snapping) => withoutActiveGesture(() => setTransformSnapping(snapping))}
             onMoveStep={(step) => withoutActiveGesture(() => setTransformMoveStep(step))}
           /> : null}
-          <ContextShortcutHints items={shortcutHints} onOpen={openShortcutHelp} />
+          {/* The virtual pad covers the strip's corner and lists every command
+              itself (更多 → 操作说明), so the strip stands down beside it. */}
+          {virtualControlsShown ? null : <ContextShortcutHints items={shortcutHints} onOpen={openShortcutHelp} />}
         </div>
       </div>
       {/* The editor's own right-hand column. It is not the workspace sidebar:
-          it opens for a selection (or a right click) and closes without
-          touching whichever panel the activity bar is showing. */}
+          it is expanded and collapsed by hand, independently of whichever
+          panel the activity bar is showing, and collapsed it leaves a rail so
+          the viewport keeps the same width either way of a selection. */}
       {showSelectionSidebar ? <aside
         className="selection-sidebar"
         style={{ width: selectionSidebarWidth }}
@@ -7797,22 +8043,41 @@ export function App() {
           <button
             type="button"
             className="icon-button"
-            title="关闭"
-            aria-label="关闭选中内容面板"
-            onClick={() => { setSelectionSidebarDismissed(true); closeEditMenu(); }}
-          ><X size={14} aria-hidden="true" /></button>
+            title="收起"
+            aria-label="收起选中内容面板"
+            aria-expanded
+            onClick={() => { setSelectionSidebarOpen(false); closeEditMenu(); }}
+          ><PanelRightClose size={14} aria-hidden="true" /></button>
         </header>
-        <div className="selection-sidebar-body"><EditMenu {...editorMenuProps} docked /></div>
+        <div className="selection-sidebar-body"><EditMenu
+          {...editorMenuProps}
+          details={editorMenuProps.details ?? (editorMenuProps.regionBox
+            ? undefined
+            : <div className="inspector-empty">未选中内容。点击或框选方块后在这里查看和编辑属性。</div>)}
+          docked
+        /></div>
         <PanelResizer
           panelRef={selectionSidebarRef}
           edge="start"
           width={selectionSidebarWidth}
-          onWidthChange={(width) => setSelectionSidebarWidth(Math.min(520, Math.max(240, width)))}
+          onWidthChange={setSelectionSidebarWidth}
         />
-      </aside> : null}
+      </aside> : selectionSidebarAvailable ? <nav className="selection-sidebar-rail" aria-label="选中内容面板">
+        <button
+          type="button"
+          className="activity-button"
+          title={selectionSidebarCount ? `展开选中内容（已选 ${selectionSidebarCount} 个）` : "展开选中内容"}
+          aria-label={selectionSidebarCount ? `展开选中内容面板（已选 ${selectionSidebarCount} 个）` : "展开选中内容面板"}
+          aria-expanded={false}
+          onClick={() => setSelectionSidebarOpen(true)}
+        >
+          <PanelRightOpen size={19} aria-hidden="true" />
+          {selectionSidebarCount ? <span className="activity-badge">{selectionSidebarCount}</span> : null}
+        </button>
+      </nav> : null}
     </div>
     <StatusBar phase={phase} metrics={metrics} edit={hoverReadout} project={projectStatus}>
-      {workspaceOpen && panelView === "edit" && (currentMap !== null || prefabEditSession !== null) ? <HistoryPanel
+      {(editing || (workspaceOpen && panelView === "edit")) && (currentMap !== null || prefabEditSession !== null) ? <HistoryPanel
         timeline={visibleHistory.timeline}
         cursor={visibleHistory.cursor}
         disabled={projectReadOnly || visibleHistory.requiresCoordinatedTraversal
@@ -7869,6 +8134,7 @@ export function App() {
       onClose={() => setMapSettingsOpen(false)}
     />
     <SettingsDialog
+      virtualLayoutEditable={virtualControlsShown}
       open={settingsOpen}
       settings={settings}
       activeGpu={activeGpu}

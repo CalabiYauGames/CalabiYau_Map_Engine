@@ -32,6 +32,14 @@ describe("workspace store V3 migration", () => {
     });
   });
 
+  it("keeps the selection column's manual state and clamps its width", () => {
+    expect(migrateWorkspacePersistedState({
+      selectionPanelOpen: false,
+      selectionPanelWidth: 12,
+    }, 2)).toEqual({ selectionPanelOpen: false, selectionPanelWidth: 240 });
+    expect(migrateWorkspacePersistedState({ selectionPanelOpen: "yes", selectionPanelWidth: "wide" }, 2)).toEqual({});
+  });
+
   it("drops corrupt and future UI state instead of guessing", () => {
     expect(migrateWorkspacePersistedState("bad", 1)).toEqual({});
     expect(migrateWorkspacePersistedState({ expandedPaths: ["x"] }, 99)).toEqual({});

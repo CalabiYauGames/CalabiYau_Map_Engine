@@ -472,12 +472,18 @@ async function main() {
     const voxelActors = Number(voxel.voxelActors);
     const stressProfile = voxelActors >= 1_000_000 ? "full-size" : "legacy";
 
+    // The toolbar's Actor switch became the per-selection 临时显示开关; the
+    // whole-layer switch it used to be survives as viewer state for this probe.
+    const setActorsVisible = (visible) => page.evaluate(async (value) => {
+      const { useViewerStore } = await import("/src/state/viewerStore.ts");
+      useViewerStore.getState().setActorsVisible(value);
+    }, visible);
     const hiddenImage = decodePng(await (async () => {
-      await page.locator('.top-toolbar .tool-button[aria-label="Actor 占位对象"]').click();
+      await setActorsVisible(false);
       await page.waitForTimeout(400);
       return canvas.screenshot();
     })());
-    await page.locator('.top-toolbar .tool-button[aria-label="Actor 占位对象"]').click();
+    await setActorsVisible(true);
     await page.waitForTimeout(400);
     const visibleBuffer = await canvas.screenshot();
     const visibleImage = decodePng(visibleBuffer);

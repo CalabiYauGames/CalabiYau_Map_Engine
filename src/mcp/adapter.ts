@@ -1,4 +1,5 @@
 import type { ItemCatalogEntry } from "../api/contracts";
+import { randomUuid } from "../api/randomUuid";
 import {
   actorCell,
   MOSA_SETTINGS_ITEM_ID,
@@ -388,7 +389,7 @@ export function createMapEngineAdapter(context: MapEngineAdapterContext): MapEng
   const sessionOf = (model: EditorModel): string => {
     let id = sessionIds.get(model);
     if (!id) {
-      id = crypto.randomUUID();
+      id = randomUuid();
       sessionIds.set(model, id);
     }
     return id;

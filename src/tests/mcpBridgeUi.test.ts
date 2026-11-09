@@ -3,7 +3,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_MCP_BRIDGE_URL, type McpCommandAdapter } from "../mcp/client";
 import { useMapEngineMcpBridge } from "../mcp/useMapEngineMcpBridge";
-import { useMcpStore } from "../state/mcpStore";
+import { DEFAULT_MCP_PREFERENCES, useMcpStore } from "../state/mcpStore";
 import { McpSettingsPane } from "../ui/McpSettingsPane";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -35,9 +35,13 @@ function Bridge({ adapter }: { adapter: McpCommandAdapter }) {
 
 let root: Root | null = null;
 
+function resetMcp() {
+  useMcpStore.setState({ preferences: { ...DEFAULT_MCP_PREFERENCES }, status: "disabled", error: null });
+}
+
 beforeEach(() => {
   UiSocket.sockets = [];
-  useMcpStore.getState().forget();
+  resetMcp();
   localStorage.clear();
   vi.stubGlobal("WebSocket", UiSocket);
   vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, status: 200 })));
@@ -46,7 +50,7 @@ beforeEach(() => {
 afterEach(() => {
   if (root) act(() => root?.unmount());
   root = null;
-  useMcpStore.getState().forget();
+  resetMcp();
   document.body.replaceChildren();
   localStorage.clear();
   vi.unstubAllGlobals();
@@ -107,6 +111,40 @@ describe("MCP bridge React lifecycle", () => {
     expect(socket.readyState).toBe(3);
     expect(useMcpStore.getState().status).toBe("disabled");
   });
+
+  it("opens nothing and mints no session id while MCP is switched off", async () => {
+    useMcpStore.setState({ preferences: { ...DEFAULT_MCP_PREFERENCES, enabled: true, token: "test-token" } });
+    const holder = document.body.appendChild(document.createElement("div"));
+    root = createRoot(holder);
+    await act(async () => {
+      root?.render(createElement(StrictMode, null, createElement(Bridge, { adapter: { handle: vi.fn() } })));
+      await settle();
+    });
+    expect(fetch).not.toHaveBeenCalled();
+    expect(UiSocket.sockets).toHaveLength(0);
+    expect(localStorage.getItem("map-engine.mcp.tab-session-id")).toBeNull();
+    expect(useMcpStore.getState().status).toBe("disabled");
+  });
+
+  it("switching off closes a live socket and switching on resumes the pairing", async () => {
+    useMcpStore.getState().requestConnect(DEFAULT_MCP_BRIDGE_URL, "test-token");
+    const holder = document.body.appendChild(document.createElement("div"));
+    root = createRoot(holder);
+    await act(async () => {
+      root?.render(createElement(Bridge, { adapter: { handle: vi.fn() } }));
+      await settle();
+    });
+    expect(UiSocket.sockets).toHaveLength(1);
+    act(() => useMcpStore.getState().setSwitchedOn(false));
+    expect(UiSocket.sockets[0].readyState).toBe(3);
+    expect(useMcpStore.getState().status).toBe("disabled");
+    await act(async () => {
+      useMcpStore.getState().setSwitchedOn(true);
+      await settle();
+    });
+    expect(UiSocket.sockets).toHaveLength(2);
+    expect(UiSocket.sockets[1].url).toBe(UiSocket.sockets[0].url);
+  });
 });
 
 describe("MCP settings pane", () => {
@@ -130,10 +168,29 @@ describe("MCP settings pane", () => {
     // else: the address returns to the shipped one and the primary button
     // offers a first-time pairing again.
     expect(useMcpStore.getState().preferences).toEqual({
+      switchedOn: true,
       enabled: false,
       url: DEFAULT_MCP_BRIDGE_URL,
       token: "",
     });
     expect(holder.textContent).toContain("连接并配对");
+  });
+
+  it("starts with only the 使用 MCP switch, off, and reveals the connection fields when on", () => {
+    const holder = document.body.appendChild(document.createElement("div"));
+    root = createRoot(holder);
+    act(() => root?.render(createElement(McpSettingsPane)));
+    const toggle = holder.querySelector('input[type="checkbox"]') as HTMLInputElement;
+    expect(toggle.checked).toBe(false);
+    expect(holder.textContent).toContain("使用 MCP");
+    expect(holder.querySelector('input[type="password"]')).toBeNull();
+    expect(holder.textContent).not.toContain("连接并配对");
+    act(() => toggle.click());
+    expect(useMcpStore.getState().preferences.switchedOn).toBe(true);
+    expect(holder.querySelector('input[type="password"]')).not.toBeNull();
+    expect(holder.textContent).toContain("连接并配对");
+    act(() => toggle.click());
+    expect(useMcpStore.getState().preferences.switchedOn).toBe(false);
+    expect(holder.querySelector('input[type="password"]')).toBeNull();
   });
 });

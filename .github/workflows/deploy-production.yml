@@ -87,7 +87,8 @@ jobs:
           )
           target="${DEPLOY_USER}@${DEPLOY_HOST}"
           release="${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          incoming="${SITE_ROOT%/index}/.deploy/incoming"
+          SITE_ROOT="${SITE_ROOT%/}"
+          incoming="${SITE_ROOT%/*}/.deploy/incoming"
           checksum=$(sha256sum "$RUNNER_TEMP/site.tar.gz" | cut -d ' ' -f 1)
           sshpass -e ssh "${ssh_options[@]}" -p "$DEPLOY_PORT" "$target" \
             "test -d '$SITE_ROOT/artifacts' && umask 077 && mkdir -p '$incoming'"

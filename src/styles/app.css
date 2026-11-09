@@ -88,8 +88,12 @@ input, textarea, .mono, .inspector-section dd, .settings-facts dd { user-select:
 .activity-spacer { flex: 1; min-height: 8px; }
 .workspace-panel { position: relative; display: flex; grid-column: 2; flex-direction: column; min-width: 0; min-height: 0; border-right: 1px solid #303941; background: #171d22; }
 /* The selection editor's own column, at the viewport's right edge. It is not the
-   workspace sidebar: it exists while something is selected (or the viewport
-   asked for it) and answers to the editor, not to the file browser. */
+   workspace sidebar, but it is toggled the same way: it stays in the layout for
+   the whole edit session and only the user expands or collapses it. Collapsed,
+   it is a rail as narrow as the activity bar, so a selection coming or going
+   never changes the viewport's width. */
+.selection-sidebar-rail { display: flex; grid-column: 4; flex-direction: column; align-items: center; padding: 5px 0; border-left: 1px solid #303941; background: #13191d; }
+.selection-sidebar-rail .activity-button { padding-right: 0; padding-left: 2px; border-right: 2px solid transparent; border-left: 0; }
 .selection-sidebar { position: relative; display: flex; grid-column: 4; flex-direction: column; min-width: 0; min-height: 0; border-left: 1px solid #303941; background: #171d22; }
 .selection-sidebar-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 40px; padding: 0 6px 0 14px; border-bottom: 1px solid #303941; }
 .selection-sidebar-head h2 { margin: 0; color: #87cfc5; font-size: 11px; font-weight: 700; text-transform: uppercase; }
@@ -638,6 +642,14 @@ button.map-structure-row:hover .map-structure-detail,
 .mono { font-family: "Cascadia Mono", Consolas, monospace; font-size: 11px !important; }
 .status-bar { position: relative; z-index: 7; display: flex; align-items: center; gap: 15px; min-width: 0; overflow: visible; padding: 0 11px; border-top: 1px solid #303941; background: #171d22; color: #8f9da1; font-family: "Cascadia Mono", Consolas, monospace; font-size: 11px; white-space: nowrap; }
 .status-bar > span { overflow: hidden; text-overflow: ellipsis; }
+.status-camera { display: inline-flex; align-items: baseline; gap: 8px; }
+.status-axis { display: inline-flex; align-items: baseline; gap: 3px; min-width: 5.5ch; }
+.status-axis-label { font-weight: 700; }
+/* Same colours as the viewport's handles, keyed to the scene axis each game axis
+   runs along: X red, Y (scene Z) blue, Z = height (scene Y) green. */
+.status-axis-label--x { color: #e0705f; }
+.status-axis-label--y { color: #6f9fe0; }
+.status-axis-label--z { color: #74d68a; }
 .status-primary { display: inline-flex; align-items: center; gap: 7px; color: #c2ced0; }
 .status-dot { width: 7px; height: 7px; border-radius: 50%; background: #64c6ba; box-shadow: 0 0 0 2px #244541; }
 .status-dot.is-error { background: #ee7771; box-shadow: 0 0 0 2px #542d2b; }
@@ -733,15 +745,15 @@ button.map-structure-row:hover .map-structure-detail,
 .primary-command { border: 1px solid #3d9188; background: #23645e; color: #ecfffb; }.primary-command:hover:not(:disabled) { background: #2a7770; }
 .secondary-command { border: 1px solid #45545b; background: #20292f; color: #d1dcde; }.secondary-command:hover:not(:disabled) { background: #29363b; }
 .primary-command:disabled, .secondary-command:disabled { opacity: .45; cursor: not-allowed; }
-.settings-dialog { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; width: min(760px, 100%); height: min(566px, calc(100dvh - 32px)); overflow: hidden; border: 1px solid #45545b; border-radius: 6px; background: #1a2126; box-shadow: 0 18px 50px rgb(0 0 0 / 46%); }
+.settings-dialog { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; width: min(720px, 100%); height: min(520px, 100%); min-height: 0; max-height: 100%; overflow: hidden; border: 1px solid #45545b; border-radius: 6px; background: #1a2126; box-shadow: 0 18px 50px rgb(0 0 0 / 46%); }
 .settings-body { display: grid; grid-template-columns: 168px minmax(0, 1fr); min-height: 0; }
-.settings-nav { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 10px 8px; border-right: 1px solid #2d383f; background: #171e23; }
-.settings-nav button { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 32px; padding: 0 9px; border: 0; border-radius: 4px; background: transparent; color: #b3c1c5; cursor: pointer; font-size: 13px; text-align: left; white-space: nowrap; }
+.settings-nav { display: flex; flex-direction: column; gap: 2px; min-width: 0; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 8px; border-right: 1px solid #2d383f; background: #171e23; }
+.settings-nav button { display: flex; flex: 0 0 auto; align-items: center; gap: 8px; min-width: 0; min-height: 32px; padding: 0 9px; border: 0; border-radius: 4px; background: transparent; color: #b3c1c5; cursor: pointer; font-size: 13px; text-align: left; white-space: nowrap; }
 .settings-nav button:hover { background: #222e33; color: #eaf6f5; }
 .settings-nav button[aria-current="page"] { background: #1d3939; color: #a7ece2; }
 .settings-nav button:focus-visible { outline: 2px solid #6fcfc2; outline-offset: -2px; }
 .settings-nav svg { display: block; flex: 0 0 auto; color: #72cfc3; }
-.settings-pane { min-width: 0; min-height: 0; overflow: auto; }
+.settings-pane { min-width: 0; min-height: 0; overflow: auto; overscroll-behavior: contain; }
 .settings-section { padding: 13px 16px 15px; border-bottom: 1px solid #2b353c; }
 .settings-section:last-child { border-bottom: 0; }
 .settings-section h3 { margin: 0; color: #87cfc5; font-size: 11px; font-weight: 700; text-transform: uppercase; }
@@ -981,6 +993,38 @@ kbd { display: inline-block; min-width: 18px; padding: 1px 5px; border: 1px soli
 .build-limit-fields { display: grid; gap: 10px; min-width: 0; }
 .build-limit-title { color: #a7ece2; font-size: 11px; font-weight: 600; }
 .editor-hex { flex: 1 1 76px; width: auto; min-width: 0; text-align: left; text-transform: lowercase; }
+.color-wheel-toggle.is-active { border-color: #6fcfc2; background: #1f3a38; color: #bff3ea; }
+/* Channel captions match the field labels beside them (12px muted), not the
+   body size they used to inherit; the values keep the number font and read
+   from their first digit, since a float32 is usually wider than the box. */
+.linear-rgb { order: 2; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; width: 100%; }
+.linear-rgb-channel { display: grid; gap: 3px; min-width: 0; }
+.linear-rgb-channel > span { color: #8a9aa0; font-size: 11px; font-weight: 500; line-height: 1.2; }
+.linear-rgb-channel .setting-number { width: 100%; min-width: 0; box-sizing: border-box; padding: 0 6px; font-size: 12px; text-align: left; text-overflow: ellipsis; }
+/* 原色选择: laid out like the browser's own picker -- square, then eyedropper,
+   swatch and hue bar, then the numbers with their format cycle. */
+.dye-picker { position: fixed; z-index: 80; display: grid; gap: 10px; width: 248px; padding: 10px; box-sizing: border-box; border: 1px solid #3c4b52; border-radius: 6px; background: #1c242a; box-shadow: 0 12px 28px rgb(0 0 0 / .5); color: #dfe9ea; outline: none; }
+.dye-picker-head { display: flex; align-items: baseline; justify-content: space-between; }
+.dye-picker-head strong { color: #87cfc5; font-size: 11px; font-weight: 700; }
+.dye-picker-square { position: relative; height: 140px; border-radius: 4px; background-image: linear-gradient(to top, #000, rgb(0 0 0 / 0)), linear-gradient(to right, #fff, rgb(255 255 255 / 0)); box-shadow: inset 0 0 0 1px rgb(255 255 255 / .08); cursor: crosshair; touch-action: none; }
+.dye-picker-square:focus-visible { outline: 2px solid #6fcfc2; outline-offset: 2px; }
+.dye-picker-square-marker { position: absolute; width: 12px; height: 12px; border: 2px solid #fff; border-radius: 50%; box-shadow: 0 0 0 1px rgb(0 0 0 / .7); transform: translate(-50%, -50%); pointer-events: none; }
+.dye-picker-controls { display: grid; grid-template-columns: 28px 26px minmax(0, 1fr); align-items: center; gap: 8px; }
+.dye-picker-eyedropper, .dye-picker-format { display: inline-grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 1px solid #45545b; border-radius: 4px; background: #1b2429; color: #c4d1d4; cursor: pointer; }
+.dye-picker-eyedropper:hover:not(:disabled), .dye-picker-format:hover { border-color: #6fcfc2; color: #e7f6f3; }
+.dye-picker-eyedropper.is-active { border-color: #6fcfc2; background: #1f3a38; color: #bff3ea; }
+.dye-picker-eyedropper:disabled { opacity: .4; cursor: not-allowed; }
+.dye-picker-swatch { width: 26px; height: 26px; border-radius: 50%; box-shadow: 0 0 0 1px #45545b; }
+.dye-picker-hue { width: 100%; height: 10px; margin: 0; border-radius: 5px; background: linear-gradient(to right, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00); appearance: none; -webkit-appearance: none; cursor: pointer; }
+.dye-picker-hue::-webkit-slider-thumb { width: 14px; height: 14px; border: 2px solid #fff; border-radius: 50%; background: transparent; box-shadow: 0 0 0 1px rgb(0 0 0 / .7); -webkit-appearance: none; }
+.dye-picker-hue::-moz-range-thumb { width: 10px; height: 10px; border: 2px solid #fff; border-radius: 50%; background: transparent; }
+.dye-picker-fields { display: flex; align-items: flex-start; gap: 6px; }
+.dye-picker-field { display: grid; flex: 1 1 0; gap: 3px; min-width: 0; text-align: center; }
+.dye-picker-field .setting-number { width: 100%; min-width: 0; box-sizing: border-box; padding: 0 4px; text-align: center; }
+.dye-picker-field > span { color: #8a9aa0; font-size: 11px; }
+.dye-picker-notes { display: grid; gap: 3px; padding-top: 8px; border-top: 1px solid #2b353c; }
+.color-wheel-note { color: #8a9ca1; font-size: 11px; line-height: 1.45; }
+.color-wheel-note.is-warning { color: #f0c27a; }
 /* What the dye will really look like: the colour picker's value multiplied
    into the block's own, which is what the game draws. */
 .paint-preview { display: inline-flex; align-items: center; gap: 2px; margin-left: auto; color: #8a9ca1; font-size: 11px; white-space: nowrap; }
@@ -1075,14 +1119,16 @@ kbd { display: inline-block; min-width: 18px; padding: 1px 5px; border: 1px soli
 .app-shell[data-input-mode="touch"] .editor-history-panel.is-docked { max-height: min(52dvh, 320px); }
 .app-shell[data-input-mode="touch"] .editor-history-panel.is-docked .editor-history-list { max-height: none; }
 .app-shell[data-input-mode="touch"] .editor-history-header,
-.app-shell[data-input-mode="touch"] .editor-history-handle { min-height: 44px; }
+.app-shell[data-input-mode="touch"] .editor-history-handle { min-height: var(--touch-target-size); }
 .app-shell[data-input-mode="touch"] .editor-history-dock,
-.app-shell[data-input-mode="touch"] .editor-history-collapse { min-width: 44px; min-height: 44px; margin-right: 0; border-block: 0; border-radius: 0; }
-.app-shell[data-input-mode="touch"] .editor-history-entry { min-height: 44px; }
+.app-shell[data-input-mode="touch"] .editor-history-collapse { min-width: var(--touch-target-size); min-height: var(--touch-target-size); margin-right: 0; border-block: 0; border-radius: 0; }
+.app-shell[data-input-mode="touch"] .editor-history-entry { min-height: var(--touch-target-size); }
 .app-shell[data-input-mode="touch"] .editor-counts { flex: 0 0 auto; padding-block: 6px; }
 .app-shell[data-input-mode="touch"] .editor-history-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
-.app-shell[data-input-mode="touch"] .editor-history-touch-jump { display: inline-flex; align-items: center; justify-content: center; min-width: 52px; min-height: 44px; padding: 0 8px; border: 0; border-bottom: 1px solid #263137; border-left: 1px solid #314047; background: #202c31; color: #a7ece2; font-size: 11px; font-weight: 650; }
+.app-shell[data-input-mode="touch"] .editor-history-touch-jump { display: inline-flex; align-items: center; justify-content: center; min-width: 52px; min-height: var(--touch-target-size); padding: 0 8px; border: 0; border-bottom: 1px solid #263137; border-left: 1px solid #314047; background: #202c31; color: #a7ece2; font-size: 11px; font-weight: 650; }
 .app-shell[data-input-mode="touch"] .editor-history-touch-jump:disabled { color: #71858a; }
+.app-shell[data-input-mode="touch"] .editor-history-summary { min-height: 0 !important; height: 100%; font-size: 11px; }
+.app-shell[data-input-mode="touch"] .editor-history-handle { font-size: 12px; }
 
 @media (max-height: 520px) {
   .app-shell[data-input-mode="touch"] .editor-history-panel.is-docked .editor-counts { display: none; }
@@ -1192,6 +1238,7 @@ kbd { display: inline-block; min-width: 18px; padding: 1px 5px; border: 1px soli
   .workspace-drawer-scrim { position: absolute; z-index: 5; top: 0; right: 0; bottom: 0; left: 46px; display: block; padding: 0; border: 0; background: rgb(3 7 9 / 46%); cursor: pointer; }
   .workspace-panel { position: absolute; z-index: 6; top: 8px; bottom: 8px; left: 54px; grid-column: 1 / -1; width: min(320px, calc(100% - 62px)) !important; border: 1px solid #3e4d54; box-shadow: 0 10px 28px rgb(0 0 0 / 34%); }
   .selection-sidebar { position: absolute; z-index: 6; top: 8px; right: 8px; bottom: 8px; width: min(320px, calc(100% - 62px)) !important; border: 1px solid #3e4d54; border-radius: 6px; box-shadow: 0 10px 28px rgb(0 0 0 / 34%); }
+  .selection-sidebar-rail { position: absolute; z-index: 4; top: 44px; right: 8px; padding: 0; border: 1px solid #3e4d54; border-radius: 6px; box-shadow: 0 6px 18px rgb(0 0 0 / 30%); }
   .workspace-resizer { display: none; }
   .workspace-entry-close { opacity: 1; }
   .viewport-wrap { grid-column: 2; }
@@ -1220,7 +1267,6 @@ kbd { display: inline-block; min-width: 18px; padding: 1px 5px; border: 1px soli
   .modal-backdrop { padding: max(10px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-right)) max(10px, env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left)); }
   .map-dialog:not(.name-dialog):not(.confirm-dialog),
   .map-settings-dialog,
-  .settings-dialog,
   .tool-dialog,
   .shortcut-help-dialog,
   .selection-parameters-dialog,
@@ -1256,7 +1302,6 @@ kbd { display: inline-block; min-width: 18px; padding: 1px 5px; border: 1px soli
     .create-location-browser { min-height: 220px; }
     .create-location-actions { flex-direction: column; }
     .create-project-footer { flex-direction: column-reverse; }
-  .settings-dialog { height: min(566px, calc(100dvh - 20px)); }
   .settings-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
   .settings-nav { flex-direction: row; overflow-x: auto; padding: 8px; border-right: 0; border-bottom: 1px solid #2d383f; }
   .settings-nav button { flex: 0 0 auto; }
@@ -1340,7 +1385,6 @@ kbd { display: inline-block; min-width: 18px; padding: 1px 5px; border: 1px soli
   .modal-backdrop { padding: max(4px, env(safe-area-inset-top)) max(4px, env(safe-area-inset-right)) max(4px, env(safe-area-inset-bottom)) max(4px, env(safe-area-inset-left)); }
   .map-dialog:not(.name-dialog):not(.confirm-dialog),
   .map-settings-dialog,
-  .settings-dialog,
   .tool-dialog,
   .shortcut-help-dialog,
   .selection-parameters-dialog,
@@ -1352,13 +1396,14 @@ kbd { display: inline-block; min-width: 18px; padding: 1px 5px; border: 1px soli
   .voxel-preview-canvas { height: min(54vh, 240px); min-height: 132px; }
 }
 
+.app-shell[data-input-mode="touch"] { --touch-target-size: 44px; }
 .app-shell[data-input-mode="touch"] button,
 .app-shell[data-input-mode="touch"] input,
 .app-shell[data-input-mode="touch"] select,
 .app-shell[data-input-mode="touch"] textarea { touch-action: manipulation; }
 /* Touch targets override the few compact desktop-only component rules whose
    selectors are more specific than the shared button classes. */
-.app-shell[data-input-mode="touch"] button { min-width: 44px !important; min-height: 44px !important; }
+.app-shell[data-input-mode="touch"] button { min-width: var(--touch-target-size) !important; min-height: var(--touch-target-size) !important; }
 .app-shell[data-input-mode="touch"] .scene-canvas,
 .app-shell[data-input-mode="touch"] .voxel-preview-canvas { touch-action: none; }
 .app-shell[data-input-mode="touch"] .tool-button,
@@ -1370,7 +1415,7 @@ kbd { display: inline-block; min-width: 18px; padding: 1px 5px; border: 1px soli
 .app-shell[data-input-mode="touch"] .project-preview-tabs button,
 .app-shell[data-input-mode="touch"] .table-command,
 .app-shell[data-input-mode="touch"] .primary-command,
-.app-shell[data-input-mode="touch"] .secondary-command { min-height: 44px; }
+.app-shell[data-input-mode="touch"] .secondary-command { min-height: var(--touch-target-size); }
 .app-shell[data-input-mode="touch"] .tool-button,
 .app-shell[data-input-mode="touch"] .icon-button,
 .app-shell[data-input-mode="touch"] .activity-button,
@@ -1378,17 +1423,17 @@ kbd { display: inline-block; min-width: 18px; padding: 1px 5px; border: 1px soli
 .app-shell[data-input-mode="touch"] .workspace-entry-close,
 .app-shell[data-input-mode="touch"] .map-tab-close,
 .app-shell[data-input-mode="touch"] .mosa-remove-button,
-.app-shell[data-input-mode="touch"] .shortcut-reset-button { min-width: 44px; min-height: 44px; }
+.app-shell[data-input-mode="touch"] .shortcut-reset-button { min-width: var(--touch-target-size); min-height: var(--touch-target-size); }
 .app-shell[data-input-mode="touch"] .tree-row,
 .app-shell[data-input-mode="touch"] .map-structure-row,
 .app-shell[data-input-mode="touch"] .viewport-dock-button,
 .app-shell[data-input-mode="touch"] .viewport-move-step,
-.app-shell[data-input-mode="touch"] .viewport-shortcut-help { min-height: 44px; }
-.app-shell[data-input-mode="touch"] .map-tab-close { position: relative; width: 44px; height: 44px; margin-right: 0; opacity: 1; }
+.app-shell[data-input-mode="touch"] .viewport-shortcut-help { min-height: var(--touch-target-size); }
+.app-shell[data-input-mode="touch"] .map-tab-close { position: relative; width: var(--touch-target-size); height: var(--touch-target-size); margin-right: 0; opacity: 1; }
 .app-shell[data-input-mode="touch"] .map-tab:not(.is-active):not(.is-dirty) .map-tab-close { opacity: 1; }
-.app-shell[data-input-mode="touch"] .tree-row { padding-right: 48px; }
-.app-shell[data-input-mode="touch"] .tree-row-more { right: 0; width: 44px; height: 44px; opacity: 1; pointer-events: auto; }
-.app-shell[data-input-mode="touch"] .tree-menu-item { min-height: 44px; }
+.app-shell[data-input-mode="touch"] .tree-row { padding-right: calc(var(--touch-target-size) + 4px); }
+.app-shell[data-input-mode="touch"] .tree-row-more { right: 0; width: var(--touch-target-size); height: var(--touch-target-size); opacity: 1; pointer-events: auto; }
+.app-shell[data-input-mode="touch"] .tree-menu-item { min-height: var(--touch-target-size); }
 .app-shell[data-input-mode="touch"] .map-tab.is-dirty .map-tab-x { display: block; }
 .app-shell[data-input-mode="touch"] .map-tab.is-dirty .map-tab-dot { position: absolute; top: 7px; right: 7px; width: 6px; height: 6px; }
 .app-shell[data-input-mode="touch"] .setting-checkbox { width: 22px; height: 22px; }
@@ -1397,6 +1442,99 @@ kbd { display: inline-block; min-width: 18px; padding: 1px 5px; border: 1px soli
 .app-shell[data-input-mode="touch"] .setting-text,
 .app-shell[data-input-mode="touch"] .mosa-card-filters input,
 .app-shell[data-input-mode="touch"] .mosa-card-filters select { min-height: 40px; font-size: 16px; }
+
+/* Keep text and icons proportional to the touch controls. Phone dimensions
+   and typography are set together in the compact layout below. */
+.app-shell[data-input-mode="touch"] :is(.top-toolbar .tool-button, .map-tab-button, .map-settings-dialog .primary-command, .map-settings-dialog .secondary-command, .selection-sidebar .secondary-command, .project-preview-tabs button, .project-preview-create-row button, .project-preview-card-actions .table-command, .project-preview-file-label) { font-size: 14px; line-height: 1.4; }
+.app-shell[data-input-mode="touch"] .top-toolbar { min-height: 48px; padding-block: 1px; }
+.app-shell[data-input-mode="touch"] .top-toolbar .tool-button { padding-inline: 9px; }
+.app-shell[data-input-mode="touch"] :is(.top-toolbar .tool-button, .selection-sidebar .icon-button, .selection-sidebar .secondary-command, .project-preview-tabs button, .project-preview-create-row button) > svg { width: 18px; height: 18px; flex-shrink: 0; }
+.app-shell[data-input-mode="touch"] .top-toolbar .file-menu-chevron { width: 12px; height: 12px; }
+.app-shell[data-input-mode="touch"] .map-tab { max-width: min(240px, 60vw); }
+.app-shell[data-input-mode="touch"] .map-tab-button { flex: 1; padding-inline: 12px 6px; }
+.app-shell[data-input-mode="touch"] .map-tab-x { width: 16px; height: 16px; }
+.app-shell[data-input-mode="touch"] :is(.workspace-panel h2, .project-preview-section-head h3, .selection-sidebar-head h2, .selection-sidebar .inspector-section h3) { font-size: 13px; line-height: 1.4; }
+.app-shell[data-input-mode="touch"] .map-settings-dialog .dialog-header h2 { font-size: 16px; }
+.app-shell[data-input-mode="touch"] .map-settings-dialog :is(.dialog-header, .dialog-footer) { padding-block: 8px; }
+.app-shell[data-input-mode="touch"] :is(.map-setting label, .selection-sidebar .editor-field > label, .selection-sidebar .editor-vector-label) { font-size: 14px; line-height: 1.4; }
+.app-shell[data-input-mode="touch"] :is(.map-setting small, .map-settings-note, .map-settings-current p, .selection-sidebar .editor-vector-axis > span, .selection-sidebar .linear-rgb-channel > span, .selection-sidebar .paint-preview) { font-size: 12px; line-height: 1.4; }
+.app-shell[data-input-mode="touch"] .map-setting-preview { font-size: 12px !important; }
+.app-shell[data-input-mode="touch"] .selection-sidebar .editor-field { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+.app-shell[data-input-mode="touch"] .selection-sidebar .setting-color { width: 44px; min-height: 40px; }
+.app-shell[data-input-mode="touch"] .selection-sidebar .linear-rgb { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.app-shell[data-input-mode="touch"] .selection-sidebar .linear-rgb-channel .setting-number { text-overflow: clip; }
+.app-shell[data-input-mode="touch"] .selection-sidebar .editor-selection-actions { flex-wrap: wrap; }
+.app-shell[data-input-mode="touch"] .selection-sidebar .editor-selection-actions > button { flex: 1 0 44px; }
+.app-shell[data-input-mode="touch"] .selection-sidebar .editor-selection-flips > button { flex-basis: 104px; }
+.app-shell[data-input-mode="touch"] :is(.project-preview-create-row strong, .map-structure-row, .project-preview-card-title strong) { font-size: 14px; }
+.app-shell[data-input-mode="touch"] :is(.project-preview-section-head > span, .project-preview-meta, .project-preview-info, .project-preview-empty p, .map-structure-empty) { font-size: 12px; line-height: 1.4; }
+.app-shell[data-input-mode="touch"] .map-structure-detail { font-size: 11px; line-height: 1.4; }
+.app-shell[data-input-mode="touch"] .project-preview-search { min-height: 40px; }
+.app-shell[data-input-mode="touch"] .project-preview-search input { font-size: 16px; }
+.app-shell[data-input-mode="touch"] .project-prefab-toolbar { grid-template-columns: minmax(0, 1fr) 44px; }
+.app-shell[data-input-mode="touch"] .project-preview-import-button { width: 44px; height: 44px; }
+
+/* Phone chrome uses a denser scale so the map retains room in either orientation. */
+@media (max-width: 900px), (max-height: 520px) {
+  .app-shell[data-input-mode="touch"] { --touch-target-size: 36px; grid-template-rows: auto minmax(0, 1fr) 28px; }
+  .app-shell[data-input-mode="touch"] .top-toolbar { flex-wrap: nowrap; min-height: 40px; height: auto; padding: 1px 6px; gap: 4px; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+  .app-shell[data-input-mode="touch"] .top-toolbar > * { flex: 0 0 auto; }
+  .app-shell[data-input-mode="touch"] .top-toolbar .toolbar-spacer { display: none; }
+  .app-shell[data-input-mode="touch"] .top-toolbar .tool-button { padding-inline: 6px; }
+  .app-shell[data-input-mode="touch"] :is(.top-toolbar .tool-button, .map-tab-button, .primary-command, .secondary-command, .project-preview-tabs button, .project-preview-card-actions .table-command, .project-preview-file-label, .project-preview-create-row strong, .map-structure-row, .project-preview-card-title strong) { font-size: 13px; }
+  .app-shell[data-input-mode="touch"] :is(.top-toolbar .tool-button, .selection-sidebar .icon-button, .selection-sidebar .secondary-command, .project-preview-tabs button, .project-preview-create-row button) > svg { width: 16px; height: 16px; }
+  .app-shell[data-input-mode="touch"] .top-toolbar .file-menu-chevron { width: 12px; height: 12px; }
+  .app-shell[data-input-mode="touch"] .workspace { grid-template-columns: 40px minmax(0, 1fr); }
+  .app-shell[data-input-mode="touch"] .activity-bar { position: relative; z-index: 7; min-height: 0; overflow-x: hidden; overflow-y: auto; }
+  .app-shell[data-input-mode="touch"] .activity-button { width: 40px; height: 36px; min-height: 36px; }
+  .app-shell[data-input-mode="touch"] .workspace-drawer-scrim { position: absolute; z-index: 5; inset: 0 0 0 40px; display: block; padding: 0; border: 0; background: rgb(3 7 9 / 46%); }
+  .app-shell[data-input-mode="touch"] .workspace-panel { position: absolute; z-index: 6; top: 8px; bottom: 8px; left: 46px; grid-column: 1 / -1; width: min(280px, calc(100% - 54px)) !important; border: 1px solid #3e4d54; box-shadow: 0 10px 28px rgb(0 0 0 / 34%); font-size: 12px; }
+  .app-shell[data-input-mode="touch"] .selection-sidebar { position: absolute; z-index: 6; top: 8px; right: 6px; bottom: 8px; width: min(280px, calc(100% - 54px)) !important; border: 1px solid #3e4d54; border-radius: 6px; box-shadow: 0 10px 28px rgb(0 0 0 / 34%); font-size: 12px; }
+  .app-shell[data-input-mode="touch"] .workspace-resizer { display: none; }
+  .app-shell[data-input-mode="touch"] .viewport-wrap { grid-column: 2; }
+  .app-shell[data-input-mode="touch"] .editor-history-panel { width: min(300px, calc(100vw - 16px)); max-width: min(300px, calc(100vw - 16px)); max-height: min(46dvh, 260px); font-size: 12px; }
+  .app-shell[data-input-mode="touch"] .editor-history-panel.is-docked { max-height: min(46dvh, 260px); }
+  .app-shell[data-input-mode="touch"] .map-tabs { height: 32px; }
+  .app-shell[data-input-mode="touch"] .map-tab { max-width: min(200px, 60vw); }
+  .app-shell[data-input-mode="touch"] .map-tabs .map-tab-button { min-height: 28px !important; padding-inline: 8px 4px; font-size: 12px; }
+  .app-shell[data-input-mode="touch"] .map-tab-close { width: 28px; height: 28px; min-width: 28px !important; min-height: 28px !important; }
+  .app-shell[data-input-mode="touch"] .map-tab-x { width: 14px; height: 14px; }
+  .app-shell[data-input-mode="touch"] :is(.setting-number, .setting-select, .setting-text, .mosa-card-filters input, .mosa-card-filters select, .project-preview-search input) { min-height: 32px; font-size: 14px; }
+  .app-shell[data-input-mode="touch"] .setting-checkbox { width: 18px; height: 18px; }
+  .app-shell[data-input-mode="touch"] :is(.map-setting label, .selection-sidebar .editor-field > label, .selection-sidebar .editor-vector-label) { font-size: 12px; }
+  .app-shell[data-input-mode="touch"] :is(.workspace-panel h2, .project-preview-section-head h3, .selection-sidebar-head h2, .selection-sidebar .inspector-section h3) { font-size: 12px; }
+  .app-shell[data-input-mode="touch"] .selection-sidebar-head { min-height: 36px; padding-inline: 10px 4px; }
+  .app-shell[data-input-mode="touch"] .selection-sidebar .inspector-section { padding: 10px; }
+  .app-shell[data-input-mode="touch"] .selection-sidebar .editor-vector { margin-top: 8px; gap: 3px; }
+  .app-shell[data-input-mode="touch"] .selection-sidebar .editor-field { gap: 4px; }
+  .app-shell[data-input-mode="touch"] .selection-sidebar .editor-brush-settings h3 { padding: 8px 10px 4px; }
+  .app-shell[data-input-mode="touch"] .selection-sidebar .editor-brush-settings .editor-fields { gap: 6px; padding: 4px 10px 10px; }
+  .app-shell[data-input-mode="touch"] .selection-sidebar .editor-brush-settings .editor-field { grid-template-columns: 56px minmax(0, 1fr); gap: 6px; }
+  .app-shell[data-input-mode="touch"] .selection-sidebar .editor-brush-settings .editor-field-control { flex-wrap: nowrap; gap: 4px; }
+  .app-shell[data-input-mode="touch"] .selection-sidebar .editor-brush-settings .editor-quarter { min-height: 32px !important; font-size: 12px; }
+  .app-shell[data-input-mode="touch"] .selection-sidebar .editor-brush-settings .editor-range-number { flex-basis: 52px; min-height: 30px; font-size: 13px; }
+  .app-shell[data-input-mode="touch"] .selection-sidebar .setting-color { width: 36px; min-height: 32px; }
+  .app-shell[data-input-mode="touch"] .selection-sidebar .linear-rgb { gap: 4px; }
+  .app-shell[data-input-mode="touch"] .selection-sidebar .linear-rgb-channel { grid-template-columns: 44px minmax(0, 1fr); align-items: center; gap: 6px; }
+  .app-shell[data-input-mode="touch"] .selection-sidebar .linear-rgb-channel .setting-number { font-size: 14px; }
+  .app-shell[data-input-mode="touch"] .selection-sidebar .editor-selection-actions { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; margin-top: 8px; }
+  .app-shell[data-input-mode="touch"] .selection-sidebar .editor-selection-flips { display: flex; }
+  .app-shell[data-input-mode="touch"] .project-preview-create-row { gap: 5px; padding: 6px 8px; }
+  .app-shell[data-input-mode="touch"] .project-preview-search { min-height: 32px; }
+  .app-shell[data-input-mode="touch"] .project-prefab-toolbar { grid-template-columns: minmax(0, 1fr) 36px; padding: 6px 8px; }
+  .app-shell[data-input-mode="touch"] .project-preview-import-button { width: 36px; height: 36px; }
+  .app-shell[data-input-mode="touch"] .map-settings-dialog { width: min(400px, 100%); height: auto; max-height: min(560px, calc(100dvh - 16px)); }
+  .app-shell[data-input-mode="touch"] .map-settings-dialog .dialog-header h2 { font-size: 14px; }
+  .app-shell[data-input-mode="touch"] .map-settings { gap: 8px; padding: 10px; }
+  .app-shell[data-input-mode="touch"] :is(.map-settings-dialog, .settings-dialog) > :is(.dialog-header, .dialog-footer) { padding: 6px 10px; }
+  .app-shell[data-input-mode="touch"] .map-settings-dialog > .dialog-footer { flex-direction: row; align-items: center; gap: 8px; }
+  .app-shell[data-input-mode="touch"] .map-settings-dialog > .dialog-footer > button { width: auto; }
+  .app-shell[data-input-mode="touch"] .settings-dialog { width: min(620px, 100%); height: min(460px, calc(100dvh - 24px)); }
+  .app-shell[data-input-mode="touch"] .settings-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  .app-shell[data-input-mode="touch"] .settings-nav { flex-direction: row; padding: 4px; border-right: 0; border-bottom: 1px solid #2d383f; }
+  .app-shell[data-input-mode="touch"] .settings-section { padding: 10px 12px; }
+  .app-shell[data-input-mode="touch"] .setting-row { gap: 8px; padding-block: 8px; }
+}
 
 .mosa-role-options-popup[data-input-mode="touch"] .mosa-role-option { min-height: 48px; padding: 9px 11px; }
 .project-previews { container-type: inline-size; flex: 1; min-height: 0; overflow: hidden; background: #171d22; }
@@ -1505,4 +1643,48 @@ kbd { display: inline-block; min-width: 18px; padding: 1px 5px; border: 1px soli
   .project-preview-instance { grid-template-columns: minmax(0, 1fr); }
   .project-preview-instance-actions { flex-wrap: wrap; }
   .project-preview-entity-detail-actions { flex-wrap: wrap; }
+}
+
+/* Touch virtual controls. The pad itself is styled in virtualControls.css; the
+   rules here only move the app's own overlays out of the thumbs' way: the
+   transformer dock leaves the bottom-right corner (the look pad's) for the
+   top edge, centred in the band between the controls already there. The
+   overlay measures that band from its visible boxes and writes it onto the
+   stage as --virtual-dock-left / --virtual-dock-right; the dock scrolls
+   sideways when it is wider than the band rather than covering a button. */
+.viewport-stage.has-virtual-controls .viewport-dock {
+  --dock-band-left: var(--virtual-dock-left, 8px);
+  --dock-band-right: var(--virtual-dock-right, 8px);
+  top: 8px;
+  right: auto;
+  bottom: auto;
+  left: calc(var(--dock-band-left) + (100% - var(--dock-band-left) - var(--dock-band-right)) / 2);
+  max-width: calc(100% - var(--dock-band-left) - var(--dock-band-right));
+  overflow-x: auto;
+  transform: translateX(-50%);
+}
+/* On a phone the collapsed 选中内容 rail floats over the viewport's top-right
+   corner, under the virtual 速度 / Shift controls; the overlay's 详情 button
+   stands in for it there. Wider screens keep the rail in its own column. */
+@media (max-width: 900px), (max-height: 520px) {
+  .app-shell[data-input-mode="touch"][data-virtual-controls="on"] .selection-sidebar-rail { display: none; }
+}
+.settings-section h3.settings-subheading { margin-top: 18px; }
+.setting-copy > span { color: #dbe5e7; font-size: 13px; }
+.setting-control--actions { flex-wrap: wrap; }
+
+.settings-backdrop { padding: max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left)); }
+.settings-dialog > .dialog-header { padding: 8px 12px; }
+.settings-dialog > .dialog-footer { flex-direction: row; flex-wrap: wrap; align-items: center; padding: 8px 12px; background: #1a2126; }
+.settings-dialog > .dialog-footer > button { flex: 0 0 auto; width: auto; }
+.settings-dialog > .dialog-footer > .primary-command { margin-left: auto; }
+.settings-dialog > .dialog-footer .settings-actions { flex-wrap: wrap; }
+.settings-dialog .setting-select { max-width: 100%; }
+
+@media (max-width: 640px) {
+  .settings-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  .settings-nav { flex-direction: row; overflow-x: auto; padding: 6px; border-right: 0; border-bottom: 1px solid #2d383f; }
+  .settings-nav button { flex: 0 0 auto; }
+  .settings-dialog .setting-row { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .settings-dialog .setting-control { justify-content: flex-start; }
 }

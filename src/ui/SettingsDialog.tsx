@@ -36,8 +36,16 @@ import {
 import { sortRoots } from "./workspace/sourceTree";
 import { keyboardLockSupported } from "./keyboardGuards";
 import { isPrimaryButton } from "./pointerGuards";
-import { useInputInterfaceMode } from "./inputInterface";
+import { useDefaultInputInterfaceMode, useInputInterfaceMode } from "./inputInterface";
+import { shouldShowVirtualControls, useVirtualControlsStore } from "../state/virtualControlsStore";
+import { useVirtualInputStore } from "../state/virtualInputStore";
+import {
+  VIRTUAL_GLOBAL_OPACITY_RANGE,
+  VIRTUAL_GLOBAL_SCALE_RANGE,
+  type VirtualControlsMode,
+} from "./virtual/virtualControlTypes";
 import { useMapFileAccessMode } from "./mapFileAccessMode";
+import { isMobileDevice } from "./MobileFullscreenGuide";
 import { McpSettingsPane } from "./McpSettingsPane";
 
 type SettingsSection = "camera" | "display" | "quality" | "editing" | "roots" | "mcp" | "about";
@@ -95,6 +103,8 @@ interface SettingsDialogProps {
   librariesMissing: string[] | null;
   /** Initial section to show when opening the dialog. */
   initialSection?: SettingsSection;
+  /** The touch overlay is mounted, so its layout editor can actually open. */
+  virtualLayoutEditable?: boolean;
   onPatch(values: Partial<ViewerSettings>): void;
   onReset(): void;
   onClose(): void;
@@ -242,20 +252,111 @@ function SelectRow<Value extends string>({ label, hint, value, choices, disabled
   </div>;
 }
 
-function CameraPane({ settings, onPatch }: { settings: ViewerSettings; onPatch(values: Partial<ViewerSettings>): void }) {
+const VIRTUAL_MODE_CHOICES: readonly { value: VirtualControlsMode; label: string }[] = [
+  { value: "auto", label: "自动（移动端及触屏显示）" },
+  { value: "on", label: "始终显示" },
+  { value: "off", label: "关闭" },
+];
+
+/**
+ * The touch overlay's own preferences.
+ *
+ * Offered only where touch is in play -- a touch device, a touch press on a
+ * hybrid, or a user who already switched the overlay away from "auto" -- so a
+ * mouse-and-keyboard desktop sees exactly the pane it always had.
+ */
+function VirtualControlsSettings({ layoutEditable, onEditLayout }: { layoutEditable: boolean; onEditLayout(): void }) {
+  const mode = useVirtualControlsStore((state) => state.mode);
+  const globalScale = useVirtualControlsStore((state) => state.globalScale);
+  const globalOpacity = useVirtualControlsStore((state) => state.globalOpacity);
+  const setMode = useVirtualControlsStore((state) => state.setMode);
+  const setGlobalScale = useVirtualControlsStore((state) => state.setGlobalScale);
+  const setGlobalOpacity = useVirtualControlsStore((state) => state.setGlobalOpacity);
+  const resetLayout = useVirtualControlsStore((state) => state.resetLayout);
+  return <>
+    <h3 className="settings-subheading">虚拟按键</h3>
+    <SelectRow
+      label="虚拟按键"
+      hint="屏幕上的移动摇杆、视角触控板与编辑按键。键盘和鼠标操作不受影响。"
+      value={mode}
+      choices={VIRTUAL_MODE_CHOICES}
+      onChange={setMode}
+    />
+    <SliderRow
+      label="按键整体大小"
+      hint="所有虚拟按键的尺寸倍数；单个按键可在布局编辑中另行调整。"
+      value={globalScale}
+      range={{ min: VIRTUAL_GLOBAL_SCALE_RANGE.min, max: VIRTUAL_GLOBAL_SCALE_RANGE.max, step: 0.05 }}
+      format={(value) => `${value.toFixed(2)}×`}
+      disabled={mode === "off"}
+      onChange={setGlobalScale}
+    />
+    <SliderRow
+      label="按键不透明度"
+      hint="所有虚拟按键的不透明度；单个按键可在布局编辑中另行调整。"
+      value={globalOpacity}
+      range={{ min: VIRTUAL_GLOBAL_OPACITY_RANGE.min, max: VIRTUAL_GLOBAL_OPACITY_RANGE.max, step: 0.05 }}
+      format={(value) => `${Math.round(value * 100)}%`}
+      disabled={mode === "off"}
+      onChange={setGlobalOpacity}
+    />
+    <div className={`setting-row${layoutEditable ? "" : " is-disabled"}`}>
+      <div className="setting-copy">
+        <span>按键布局</span>
+        <small>{layoutEditable
+          ? "拖动按键调整位置，单独设置大小、透明度或隐藏。横屏与竖屏各有一套布局。"
+          : "虚拟按键显示后才能编辑布局；在本设备上请将「虚拟按键」设为始终显示。"}</small>
+      </div>
+      <div className="setting-control setting-control--actions">
+        <button type="button" className="table-command" disabled={!layoutEditable} onClick={onEditLayout}>编辑布局</button>
+        <button
+          type="button"
+          className="table-command"
+          disabled={!layoutEditable}
+          onClick={() => {
+            resetLayout("landscape");
+            resetLayout("portrait");
+          }}
+        >恢复默认</button>
+      </div>
+    </div>
+  </>;
+}
+
+function CameraPane({ settings, virtualLayoutEditable, onPatch, onEditVirtualLayout }: {
+  settings: ViewerSettings;
+  virtualLayoutEditable: boolean;
+  onPatch(values: Partial<ViewerSettings>): void;
+  onEditVirtualLayout(): void;
+}) {
   const inputMode = useInputInterfaceMode();
+  const capabilityMode = useDefaultInputInterfaceMode();
+  const virtualMode = useVirtualControlsStore((state) => state.mode);
+  const mobileDevice = isMobileDevice();
+  const virtualShown = shouldShowVirtualControls(virtualMode, capabilityMode, mobileDevice);
+  const touchInPlay = mobileDevice || inputMode === "touch" || capabilityMode === "touch" || virtualMode !== "auto";
   return <section className="settings-section">
     <h3>相机与操作</h3>
     <SliderRow
       label="基准移动速度"
       hint={inputMode === "touch"
-        ? "双指平移或捏合视角时的基准速度。"
+        ? virtualShown
+          ? "移动摇杆推到底、双指平移或捏合视角时的基准速度。速度按键可临时调整，改动此项会覆盖临时值。"
+          : "双指平移或捏合视角时的基准速度。"
         : "键盘移动时每秒经过的世界单位。滚轮可临时调整，改动此项会覆盖临时值。"}
       value={settings.moveSpeed}
       range={SETTING_RANGES.moveSpeed}
       format={(value) => `${value.toFixed(1)} u/s`}
       onChange={(moveSpeed) => onPatch({ moveSpeed })}
     />
+    {inputMode === "touch" && virtualShown ? <SliderRow
+      label="加速倍率"
+      hint="开启「加速」按键时的速度倍数。"
+      value={settings.boostMultiplier}
+      range={SETTING_RANGES.boostMultiplier}
+      format={(value) => `${value.toFixed(1)}×`}
+      onChange={(boostMultiplier) => onPatch({ boostMultiplier })}
+    /> : null}
     {inputMode === "desktop" ? <SliderRow
       label="加速倍率"
       hint="按住 Shift 时的速度倍数。"
@@ -266,7 +367,9 @@ function CameraPane({ settings, onPatch }: { settings: ViewerSettings; onPatch(v
     /> : null}
     <SliderRow
       label="视角灵敏度"
-      hint={inputMode === "touch" ? "双指旋转视角时的速度倍数。" : "右键拖动视角时的速度倍数。"}
+      hint={inputMode === "touch"
+        ? virtualShown ? "视角触控板、单指拖动与双指旋转视角时的速度倍数。" : "双指旋转视角时的速度倍数。"
+        : "右键拖动视角时的速度倍数。"}
       value={settings.pointerSensitivity}
       range={SETTING_RANGES.pointerSensitivity}
       format={(value) => `${value.toFixed(2)}×`}
@@ -294,6 +397,10 @@ function CameraPane({ settings, onPatch }: { settings: ViewerSettings; onPatch(v
       checked={settings.keyboardLock}
       disabled={!keyboardLockSupported()}
       onChange={(keyboardLock) => onPatch({ keyboardLock })}
+    /> : null}
+    {touchInPlay ? <VirtualControlsSettings
+      layoutEditable={virtualShown && virtualLayoutEditable}
+      onEditLayout={onEditVirtualLayout}
     /> : null}
   </section>;
 }
@@ -752,7 +859,7 @@ export function SettingsDialog(props: SettingsDialogProps) {
   if (!open) return null;
 
   return (
-    <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (isPrimaryButton(event)) onClose(); }}>
+    <div className="modal-backdrop settings-backdrop" role="presentation" onMouseDown={(event) => { if (isPrimaryButton(event)) onClose(); }}>
       <section className="settings-dialog" role="dialog" aria-modal="true" aria-label="设置" onMouseDown={(event) => event.stopPropagation()}>
         <header className="dialog-header">
           <div><h2>设置</h2></div>
@@ -768,7 +875,18 @@ export function SettingsDialog(props: SettingsDialogProps) {
             ><span aria-hidden="true">{item.icon}</span>{item.label}</button>)}
           </nav>
           <div className="settings-pane">
-            {section === "camera" ? <CameraPane settings={props.settings} onPatch={props.onPatch} /> : null}
+            {section === "camera" ? <CameraPane
+              settings={props.settings}
+              virtualLayoutEditable={props.virtualLayoutEditable === true}
+              onPatch={props.onPatch}
+              onEditVirtualLayout={() => {
+                // Only an overlay on screen has an editor to open and a 完成
+                // to close it; anywhere else the latch would be stranded on.
+                if (props.virtualLayoutEditable !== true) return;
+                onClose();
+                useVirtualInputStore.getState().setLayoutEditing(true);
+              }}
+            /> : null}
             {section === "display" ? <DisplayPane settings={props.settings} activeGpu={props.activeGpu} onPatch={props.onPatch} /> : null}
             {section === "quality" ? <QualityPane settings={props.settings} activeGpu={props.activeGpu} onPatch={props.onPatch} /> : null}
             {section === "editing" ? <EditingPane settings={props.settings} onPatch={props.onPatch} /> : null}

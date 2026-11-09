@@ -3,6 +3,15 @@ import type { ReactNode } from "react";
 import type { ViewerMetrics, ViewerPhase } from "../api/contracts";
 import { useMcpStore } from "../state/mcpStore";
 import type { McpConnectionStatus } from "../mcp/client";
+import { gameAxesOf } from "../editor/cells";
+
+const AXES = ["X", "Y", "Z"] as const;
+
+// 中文：保留一位小数，并把 "-0.0" 写成 "0.0"。
+function axisValue(value: number): string {
+  const text = value.toFixed(1);
+  return text === "-0.0" ? "0.0" : text;
+}
 
 const phaseLabel: Record<ViewerPhase, string> = {
   "booting-api": "正在连接服务",
@@ -43,29 +52,39 @@ export function StatusBar({
   project?: string | null;
   children?: ReactNode;
 }) {
+  const mcpSwitchedOn = useMcpStore((state) => state.preferences.switchedOn);
   const mcpStatus = useMcpStore((state) => state.status);
   const mcpError = useMcpStore((state) => state.error);
   
   // 确定状态指示灯的错误状态：场景错误或MCP非正常状态都会显示错误指示
-  // MCP正常状态只有connected和connecting，其他都算错误
-  const mcpHasError = mcpStatus !== "connected" && mcpStatus !== "connecting";
+  // MCP正常状态只有connected和connecting，其他都算错误；MCP 总开关关闭时完全不参与
+  const mcpHasError = mcpSwitchedOn && mcpStatus !== "connected" && mcpStatus !== "connecting";
   const hasError = phase === "error" || mcpHasError;
   
-  // 状态文本：场景状态 + MCP状态
+  // 状态文本：场景状态 + MCP状态（仅在使用 MCP 时显示）
   let statusText = phaseLabel[phase];
-  // 始终显示MCP状态
-  if (mcpError) {
-    statusText += ` | ${mcpStatusLabel[mcpStatus]}: ${mcpError}`;
-  } else {
-    statusText += ` | ${mcpStatusLabel[mcpStatus]}`;
+  if (mcpSwitchedOn) {
+    statusText += mcpError
+      ? ` | ${mcpStatusLabel[mcpStatus]}: ${mcpError}`
+      : ` | ${mcpStatusLabel[mcpStatus]}`;
   }
   
+  // The camera metric is in scene space (Y-up); the readout speaks the game's
+  // axes, like the hover cell beside it, so its Z is the one that means height.
+  const cameraAxes = gameAxesOf(metrics.camera);
+
   return <footer className="status-bar"><span className="status-primary"><i className={`status-dot${hasError ? " is-error" : ""}`} />{statusText}</span>
     {project ? <span className="status-project mono">{project}</span> : null}
     {/* First after the phase, because while building it is the one readout
         being watched: it says where the next click lands. */}
     {edit ? <span className="status-edit mono">{edit}</span> : null}
-    <span>chunks {metrics.visibleChunks}/{metrics.totalChunks}</span><span>draw {metrics.drawCalls}</span><span>tris {metrics.triangles.toLocaleString()}</span><span>FPS {metrics.fps}</span><span className="mono">{metrics.camera.map((value) => value.toFixed(1)).join(", ")}</span>
+    <span>chunks {metrics.visibleChunks}/{metrics.totalChunks}</span><span>draw {metrics.drawCalls}</span><span>tris {metrics.triangles.toLocaleString()}</span><span>FPS {metrics.fps}</span><span
+      className="status-camera mono"
+      title="相机位置（游戏坐标，单位：米 = 格）：X、Y 为水平方向，Z 为高度"
+      aria-label={`相机位置 ${cameraAxes.map((value, index) => `${AXES[index]} ${axisValue(value)}`).join("，")}`}
+    >相机 {cameraAxes.map((value, index) => <span key={AXES[index]} className="status-axis">
+      <b className={`status-axis-label status-axis-label--${AXES[index].toLowerCase()}`}>{AXES[index]}</b>{axisValue(value)}
+    </span>)}</span>
     {children}
   </footer>;
 }

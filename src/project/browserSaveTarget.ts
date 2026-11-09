@@ -3,6 +3,8 @@ import type { MapSource } from "../api/contracts";
 import {
   createMapFile,
   parentDirectoryId,
+  prepareMapFileCreate,
+  prepareMapFileWrite,
   readMapFile,
   splitEntryId,
   writeMapFile,
@@ -13,12 +15,16 @@ export interface BrowserSaveTargetDependencies {
   readonly readMapFile: typeof readMapFile;
   readonly writeMapFile: typeof writeMapFile;
   readonly createMapFile: typeof createMapFile;
+  readonly prepareMapFileCreate?: typeof prepareMapFileCreate;
+  readonly prepareMapFileWrite?: typeof prepareMapFileWrite;
 }
 
 const DEFAULT_DEPENDENCIES: BrowserSaveTargetDependencies = Object.freeze({
   readMapFile,
   writeMapFile,
   createMapFile,
+  prepareMapFileCreate,
+  prepareMapFileWrite,
 });
 
 function copiedBytes(bytes: Uint8Array | ArrayBuffer): Uint8Array<ArrayBuffer> {
@@ -93,6 +99,7 @@ export function existingCugcSaveTarget(
   return Object.freeze({
     kind: "main" as const,
     identity,
+    prepare: async () => { await dependencies.prepareMapFileWrite?.(sourceId); },
     read: () => readSnapshot(sourceId, identity, dependencies),
     write: async (bytes: Uint8Array) => {
       await dependencies.writeMapFile(sourceId, copiedBytes(bytes));
@@ -138,6 +145,10 @@ export function newDirectoryCugcSaveTarget(
     directoryId,
     fileName,
     createdSource: () => source === null ? null : copiedSource(source),
+    prepare: async () => {
+      if (source === null) await dependencies.prepareMapFileCreate?.(directoryId, fileName);
+      else await dependencies.prepareMapFileWrite?.(source.sourceId);
+    },
     read: async () => source === null
       ? null
       : readSnapshot(source.sourceId, identity, dependencies),

@@ -31,6 +31,11 @@ export const LEGACY_WORKSPACE_STORE_KEY = "map-engine.workspace.v2";
 export const V1_WORKSPACE_STORE_KEY = "map-engine.workspace.v1";
 export const CORRUPT_WORKSPACE_STORE_KEY = "map-engine.workspace.corrupt";
 
+// 中文：右侧“选中内容”栏的宽度上下限与默认宽度。
+export const SELECTION_PANEL_MIN_WIDTH = 240;
+export const SELECTION_PANEL_MAX_WIDTH = 520;
+export const SELECTION_PANEL_DEFAULT_WIDTH = 320;
+
 // 中文：项目内各类结构节点的折叠状态，按项目分组。
 export type StructureExpansionState = Record<string, Record<string, boolean>>;
 
@@ -42,6 +47,12 @@ export type SidePanelView = "maps" | "tools" | "edit";
 export function clampPanelWidth(value: number): number {
   if (!Number.isFinite(value)) return WORKSPACE_DEFAULT_WIDTH;
   return Math.min(WORKSPACE_MAX_WIDTH, Math.max(WORKSPACE_MIN_WIDTH, Math.round(value)));
+}
+
+// 中文：将右侧选中内容栏宽度限制在允许范围内并取整。
+export function clampSelectionPanelWidth(value: number): number {
+  if (!Number.isFinite(value)) return SELECTION_PANEL_DEFAULT_WIDTH;
+  return Math.min(SELECTION_PANEL_MAX_WIDTH, Math.max(SELECTION_PANEL_MIN_WIDTH, Math.round(value)));
 }
 
 // 中文：工作区状态与操作；只存 UI 形状，不存场景数据。
@@ -56,6 +67,13 @@ interface WorkspaceState {
   panelOpen: boolean;
   panelView: SidePanelView;
   panelWidth: number;
+  /**
+   * Whether the editor's right-hand column is expanded. Like `panelOpen` it
+   * answers to the user alone: a selection appearing or going away must not
+   * change it, or the viewport would resize under every pick and delete.
+   */
+  selectionPanelOpen: boolean;
+  selectionPanelWidth: number;
   openMap(entry: WorkspaceMapEntry): void;
   closeMap(sceneKey: string): void;
   markUnavailable(sceneKey: string): void;
@@ -75,6 +93,8 @@ interface WorkspaceState {
   /** Select this panel without treating an already-selected view as a toggle. */
   openPanel(view: SidePanelView): void;
   setPanelWidth(value: number): void;
+  setSelectionPanelOpen(value: boolean): void;
+  setSelectionPanelWidth(value: number): void;
   setLastActive(sceneKey: string | null): void;
 }
 
@@ -133,6 +153,10 @@ export function migrateWorkspacePersistedState(
     migrated.panelView = source.panelView;
   }
   if (typeof source.panelWidth === "number") migrated.panelWidth = clampPanelWidth(source.panelWidth);
+  if (typeof source.selectionPanelOpen === "boolean") migrated.selectionPanelOpen = source.selectionPanelOpen;
+  if (typeof source.selectionPanelWidth === "number") {
+    migrated.selectionPanelWidth = clampSelectionPanelWidth(source.selectionPanelWidth);
+  }
   return migrated;
 }
 
@@ -183,6 +207,8 @@ export const useWorkspaceStore = create<WorkspaceState>()(
       panelOpen: true,
       panelView: "maps",
       panelWidth: WORKSPACE_DEFAULT_WIDTH,
+      selectionPanelOpen: true,
+      selectionPanelWidth: SELECTION_PANEL_DEFAULT_WIDTH,
       openMap: (entry) => set((state) => ({ maps: upsertWorkspaceMap(state.maps, entry) })),
       closeMap: (sceneKey) => set((state) => ({
         maps: closeWorkspaceMap(state.maps, sceneKey),
@@ -231,6 +257,8 @@ export const useWorkspaceStore = create<WorkspaceState>()(
       )),
       openPanel: (view) => set({ panelOpen: true, panelView: view }),
       setPanelWidth: (value) => set({ panelWidth: clampPanelWidth(value) }),
+      setSelectionPanelOpen: (selectionPanelOpen) => set({ selectionPanelOpen }),
+      setSelectionPanelWidth: (value) => set({ selectionPanelWidth: clampSelectionPanelWidth(value) }),
       setLastActive: (lastActiveSceneKey) => set({ lastActiveSceneKey }),
     }),
     {
@@ -247,6 +275,8 @@ export const useWorkspaceStore = create<WorkspaceState>()(
         panelOpen: state.panelOpen,
         panelView: state.panelView,
         panelWidth: clampPanelWidth(state.panelWidth),
+        selectionPanelOpen: state.selectionPanelOpen,
+        selectionPanelWidth: clampSelectionPanelWidth(state.selectionPanelWidth),
       }),
     },
   ),

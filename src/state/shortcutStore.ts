@@ -36,9 +36,9 @@ export const DEFAULT_SHORTCUT_BINDINGS = {
   "camera-boost": [bind("ShiftLeft"), bind("ShiftRight")],
   "tool-select": [bind("Digit1")],
   "tool-place": [bind("Digit2")],
-  "tool-paint": [bind("Digit3")],
-  "tool-erase": [bind("Digit4")],
-  "tool-transform": [bind("Digit5")],
+  "tool-transform": [bind("Digit3")],
+  "tool-paint": [bind("Digit4")],
+  "tool-erase": [bind("Digit5")],
   "tool-connect": [bind("Digit6")],
   "transform-translate": [bind("KeyQ")],
   "transform-rotate": [bind("KeyE")],
@@ -284,10 +284,26 @@ function isOldHelpDefault(value: unknown): boolean {
     && sameBinding(value[0], OLD_HELP_DEFAULT);
 }
 
+/**
+ * The number keys the three middle tools had before 变换器 moved up to third.
+ *
+ * Only a binding still equal to one of these is moved to the new default: a
+ * key the user chose themselves stays where they put it.
+ */
+const TOOL_KEYS_BEFORE_V4: ReadonlyArray<readonly [ShortcutCommandId, ShortcutBinding]> = [
+  ["tool-paint", bind("Digit3")],
+  ["tool-erase", bind("Digit4")],
+  ["tool-transform", bind("Digit5")],
+];
+
+function holdsOnly(entries: unknown, binding: ShortcutBinding): boolean {
+  return Array.isArray(entries) && entries.length === 1 && validBinding(entries[0]) && sameBinding(entries[0], binding);
+}
+
 /** Add newer defaults without rewriting user-chosen bindings. */
 // 中文：按版本迁移旧绑定，补入新命令而不覆盖用户自定值。
 export function migrateShortcutState(persistedState: unknown, version: number): unknown {
-  if (version >= 3 || !persistedState || typeof persistedState !== "object") return persistedState;
+  if (version >= 4 || !persistedState || typeof persistedState !== "object") return persistedState;
   const state = persistedState as { bindings?: unknown };
   if (!state.bindings || typeof state.bindings !== "object") return persistedState;
   const bindings = state.bindings as Record<string, unknown>;
@@ -323,6 +339,24 @@ export function migrateShortcutState(persistedState: unknown, version: number): 
       : defaults.map((binding) => ({ ...binding }));
     changed = true;
   }
+  if (version < 4) {
+    // Moved as a set, and only if the result is collision-free: a half-moved
+    // trio could leave two tools on one key, and conflict repair would then
+    // reset a binding the user did choose.
+    const moved = TOOL_KEYS_BEFORE_V4.filter(([command, before]) => holdsOnly(bindings[command], before));
+    if (moved.length > 0) {
+      const next = { ...migrated };
+      for (const [command] of moved) next[command] = DEFAULT_SHORTCUT_BINDINGS[command].map((binding) => ({ ...binding }));
+      const collides = moved.some(([command]) => DEFAULT_SHORTCUT_BINDINGS[command].some((binding) => Object.entries(next)
+        .some(([other, entries]) => other !== command
+          && Array.isArray(entries)
+          && entries.some((entry) => validBinding(entry) && sameBinding(entry, binding)))));
+      if (!collides) {
+        Object.assign(migrated, next);
+        changed = true;
+      }
+    }
+  }
   if (!changed) return persistedState;
   return {
     ...state,
@@ -347,7 +381,7 @@ export const useShortcutStore = create<ShortcutState>()(
     }),
     {
       name: "map-engine.shortcuts.v1",
-      version: 3,
+      version: 4,
       migrate: migrateShortcutState,
       partialize: (state) => ({ bindings: state.bindings }),
       merge: (persisted, current) => ({

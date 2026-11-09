@@ -8,6 +8,8 @@ import {
 } from "../editor/actors";
 import { EditMenu } from "../ui/editor/EditMenu";
 import { SelectionInspector } from "../ui/editor/SelectionInspector";
+import { usePaintBlockStore } from "../state/paintBlockStore";
+import { applyPaint, solvePaint } from "../tools/imageMap/paintFormula";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -71,15 +73,11 @@ function button(holder: HTMLElement, label: string): HTMLButtonElement {
   return found;
 }
 
-function mountEditMenu(
-  tool: "place" | "paint" | "erase",
+function editMenuProps(
+  tool: "place" | "paint" | "erase" | "select",
   overrides: Partial<Parameters<typeof EditMenu>[0]> = {},
-) {
-  const holder = document.createElement("div");
-  document.body.append(holder);
-  const root = createRoot(holder);
-  roots.push(root);
-  act(() => root.render(createElement(EditMenu, {
+): Parameters<typeof EditMenu>[0] {
+  return {
     editing: true,
     x: 20,
     y: 20,
@@ -115,8 +113,34 @@ function mountEditMenu(
     onClearClipboard: vi.fn(),
     onClose: vi.fn(),
     ...overrides,
-  })));
+  } as Parameters<typeof EditMenu>[0];
+}
+
+function mountEditMenu(
+  tool: "place" | "paint" | "erase" | "select",
+  overrides: Partial<Parameters<typeof EditMenu>[0]> = {},
+) {
+  const holder = document.createElement("div");
+  document.body.append(holder);
+  const root = createRoot(holder);
+  roots.push(root);
+  act(() => root.render(createElement(EditMenu, editMenuProps(tool, overrides))));
   return holder;
+}
+
+function mountEditMenuRoot(
+  tool: "place" | "paint" | "erase" | "select",
+  overrides: Partial<Parameters<typeof EditMenu>[0]> = {},
+) {
+  const holder = document.createElement("div");
+  document.body.append(holder);
+  const root = createRoot(holder);
+  roots.push(root);
+  const render = (next: Partial<Parameters<typeof EditMenu>[0]>): void => {
+    act(() => root.render(createElement(EditMenu, editMenuProps(tool, { ...overrides, ...next }))));
+  };
+  render({});
+  return { holder, render };
 }
 
 function textButton(holder: HTMLElement, label: string): HTMLButtonElement {
@@ -200,6 +224,132 @@ describe("editable selection controls", () => {
       expect(onPaint).not.toHaveBeenCalled();
     }
   });
+  it("keeps the plain picker and opens 原色选择 as a native-style popover", () => {
+    const onColor = vi.fn();
+    const onClose = vi.fn();
+    const holder = mountEditMenu("paint", { color: [1, 1, 1], onColor, onClose });
+    const native = holder.querySelector<HTMLInputElement>('input[type="color"]#edit-menu-color')!;
+    expect(native.value).toBe("#ffffff");
+    expect(holder.querySelector(".dye-picker")).toBeNull();
+    const toggle = button(holder, "原色选择");
+    act(() => toggle.click());
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    const popover = holder.querySelector<HTMLElement>('[role="dialog"][aria-label="原色选择"]')!;
+    // The 涂装 brush has no one block to solve against, so the pick is the dye.
+    expect(popover.querySelector(".color-wheel-note")?.textContent).toContain("直接作为染料");
+    const square = popover.querySelector<HTMLElement>(".dye-picker-square")!;
+    vi.spyOn(square, "getBoundingClientRect").mockReturnValue({ left: 0, top: 0, width: 100, height: 100 } as DOMRect);
+    const pointer = (type: string, clientX: number, clientY: number): void => {
+      act(() => square.dispatchEvent(new MouseEvent(type, { bubbles: true, clientX, clientY, button: 0 })));
+    };
+
+    // Top right of the square: full saturation and value of the current hue (red).
+    pointer("pointerdown", 100, 0);
+    expect(native.value).toBe("#ff0000");
+    expect(holder.querySelector<HTMLInputElement>('input[aria-label="颜色十六进制"]')?.value).toBe("#ff0000");
+    // Half way down: half value. Still only a preview.
+    pointer("pointermove", 100, 50);
+    expect(native.value).toBe("#800000");
+    expect(Array.from(popover.querySelectorAll<HTMLInputElement>(".dye-picker-field input"), (input) => input.value))
+      .toEqual(["128", "0", "0"]);
+    expect(onColor).not.toHaveBeenCalled();
+
+    pointer("pointerup", 100, 50);
+    expect(onColor).toHaveBeenCalledOnce();
+    expect(onColor.mock.calls[0][0][0]).toBeCloseTo(0.2158605, 6);
+
+    // Escape puts the popover away without closing the panel behind it.
+    act(() => popover.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    expect(holder.querySelector(".dye-picker")).toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("moves hue on the bar and cycles the fields through RGB, HSL and HEX", () => {
+    const onColor = vi.fn();
+    const holder = mountEditMenu("paint", { color: [1, 0, 0], onColor });
+    act(() => button(holder, "原色选择").click());
+    const popover = holder.querySelector<HTMLElement>(".dye-picker")!;
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    const hue = popover.querySelector<HTMLInputElement>('input[aria-label="色相"]')!;
+    act(() => {
+      setter.call(hue, "120");
+      hue.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(holder.querySelector<HTMLInputElement>('input[type="color"]')?.value).toBe("#00ff00");
+    act(() => hue.dispatchEvent(new KeyboardEvent("keyup", { key: "ArrowRight", bubbles: true })));
+    expect(onColor).toHaveBeenLastCalledWith([0, 1, 0]);
+
+    const fields = () => Array.from(popover.querySelectorAll<HTMLElement>(".dye-picker-field span"), (span) => span.textContent);
+    expect(fields()).toEqual(["R", "G", "B"]);
+    act(() => button(holder, "切换数值格式").click());
+    expect(fields()).toEqual(["H", "S", "L"]);
+    act(() => button(holder, "切换数值格式").click());
+    expect(fields()).toEqual(["HEX"]);
+    const hex = popover.querySelector<HTMLInputElement>('input[aria-label="HEX"]')!;
+    act(() => {
+      setter.call(hex, "0000ff");
+      hex.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    act(() => hex.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+    expect(onColor).toHaveBeenLastCalledWith([0, 0, 1]);
+
+    // A press outside the popover and its button puts it away.
+    act(() => document.body.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true })));
+    expect(holder.querySelector(".dye-picker")).toBeNull();
+  });
+
+  it("solves 原色选择 against the block's own colour, past what a plain dye can say", () => {
+    usePaintBlockStore.getState().setSurface(1, { base: [128, 128, 128], mask: 1 });
+    try {
+      const { holder, onPaint } = mountSelection([actor(0, [1, 1, 1])]);
+      act(() => button(holder, "原色选择").click());
+      const popover = holder.querySelector<HTMLElement>(".dye-picker")!;
+      expect(popover.querySelector(".color-wheel-note")?.textContent).toContain("按方块本色反解");
+      // Undyed, the grey block reads as its own grey.
+      expect(Array.from(popover.querySelectorAll<HTMLInputElement>(".dye-picker-field input"), (input) => input.value))
+        .toEqual(["128", "128", "128"]);
+      const square = popover.querySelector<HTMLElement>(".dye-picker-square")!;
+      vi.spyOn(square, "getBoundingClientRect").mockReturnValue({ left: 0, top: 0, width: 100, height: 100 } as DOMRect);
+      act(() => square.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, clientX: 0, clientY: 0, button: 0 })));
+      act(() => square.dispatchEvent(new MouseEvent("pointerup", { bubbles: true, clientX: 0, clientY: 0, button: 0 })));
+      // White on a mid-grey block needs a dye of about 1 / 0.2159.
+      const surface = usePaintBlockStore.getState().surfaceFor(1);
+      const expected = solvePaint(surface, [255, 255, 255]).input;
+      expect(onPaint).toHaveBeenCalledOnce();
+      expect(onPaint).toHaveBeenCalledWith(expected);
+      expect(expected[0]).toBeGreaterThan(4);
+      expect(applyPaint(surface, expected).map(Math.round)).toEqual([255, 255, 255]);
+    } finally {
+      usePaintBlockStore.getState().reset();
+    }
+  });
+
+  it("takes the eyedropper's colour as how the block should look", async () => {
+    usePaintBlockStore.getState().setSurface(1, { base: [128, 128, 128], mask: 1 });
+    vi.stubGlobal("EyeDropper", class {
+      open() { return Promise.resolve({ sRGBHex: "#ff0000" }); }
+    });
+    try {
+      const { holder, onPaint } = mountSelection([actor(0, [1, 1, 1])]);
+      act(() => button(holder, "原色选择").click());
+      const dropper = button(holder, "吸管");
+      expect(dropper.disabled).toBe(false);
+      await act(async () => { dropper.click(); });
+      const expected = solvePaint(usePaintBlockStore.getState().surfaceFor(1), [255, 0, 0]).input;
+      expect(onPaint).toHaveBeenCalledOnce();
+      expect(onPaint).toHaveBeenCalledWith(expected);
+    } finally {
+      vi.unstubAllGlobals();
+      usePaintBlockStore.getState().reset();
+    }
+  });
+
+  it("disables the eyedropper where the browser has none", () => {
+    const holder = mountEditMenu("paint");
+    act(() => button(holder, "原色选择").click());
+    expect(button(holder, "吸管").disabled).toBe(true);
+  });
+
   it("clears a single selection from a visible button", () => {
     const { holder, onClearSelection } = mountSelection([actor(0, [12, 34, 56])]);
 
@@ -495,5 +645,39 @@ describe("docked panel", () => {
     expect(menu?.style.left).toBe("");
     expect(menu?.style.top).toBe("");
     expect(menu?.textContent).toContain("笔刷");
+  });
+});
+
+describe("air wall block", () => {
+  const regionBox = { min: [2, 2, 1] as [number, number, number], max: [5, 5, 4] as [number, number, number] };
+
+  it("appears in the floating and docked panels only with zero-thickness glass shown and 放置 armed", () => {
+    for (const docked of [false, true]) {
+      expect(mountEditMenu("place", { docked, regionBox, zeroScaleGlassVisible: true }).textContent).toContain("空气墙");
+      expect(mountEditMenu("place", { docked, regionBox, zeroScaleGlassVisible: false }).textContent).not.toContain("空气墙");
+      expect(mountEditMenu("place", { docked, regionBox }).textContent).not.toContain("空气墙");
+      for (const tool of ["paint", "erase", "select"] as const) {
+        const holder = mountEditMenu(tool, { docked, regionBox, zeroScaleGlassVisible: true });
+        expect(holder.textContent).toContain("选区");
+        expect(holder.textContent).not.toContain("空气墙");
+      }
+    }
+  });
+
+  it("takes a running preview down when the glass is switched off", () => {
+    const onAirWallPreview = vi.fn();
+    const { holder, render } = mountEditMenuRoot("place", { regionBox, zeroScaleGlassVisible: true, onAirWallPreview });
+    act(() => textButton(holder, "预览").click());
+    expect(onAirWallPreview).toHaveBeenLastCalledWith(expect.any(Array));
+    render({ zeroScaleGlassVisible: false });
+    expect(holder.textContent).not.toContain("空气墙");
+    expect(onAirWallPreview).toHaveBeenLastCalledWith(null);
+  });
+
+  it("does not clear a preview it never started", () => {
+    const onAirWallPreview = vi.fn();
+    const { render } = mountEditMenuRoot("place", { regionBox, zeroScaleGlassVisible: true, onAirWallPreview });
+    render({ zeroScaleGlassVisible: false });
+    expect(onAirWallPreview).not.toHaveBeenCalled();
   });
 });

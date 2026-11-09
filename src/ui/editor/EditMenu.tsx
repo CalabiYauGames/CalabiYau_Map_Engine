@@ -75,6 +75,11 @@ interface EditorMenuProps extends MenuBaseProps {
   onPlaceBrushPolicy(policy: PlaceBrushPolicy): void;
   onRegionBox(box: CellBox | null, face?: RegionFace | null): void;
   onRegionApply(action: RegionAction): void;
+  /**
+   * Whether zero-thickness glass is being drawn. The 空气墙 block is offered
+   * only then, and only with 放置 armed: the walls it builds are that glass.
+   */
+  zeroScaleGlassVisible?: boolean;
   airWallDisabled?: boolean;
   onAirWallPreview?(faces: AirWallFaces | null, refreshKey?: string): void;
   onAirWallConfirm?(faces: AirWallFaces): void;
@@ -162,6 +167,9 @@ export function EditMenu(props: EditMenuProps) {
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.key !== "Escape") return;
       if (document.querySelector('[data-shortcut-help="true"]')) return;
+      // The 原色选择 popover answers its own Escape: the press means "put the
+      // picker away", not "drop the selection the panel is describing".
+      if (event.target instanceof Element && event.target.closest('[data-color-popover="true"]')) return;
       // The editor's own Escape -- clear the box, drop the selection -- must
       // still reach it when the panel is docked; otherwise it would go on
       // describing a selection that is already gone. A floating panel stops
@@ -207,6 +215,7 @@ export function EditMenu(props: EditMenuProps) {
         grid={props.grid}
         onBox={props.onRegionBox}
         onApply={props.onRegionApply}
+        showAirWall={props.zeroScaleGlassVisible === true && props.tool === "place"}
         onAirWallPreview={props.onAirWallPreview}
         onAirWallConfirm={props.onAirWallConfirm}
         airWallDisabled={props.airWallDisabled}
@@ -275,7 +284,9 @@ export function EditMenu(props: EditMenuProps) {
         <div className="editor-field">
           <label htmlFor="edit-menu-color">颜色</label>
           <div className="editor-field-control">
-            <LinearColorInput id="edit-menu-color" color={props.color} onChange={props.onColor} />
+            {/* The 涂装 brush lands on whatever is clicked, so only 放置 knows its block. */}
+            <LinearColorInput id="edit-menu-color" color={props.color} onChange={props.onColor}
+              itemId={props.tool === "place" ? props.itemId : null} />
             <button
               type="button"
               className="icon-button"

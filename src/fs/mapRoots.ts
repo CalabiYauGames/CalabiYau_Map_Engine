@@ -66,8 +66,8 @@ function fileSizeLabel(bytes: number): string {
 
 // 中文：带错误码的文件系统访问异常。
 export class FileSystemSourceError extends Error {
-  constructor(message: string, readonly code: string) {
-    super(message);
+  constructor(message: string, readonly code: string, options?: ErrorOptions) {
+    super(message, options);
     this.name = "FileSystemSourceError";
   }
 }
@@ -213,10 +213,10 @@ async function ensureRead(handle: FileSystemHandle): Promise<void> {
   let granted: PermissionState;
   try {
     granted = await handle.requestPermission({ mode: "readwrite" });
-  } catch {
+  } catch (cause) {
     // Called without an active user gesture (e.g. an automatic reload).
     if (readable) return;
-    throw new FileSystemSourceError("需要在点击后重新授权本地目录。", "DIRECTORY_CHANGED");
+    throw new FileSystemSourceError("需要在点击后重新授权本地目录。", "DIRECTORY_CHANGED", { cause });
   }
   if (granted !== "granted" && !readable) throw new FileSystemSourceError("目录访问未获授权。", "DIRECTORY_CHANGED");
 }
@@ -243,10 +243,10 @@ async function ensureWrite(handle: FileSystemHandle): Promise<void> {
   let granted: PermissionState;
   try {
     granted = await handle.requestPermission({ mode: "readwrite" });
-  } catch {
-    throw new FileSystemSourceError("需要在点击后授予该目录的写入权限。", "DIRECTORY_CHANGED");
+  } catch (cause) {
+    throw new FileSystemSourceError("需要在点击后授予该目录的写入权限。", "WRITE_PERMISSION_REQUIRED", { cause });
   }
-  if (granted !== "granted") throw new FileSystemSourceError("该目录未获写入授权，可改用“另存为”。", "DIRECTORY_CHANGED");
+  if (granted !== "granted") throw new FileSystemSourceError("该目录未获写入授权，可改用“另存为”。", "WRITE_PERMISSION_DENIED");
 }
 
 async function resolveDirectory(rootHandle: FileSystemDirectoryHandle, relativePath: string): Promise<FileSystemDirectoryHandle> {
@@ -415,30 +415,30 @@ export async function readMapFile(
   return { bytes, name: fileName.replace(/\.(?:data|cugc|ugcp)$/i, ""), relativePath };
 }
 
-/**
- * Overwrite the file a map was read from.
- *
- * Roots are mounted read-only, so the first write to any of them prompts for
- * read-write access -- which is also the confirmation: the browser's own dialog
- * names the folder about to become writable, and it is far harder to click past
- * than a dialog of ours would be. A denial leaves the file untouched and is
- * reported as such, so the caller can offer "save as" instead.
- */
-// 中文：覆盖原文件保存，必要时申请写权限。
-export async function writeMapFile(sourceId: string, bytes: Uint8Array): Promise<void> {
+async function writableMapFileHandle(sourceId: string): Promise<FileSystemFileHandle> {
   const { rootId, relativePath } = parseId(sourceId);
   const stored = await requireRootHandle(rootId);
   await ensureWrite(stored.handle);
   const segments = relativePath.split("/");
   const fileName = segments.pop() as string;
   const directoryHandle = await resolveDirectory(stored.handle, segments.join("/"));
-  let fileHandle: FileSystemFileHandle;
   try {
-    fileHandle = await directoryHandle.getFileHandle(fileName);
-  } catch {
-    throw new FileSystemSourceError("地图文件不存在或已移动。", "DIRECTORY_CHANGED");
+    return await directoryHandle.getFileHandle(fileName);
+  } catch (cause) {
+    throw new FileSystemSourceError("地图文件不存在或已移动。", "DIRECTORY_CHANGED", { cause });
   }
-  await writeBytes(fileHandle, bytes);
+}
+
+/** Request permission and verify the existing target before encoding, without writing. */
+// 中文：编码前先取得写权限并检查原文件；不打开写入流。
+export async function prepareMapFileWrite(sourceId: string): Promise<void> {
+  await writableMapFileHandle(sourceId);
+}
+
+/** Overwrite an existing map, rechecking permission and existence at write time. */
+// 中文：覆盖原文件保存；准备后仍重新检查，防止目标或权限在编码期间变化。
+export async function writeMapFile(sourceId: string, bytes: Uint8Array): Promise<void> {
+  await writeBytes(await writableMapFileHandle(sourceId), bytes);
 }
 
 /**
@@ -805,14 +805,29 @@ export async function createDirectory(parentDirectoryId: string, name: string): 
   };
 }
 
-/** Write a new map file into a folder, refusing to land on an existing one. */
-// 中文：写入新文件；失败时清理刚创建的空/半成品文件。
-export async function createMapFile(parentDirectoryId: string, fileName: string, bytes: Uint8Array): Promise<MapSource> {
+async function writableMapFileDirectory(parentDirectoryId: string, fileName: string): Promise<{
+  rootId: string;
+  relativePath: string;
+  parent: FileSystemDirectoryHandle;
+}> {
   const { rootId, relativePath } = parseId(parentDirectoryId);
   const stored = await requireRootHandle(rootId);
   await ensureWrite(stored.handle);
   const parent = await resolveDirectory(stored.handle, relativePath);
   await requireFreeName(parent, fileName);
+  return { rootId, relativePath, parent };
+}
+
+/** Request permission and check a new filename without reserving or creating it. */
+// 中文：编码前取得权限并检查重名；不创建占位文件，实际写入时仍需复查。
+export async function prepareMapFileCreate(parentDirectoryId: string, fileName: string): Promise<void> {
+  await writableMapFileDirectory(parentDirectoryId, fileName);
+}
+
+/** Write a new map file into a folder, refusing to land on an existing one. */
+// 中文：写入新文件；失败时清理刚创建的空/半成品文件。
+export async function createMapFile(parentDirectoryId: string, fileName: string, bytes: Uint8Array): Promise<MapSource> {
+  const { rootId, relativePath, parent } = await writableMapFileDirectory(parentDirectoryId, fileName);
   const fileHandle = await parent.getFileHandle(fileName, { create: true });
   try {
     await writeBytes(fileHandle, bytes);

@@ -172,6 +172,12 @@ export class EditGizmos {
   private readonly pairChildren = pairEndpoints("edit-link-pair-children", 6);
   private readonly groupLinks = outline(GROUP_LINK_COLOR, 0.9);
   private readonly orphanLinks = outline(ORPHAN_LINK_COLOR, 0.96);
+  /**
+   * Every link line and endpoint, under one switch. Each child still sets its
+   * own `visible` from whether it has anything to draw; this parent is the
+   * viewer's 绑定关系 toggle laid over that.
+   */
+  private readonly linkRoot = new Group();
   /** The standing region box, which outlives the drag that drew it. */
   private readonly regionBox: RegionGizmo;
   /** The transformer's handles, up whenever a selection is being transformed. */
@@ -188,17 +194,21 @@ export class EditGizmos {
     this.root.visible = false;
     this.groupLinks.name = "edit-link-groups";
     this.orphanLinks.name = "edit-link-orphans";
+    this.linkRoot.name = "edit-links";
+    this.linkRoot.add(
+      ...this.pairLinks,
+      this.groupLinks,
+      this.orphanLinks,
+      this.pairMains,
+      this.pairChildren,
+    );
     this.root.add(
       this.hover,
       this.brush,
       this.region,
       this.selection,
       this.volume,
-      ...this.pairLinks,
-      this.groupLinks,
-      this.orphanLinks,
-      this.pairMains,
-      this.pairChildren,
+      this.linkRoot,
     );
     scene.add(this.root);
     // Its own child of the scene rather than of `root`: the box is the one
@@ -219,6 +229,13 @@ export class EditGizmos {
       this.transform.set(null, "translate");
     }
   }
+
+  /** Show or hide every link line and endpoint, whatever they currently hold. */
+  setLinksVisible(value: boolean): void {
+    this.linkRoot.visible = value;
+  }
+
+  get linksVisible(): boolean { return this.linkRoot.visible; }
 
   /* ---- the standing region box ------------------------------------------ */
 

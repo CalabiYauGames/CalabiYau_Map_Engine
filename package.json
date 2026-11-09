@@ -38,6 +38,7 @@
     "e2e:transformer": "node e2e/run-approved.mjs transformer",
     "e2e:volumes": "node e2e/run-approved.mjs volumes",
     "e2e:voxel-stress": "node e2e/run-approved.mjs voxel-stress",
+    "e2e:touch": "node e2e/run-approved.mjs touch",
     "e2e:icons": "node e2e/run-approved.mjs icons",
     "e2e:game": "node e2e/run-approved.mjs game",
     "e2e:shortcuts": "node e2e/run-approved.mjs shortcuts",
