@@ -179,7 +179,7 @@ export function maxCanvas(
  * the origin, so rows are flipped: without it every picture would be built
  * upside down.
  */
-function cellFor(
+export function cellFor(
   orientation: Orientation,
   origin: { x: number; y: number; z: number },
   column: number,

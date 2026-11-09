@@ -18,6 +18,7 @@ function mount(overrides: Partial<React.ComponentProps<typeof ToolsPanel>> = {})
     librariesMissing: null,
     onWidthChange: vi.fn(),
     onOpenImageToMap: vi.fn(),
+    onOpenTextToModel: vi.fn(),
     onOpenModelToBlocks: vi.fn(),
     onOpenDeduplicate: vi.fn(),
     onOpenModelOptimization: vi.fn(),
@@ -45,11 +46,13 @@ describe("tools panel contextual help", () => {
     const { holder } = mount();
 
     expect(holder.textContent).toContain("图片转地图画");
+    expect(holder.textContent).toContain("文字转模型");
     expect(holder.textContent).toContain("模型调优");
     expect(holder.textContent).not.toContain("把一张图片铺成一面染色方块墙");
+    expect(holder.textContent).not.toContain("把一行文字逐像素铺成染色方块");
     expect(holder.textContent).not.toContain("抽空模型内部方块");
-    expect(holder.querySelectorAll(".tool-card")).toHaveLength(4);
-    expect(holder.querySelectorAll(".context-help-trigger")).toHaveLength(4);
+    expect(holder.querySelectorAll(".tool-card")).toHaveLength(5);
+    expect(holder.querySelectorAll(".context-help-trigger")).toHaveLength(5);
   });
 
   it("shows help on hover and keyboard focus without flickering over its tooltip", () => {

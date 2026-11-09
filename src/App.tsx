@@ -29,6 +29,7 @@ import {
   type EditorActor,
   type PersistentTransformMode,
 } from "./editor/actors";
+import { actorsFromBatch } from "./editor/fromBatch";
 import {
   BrushStrokeSampler,
   BrushCellTracker,
@@ -151,6 +152,7 @@ import { ToolsPanel } from "./ui/ToolsPanel";
 import { ImageToMapDialog, type ImageToMapSubmission } from "./ui/tools/ImageToMapDialog";
 import { MapOptimizationDialog, type MapOptimizationKind } from "./ui/tools/MapOptimizationDialog";
 import { ModelToBlocksDialog, type ModelToMapSubmission } from "./ui/tools/ModelToBlocksDialog";
+import { TextToModelDialog } from "./ui/tools/TextToModelDialog";
 import { WorkspacePanel } from "./ui/WorkspacePanel";
 import { ActivityBar } from "./ui/ActivityBar";
 import { RestorePrompt } from "./ui/RestorePrompt";
@@ -1397,6 +1399,7 @@ export function App() {
   const closeShortcutHelp = useCallback(() => setShortcutHelpOpen(false), []);
   const [mapSettingsOpen, setMapSettingsOpen] = useState(false);
   const [imageToolOpen, setImageToolOpen] = useState(false);
+  const [textToolOpen, setTextToolOpen] = useState(false);
   const [modelToolOpen, setModelToolOpen] = useState(false);
   const [mapOptimizationKind, setMapOptimizationKind] = useState<MapOptimizationKind | null>(null);
   const [selectionParametersSession, setSelectionParametersSession] = useState<SelectionParametersSession | null>(null);
@@ -5419,6 +5422,53 @@ export function App() {
     });
   }, [runProjectAction]);
 
+  const addTextToMap = useCallback(async (batch: ActorBatch | ActorBatch[], text: string): Promise<void> => {
+    const editor = useEditorStore.getState();
+    if (projectSessionRef.current?.readOnlyReason) {
+      throw new Error(`项目为只读，不能修改当前地图：${projectSessionRef.current.readOnlyReason}`);
+    }
+    if (prefabEditSessionRef.current) throw new Error("正在编辑预制件，不能添加文字。");
+    if (!editor.model) throw new Error("请先打开一张地图。");
+    if (editor.editJobActive) throw new Error("正在执行编辑任务，请稍候。");
+    const actors = actorsFromBatch(batch);
+    if (actors.length === 0) return;
+
+    let placed: number[] = [];
+    editor.mutate((model) => {
+      placed = model.placeAll(actors, `添加文字 ${actors.length} 个`);
+    });
+    if (placed.length === 0) return;
+    // A direct addition should be visible and immediately editable, so enter
+    // edit mode if the user was only viewing the map.
+    if (!useEditorStore.getState().enabled) useEditorStore.getState().setEnabled(true);
+
+    const session = projectSessionRef.current;
+    if (!session?.model) {
+      setAutoSaveNotice({ text: "已添加文字；当前地图没有工程会话，未创建对象。" });
+      return;
+    }
+
+    const objectLabel = text.trim().replace(/\s+/g, " ").slice(0, 40);
+    const objectName = objectLabel ? `文字 ${objectLabel}` : "文字对象";
+    const created = runProjectAction("创建文字对象", (active, domain, model) => {
+      // runProjectAction synchronizes the new editor actors into the domain
+      // before running this action, so every placed id has a project actor.
+      const memberActorIds = placed.map((editorId) => {
+        const actor = model.actor(editorId);
+        if (!actor) throw new ProjectDomainError("PROJECT_ENTITY_NOT_FOUND", `结构体 ${editorId} 不存在。`);
+        const projectActor = projectActorForEditor(domain, actor, active.actorProjection);
+        if (!projectActor) {
+          throw new ProjectDomainError("PROJECT_ENTITY_NOT_FOUND", `结构体 ${editorId} 尚未同步到项目。`);
+        }
+        return projectActor.id;
+      });
+      domain.commands.createSceneObject({ name: objectName, memberActorIds });
+    });
+    if (!created) {
+      setAutoSaveNotice({ text: "已添加文字；当前工程状态无法创建对象。" });
+    }
+  }, [runProjectAction]);
+
   const transformProjectObject = useCallback((
     objectId: string,
     kind: "translate" | "rotate" | "scale",
@@ -5672,6 +5722,7 @@ export function App() {
       setSelectionParametersSession(null);
       setTowerModuleSettingsSession(null);
       setImageToolOpen(false);
+      setTextToolOpen(false);
       setModelToolOpen(false);
       setEditMenu(null);
       setPrefabObjectPreviewTarget(null);
@@ -6238,6 +6289,7 @@ export function App() {
         setSelectionParametersSession(null);
         setTowerModuleSettingsSession(null);
         setImageToolOpen(false);
+        setTextToolOpen(false);
         setModelToolOpen(false);
         setEditMenu(null);
         setPrefabObjectPreviewTarget(null);
@@ -7664,6 +7716,7 @@ export function App() {
         librariesMissing={librariesMissing}
         onWidthChange={setWorkspaceWidth}
         onOpenImageToMap={() => setImageToolOpen(true)}
+        onOpenTextToModel={() => setTextToolOpen(true)}
         onOpenModelToBlocks={() => setModelToolOpen(true)}
         onOpenDeduplicate={() => setMapOptimizationKind("deduplicate")}
         onOpenModelOptimization={() => setMapOptimizationKind("model")}
@@ -7851,6 +7904,23 @@ export function App() {
       onBlankMapSizeChange={(mapSize) => patchMapSettings({ mapSize })}
       onClose={() => setModelToolOpen(false)}
       onSubmit={runModelTool}
+    />
+    <TextToModelDialog
+      open={textToolOpen}
+      itemCatalog={itemCatalog}
+      currentMap={currentMap}
+      currentMapSize={currentMapSettings?.mapSize ?? null}
+      blockedReason={busy
+        ? "正在读写地图，请稍候。"
+        : prefabEditSession
+          ? "正在编辑预制件，不能添加文字。"
+          : projectReadOnly
+            ? "项目为只读，不能修改当前地图。"
+            : !currentMap || !editModel
+              ? "请先打开一张地图。"
+              : null}
+      onClose={() => setTextToolOpen(false)}
+      onAddToMap={addTextToMap}
     />
     <MapOptimizationDialog
       open={mapOptimizationKind !== null && !projectReadOnly}

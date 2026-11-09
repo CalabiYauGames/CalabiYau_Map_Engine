@@ -1,6 +1,6 @@
 // 中文：工具侧栏：列出生成器与实用优化工具，并说明哪些暂不可用。
 import { useRef } from "react";
-import { Boxes, Cuboid, Image, ScanSearch, Wrench } from "lucide-react";
+import { Boxes, Cuboid, Image, ScanSearch, Type, Wrench } from "lucide-react";
 import { ContextHelp } from "./ContextHelp";
 import { PanelResizer } from "./PanelResizer";
 
@@ -23,6 +23,7 @@ interface ToolsPanelProps {
   librariesMissing: string[] | null;
   onWidthChange(width: number): void;
   onOpenImageToMap(): void;
+  onOpenTextToModel(): void;
   onOpenModelToBlocks(): void;
   onOpenDeduplicate(): void;
   onOpenModelOptimization(): void;
@@ -46,6 +47,14 @@ export function ToolsPanel(props: ToolsPanelProps) {
       icon: <Image size={16} />,
       blocked: props.busy ? "正在读写地图，请稍候。" : null,
       onOpen: props.onOpenImageToMap,
+    },
+    {
+      id: "text-to-model",
+      name: "文字转模型",
+      summary: "把一行文字逐像素铺成染色方块，可设置字号、字体、厚度与朝向，直接添加进当前地图并整合成对象。",
+      icon: <Type size={16} />,
+      blocked: props.busy ? "正在读写地图，请稍候。" : null,
+      onOpen: props.onOpenTextToModel,
     },
     {
       id: "model-to-blocks",
