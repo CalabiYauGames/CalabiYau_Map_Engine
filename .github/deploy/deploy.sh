@@ -27,7 +27,7 @@ printf '%s  %s\n' "$checksum" "$archive" | sha256sum --check --status
 # Only the application paths may be extracted, never baked or legacy assets.
 while IFS= read -r entry; do
   case "$entry" in
-    index.html|map-engine-logo.png|map-engine-mark.png|assets|assets/*) ;;
+    index.html|map-engine-logo.png|map-engine-mark.png|robots.txt|sitemap.xml|assets|assets/*) ;;
     *) echo "Unexpected archive entry: $entry" >&2; exit 1 ;;
   esac
   [[ "/$entry/" != *'/../'* && "/$entry/" != *'/./'* ]] || exit 1
@@ -41,6 +41,8 @@ test -s "$stage/index.html"
 test -d "$stage/assets"
 test -s "$stage/map-engine-logo.png"
 test -s "$stage/map-engine-mark.png"
+test -s "$stage/robots.txt"
+test -s "$stage/sitemap.xml"
 
 cp -- "$root/index.html" "$stage/previous-index.html"
 published=0
@@ -67,6 +69,8 @@ find "$stage/assets" -type f -printf '%P\n' | while IFS= read -r asset; do
 done
 cp -- "$stage/map-engine-logo.png" "$stage/map-engine-mark.png" "$root/"
 chmod 644 "$root/map-engine-logo.png" "$root/map-engine-mark.png"
+cp -- "$stage/robots.txt" "$stage/sitemap.xml" "$root/"
+chmod 644 "$root/robots.txt" "$root/sitemap.xml"
 cp -- "$stage/index.html" "$root/.index-deploy-$release"
 chmod 644 "$root/.index-deploy-$release"
 published=1
@@ -76,6 +80,8 @@ mv -f -- "$root/.index-deploy-$release" "$root/index.html"
 cmp -- "$stage/index.html" "$root/index.html"
 cmp -- "$stage/map-engine-logo.png" "$root/map-engine-logo.png"
 cmp -- "$stage/map-engine-mark.png" "$root/map-engine-mark.png"
+cmp -- "$stage/robots.txt" "$root/robots.txt"
+cmp -- "$stage/sitemap.xml" "$root/sitemap.xml"
 find "$stage/assets" -type f -print0 | while IFS= read -r -d '' asset; do
   cmp -- "$asset" "$root/assets/${asset#"$stage/assets/"}"
 done

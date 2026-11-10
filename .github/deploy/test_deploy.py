@@ -62,6 +62,8 @@ fi
             "assets/new.js": b"new bundle",
             "map-engine-logo.png": b"logo",
             "map-engine-mark.png": b"mark",
+            "robots.txt": b"User-agent: *\nAllow: /\n",
+            "sitemap.xml": b'<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"/>',
         }
         if extra:
             files.update(extra)
@@ -96,6 +98,9 @@ fi
         self.assertEqual((self.root / "assets/new.js").read_bytes(), b"new bundle")
         self.assertEqual((self.root / "map-engine-logo.png").read_bytes(), b"logo")
         self.assertEqual((self.root / "map-engine-mark.png").read_bytes(), b"mark")
+        self.assertEqual((self.root / "robots.txt").read_bytes(), b"User-agent: *\nAllow: /\n")
+        self.assertEqual((self.root / "sitemap.xml").read_bytes(),
+                         b'<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"/>')
         self.assertIn("files verified (HTTP not checked)", result.stdout)
         self.assertEqual((self.site / ".deploy/releases/123-1/previous-index.html").read_bytes(), b"old index")
         self.assert_preserved()
@@ -126,6 +131,12 @@ fi
 
     def test_mark_mismatch_restores_previous_index(self):
         self.assert_file_mismatch_rolls_back("map-engine-mark.png")
+
+    def test_robots_mismatch_restores_previous_index(self):
+        self.assert_file_mismatch_rolls_back("robots.txt")
+
+    def test_sitemap_mismatch_restores_previous_index(self):
+        self.assert_file_mismatch_rolls_back("sitemap.xml")
 
     def test_nested_assets_are_copied_and_verified(self):
         name = "assets/nested/new chunk.js"
