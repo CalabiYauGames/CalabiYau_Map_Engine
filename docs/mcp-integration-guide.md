@@ -1,654 +1,90 @@
-# CalabiYau Map Engine MCP 接入指南
+# MCP 接入指南
 
-本文档详细说明如何在 AI 应用或脚本中集成 CalabiYau Map Engine MCP 服务，实现对编辑器的编程化控制。
+说明如何通过 CalabiYau Map Engine MCP 服务在 AI 客户端或脚本中控制浏览器编辑器。环境与配对步骤见 [startup-guide.md](./startup-guide.md)。
 
-## 前置条件
+## 架构与调用流程
 
-- ✅ 已完成 Map_Engine 的启动配置（参见 [startup-guide.md](./startup-guide.md)）
-- ✅ 已安装并配对 MCP 服务（参见后端仓库 `README.md`）
-- ✅ 浏览器中已打开一个地图并进入编辑模式
-- ✅ MCP 服务已启动（STDIO、Streamable HTTP 或 SSE 模式）
-
-## MCP 架构概览
-
-```
-┌─────────────────┐      JSON-RPC 2.0       ┌──────────────────┐
-│   AI 客户端     │ ◄──────────────────────► │   MCP 服务端     │
-│  (Claude, etc)  │   STDIO / HTTP / SSE     │    (Python)      │
-└─────────────────┘                          └──────────────────┘
-                                                      │
-                                               WebSocket (桥接)
-                                                      │
-                                             ┌────────▼─────────┐
-                                             │  浏览器编辑器     │
-                                             │  (TypeScript)    │
-                                             └──────────────────┘
+```text
+AI 客户端 ◄── JSON-RPC 2.0 (STDIO / HTTP / SSE) ──► MCP 服务端 (Python) ◄── WebSocket ──► 浏览器编辑器 (Map_Engine)
 ```
 
-**核心流程**：
-1. AI 客户端通过 MCP 协议向 Python 服务端发送工具调用请求
-2. Python 服务端通过 WebSocket 桥接转发到浏览器
-3. 浏览器执行编辑器操作并返回结果
-4. 结果沿原路返回给 AI 客户端
-
-## 基础工作流
-
-### 1. 发现浏览器会话
-
-所有地图操作都需要指定目标浏览器标签页，使用 `list_sessions` 获取：
-
-```json
-{
-  "jsonrpc": "2.0",
-  "method": "tools/call",
-  "params": {
-    "name": "list_sessions",
-    "arguments": {}
-  },
-  "id": 1
-}
-```
-
-**响应示例**：
-```json
-{
-  "sessions": [
-    {
-      "browser_session_id": "8f56d955-cde1-4cf4-8bb6-02a6259f93d4",
-      "label": "CalabiYau Map Engine",
-      "connected_at": "2024-03-20T14:30:00Z"
-    }
-  ]
-}
-```
-
-⚠️ **重要**：`browser_session_id` 是后续所有操作的必需参数。
-
-### 2. 查询地图状态
-
-使用 `get_state` 获取当前地图的会话标识和修订号：
-
-```json
-{
-  "name": "get_state",
-  "arguments": {
-    "browser_session_id": "8f56d955-cde1-4cf4-8bb6-02a6259f93d4"
-  }
-}
-```
-
-**响应示例**：
-```json
-{
-  "map_session_id": "ca8cbb99-5bc6-4d19-bf6b-92c919b67161",
-  "revision": 7,
-  "editing": true,
-  "busy": false,
-  "read_only": false,
-  "map": {
-    "id": "example-map-001",
-    "name": "测试地图"
-  },
-  "grid": { "x": 100, "y": 100, "z": 20 },
-  "selection": [3, 5, 7],
-  "selection_count": 3,
-  "selection_truncated": false,
-  "can_undo": true,
-  "can_redo": false,
-  "dirty": false
-}
-```
-
-**关键字段**：
-- `map_session_id`：地图会话标识，写操作必需
-- `revision`：当前修订号，实现乐观锁
-- `editing`：是否处于编辑模式
-- `busy`：编辑器是否正忙
-- `read_only`：是否只读状态
-
-### 3. 乐观锁机制
-
-所有写操作都需要传入：
-- `map_session_id`：确保操作针对正确的地图
-- `expected_revision`：期望的修订号
-
-**修订冲突处理**：
-```json
-{
-  "error": {
-    "code": "REVISION_CONFLICT",
-    "message": "The map changed; query its current state before retrying.",
-    "details": {
-      "map_session_id": "ca8cbb99-5bc6-4d19-bf6b-92c919b67161",
-      "revision": 8
-    }
-  }
-}
-```
-
-当收到 `REVISION_CONFLICT` 时：
-1. ❌ 不要自动重试
-2. ✅ 重新调用 `get_state` 获取最新状态
-3. ✅ 重新评估操作是否仍然合理
-4. ✅ 使用新的修订号重新提交
-
-## 工具详解
-
-### 会话与状态查询
-
-#### list_sessions
-
-列出所有已配对的浏览器标签页。
-
-**参数**:无
-
-**响应示例**:
-```json
-{
-  "sessions": [
-    {
-      "browser_session_id": "8f56d955-cde1-4cf4-8bb6-02a6259f93d4",
-      "label": "CalabiYau Map Engine",
-      "connected_at": "2024-03-20T14:30:00Z"
-    }
-  ]
-}
-```
-
-#### get_state
-
-读取当前地图的完整状态,包括修订号、网格尺寸、选区、历史记录等。
-
-**参数**:
-```typescript
-{
-  browser_session_id: string   // 必需
-}
-```
-
-**响应字段**:
-- `map_session_id`: 地图会话标识
-- `revision`: 当前修订号
-- `editing`: 是否处于编辑模式
-- `busy`: 编辑器是否正忙
-- `read_only`: 是否只读状态
-- `map`: 地图元数据 (id, name)
-- `grid`: 网格尺寸 {x, y, z}
-- `selection`: 选中的 actor editor_id 数组
-- `selection_count`: 选区物体数量
-- `can_undo`: 是否可撤销
-- `can_redo`: 是否可重做
-- `dirty`: 是否有未保存更改
-
-### 物品与 Actor 查询
-
-#### list_items
-
-查询编辑器已加载的物品目录,支持搜索和分页。
-
-**参数**:
-```typescript
-{
-  browser_session_id: string   // 必需
-  query?: string               // 可选,最长 200 字符
-  offset?: number              // 可选,默认 0
-  limit?: number               // 可选,默认 100,范围 1-500
-}
-```
-
-**响应示例**:
-```json
-{
-  "items": [
-    {
-      "item_id": 1001,
-      "name": "木质围墙",
-      "category": "建筑",
-      "placeable": true
-    },
-    {
-      "item_id": 2003,
-      "name": "石柱",
-      "category": "装饰",
-      "placeable": true
-    }
-  ],
-  "total": 256,
-  "offset": 0,
-  "limit": 100
-}
-```
-
-⚠️ 注意:`placeable: false` 的物品不能通过 `place_actor` 放置。
-
-#### list_actors
-
-列出地图中的 Actor (放置的物体),支持分页和过滤。
-
-**参数**:
-```typescript
-{
-  browser_session_id: string       // 必需
-  offset?: number                  // 可选,默认 0
-  limit?: number                   // 可选,默认 100,范围 1-500
-  item_id?: number                 // 可选,按物品 ID 过滤
-  selected_only?: boolean          // 可选,仅返回选中的 Actor
-  map_session_id?: string          // 可选,用于乐观锁
-  expected_revision?: number       // 可选,用于乐观锁
-}
-```
-
-**响应示例**:
-```json
-{
-  "actors": [
-    {
-      "editor_id": 5,
-      "item_id": 1001,
-      "position": [10, 20, 0],
-      "rotation": [0, 0, 90],
-      "scale": [1, 1, 1],
-      "selected": true
-    },
-    {
-      "editor_id": 7,
-      "item_id": 2003,
-      "position": [15, 25, 0],
-      "rotation": [0, 0, 0],
-      "scale": [1, 1, 1],
-      "selected": false
-    }
-  ],
-  "total": 128,
-  "offset": 0,
-  "limit": 100,
-  "map_session_id": "ca8cbb99-5bc6-4d19-bf6b-92c919b67161",
-  "revision": 7
-}
-```
-
-⚠️ **重要**:所有写操作都使用 `editor_id`,不是原生的 `actor_id`。
-
-#### list_links
-
-列出地图中的所有连接关系,包括 pair (成对) 和 group (组) 链接。
-
-**参数**:
-```typescript
-{
-  browser_session_id: string       // 必需
-  map_session_id?: string          // 可选,用于乐观锁
-  expected_revision?: number       // 可选,用于乐观锁
-}
-```
-
-**响应示例**:
-```json
-{
-  "links": [
-    {
-      "type": "pair",
-      "members": [12, 13]
-    },
-    {
-      "type": "group",
-      "main": 20,
-      "children": [21, 22, 23]
-    }
-  ],
-  "map_session_id": "ca8cbb99-5bc6-4d19-bf6b-92c919b67161",
-  "revision": 7
-}
-```
-
-### 编辑操作
-
-#### place_actor
-
-在地图中放置一个新物体。
-
-**参数**:
-```typescript
-{
-  browser_session_id: string       // 必需
-  map_session_id: string           // 必需
-  expected_revision: number        // 必需
-  item_id: number                  // 必需
-  cell: [number, number, number]   // 必需,整数网格坐标 [x, y, z]
-  rotation?: [number, number, number]  // 可选,欧拉角 [pitch, yaw, roll]
-  scale?: [number, number, number]     // 可选,缩放 [x, y, z]
-}
-```
-
-**响应示例**:
-```json
-{
-  "editor_id": 42,
-  "revision": 8,
-  "map_session_id": "ca8cbb99-5bc6-4d19-bf6b-92c919b67161"
-}
-```
-
-⚠️ 注意:
-- `cell` 必须是整数网格坐标,不是世界空间坐标
-- 放置会自动进入历史记录,可撤销
-- 如果物品的 `placeable` 为 `false`,操作会失败
-
-#### move_actors
-
-移动一个或多个 Actor 到新位置。
-
-**参数**:
-```typescript
-{
-  browser_session_id: string       // 必需
-  map_session_id: string           // 必需
-  expected_revision: number        // 必需
-  editor_ids: number[]             // 必需,最多 256 个
-  offset: [number, number, number] // 必需,相对偏移量 [dx, dy, dz]
-}
-```
-
-**响应示例**:
-```json
-{
-  "moved_count": 3,
-  "revision": 9,
-  "map_session_id": "ca8cbb99-5bc6-4d19-bf6b-92c919b67161"
-}
-```
-
-⚠️ 注意:`offset` 是相对偏移,不是绝对位置。
-
-#### delete_actors
-
-删除一个或多个 Actor。
-
-**参数**:
-```typescript
-{
-  browser_session_id: string       // 必需
-  map_session_id: string           // 必需
-  expected_revision: number        // 必需
-  editor_ids: number[]             // 必需,最多 256 个
-}
-```
-
-**响应示例**:
-```json
-{
-  "deleted_count": 3,
-  "revision": 10,
-  "map_session_id": "ca8cbb99-5bc6-4d19-bf6b-92c919b67161"
-}
-```
-
-⚠️ 注意:删除会连带解除该 Actor 的所有链接关系。
-
-#### select_actors
-
-改变当前选区。
-
-**参数**:
-```typescript
-{
-  browser_session_id: string       // 必需
-  map_session_id: string           // 必需
-  expected_revision: number        // 必需
-  editor_ids: number[]             // 必需,最多 256 个,空数组表示清空选区
-  mode: "set" | "add" | "remove"   // 必需,选择模式
-}
-```
-
-**响应示例**:
-```json
-{
-  "selection_count": 5,
-  "revision": 11,
-  "map_session_id": "ca8cbb99-5bc6-4d19-bf6b-92c919b67161"
-}
-```
-
-**选择模式**:
-- `set`: 替换整个选区
-- `add`: 添加到选区
-- `remove`: 从选区移除
-
-### 连接管理
-
-#### connect_actors
-
-创建或重建一个 group 链接,将多个子物体连接到主物体。
-
-**参数**:
-```typescript
-{
-  browser_session_id: string       // 必需
-  map_session_id: string           // 必需
-  expected_revision: number        // 必需
-  main_editor_id: number           // 必需,主物体
-  child_editor_ids: number[]       // 必需,至少 1 个,最多 256 个
-}
-```
-
-**响应示例**:
-```json
-{
-  "revision": 12,
-  "map_session_id": "ca8cbb99-5bc6-4d19-bf6b-92c919b67161"
-}
-```
-
-⚠️ **重要约束**:
-- 主物体必须声明一个 `ChildItemID`,所有子物体的 `item_id` 必须匹配这个 ID
-- 连接会**替换**现有的成员关系
-- 子物体顺序决定了路径顺序
-- Pair 链接的成员不能作为 connect 目标
-- 如果主物体已在另一个 group 中,操作会失败
-
-#### disconnect_actors
-
-解除一个或多个 Actor 的所有链接关系。
-
-**参数**:
-```typescript
-{
-  browser_session_id: string       // 必需
-  map_session_id: string           // 必需
-  expected_revision: number        // 必需
-  editor_ids: number[]             // 必需,最多 256 个
-}
-```
-
-**响应示例**:
-```json
-{
-  "revision": 13,
-  "map_session_id": "ca8cbb99-5bc6-4d19-bf6b-92c919b67161"
-}
-```
-
-⚠️ 注意:解除链接后,这些 Actor 变为独立物体。
-
-### 历史记录
-
-#### undo
-
-撤销上一次操作。
-
-**参数**:
-```typescript
-{
-  browser_session_id: string       // 必需
-  map_session_id: string           // 必需
-  expected_revision: number        // 必需
-}
-```
-
-**响应示例**:
-```json
-{
-  "revision": 12,
-  "can_undo": true,
-  "can_redo": true,
-  "map_session_id": "ca8cbb99-5bc6-4d19-bf6b-92c919b67161"
-}
-```
-
-#### redo
-
-重做上一次撤销的操作。
-
-**参数**:
-```typescript
-{
-  browser_session_id: string       // 必需
-  map_session_id: string           // 必需
-  expected_revision: number        // 必需
-}
-```
-
-**响应示例**:
-```json
-{
-  "revision": 13,
-  "can_undo": true,
-  "can_redo": false,
-  "map_session_id": "ca8cbb99-5bc6-4d19-bf6b-92c919b67161"
-}
-```
-
-## 完整工作流示例
-
-### 示例 1: 放置三个围墙并连接成组
-
-```python
-# 1. 获取会话
-sessions = await list_sessions()
-browser_id = sessions["sessions"][0]["browser_session_id"]
-
-# 2. 获取当前状态
-state = await get_state(browser_id)
-map_id = state["map_session_id"]
-rev = state["revision"]
-
-# 3. 搜索围墙物品
-items = await list_items(browser_id, query="围墙")
-wall_item_id = items["items"][0]["item_id"]
-
-# 4. 放置三个围墙
-wall1 = await place_actor(browser_id, map_id, rev, wall_item_id, [10, 20, 0])
-rev = wall1["revision"]
-
-wall2 = await place_actor(browser_id, map_id, rev, wall_item_id, [11, 20, 0])
-rev = wall2["revision"]
-
-wall3 = await place_actor(browser_id, map_id, rev, wall_item_id, [12, 20, 0])
-rev = wall3["revision"]
-
-# 5. 将三个围墙连接成路径 (假设 wall1 是主物体)
-result = await connect_actors(
-    browser_id,
-    map_id,
-    rev,
-    wall1["editor_id"],
-    [wall2["editor_id"], wall3["editor_id"]]
-)
-```
-
-### 示例 2: 查找并删除所有特定物品
-
-```python
-# 1. 获取状态
-state = await get_state(browser_id)
-map_id = state["map_session_id"]
-rev = state["revision"]
-
-# 2. 列出所有石柱 (item_id = 2003)
-actors = await list_actors(browser_id, item_id=2003, limit=500)
-
-# 3. 删除所有石柱
-if actors["actors"]:
-    ids = [a["editor_id"] for a in actors["actors"]]
-    result = await delete_actors(browser_id, map_id, rev, ids)
-    print(f"Deleted {result['deleted_count']} actors")
-```
-
-### 示例 3: 批量移动选中物体
-
-```python
-# 1. 获取状态
-state = await get_state(browser_id)
-map_id = state["map_session_id"]
-rev = state["revision"]
-
-# 2. 如果有选区,向右移动 5 格
-if state["selection"]:
-    result = await move_actors(
-        browser_id,
-        map_id,
-        rev,
-        state["selection"],
-        [5, 0, 0]  # 沿 X 轴移动 5 格
-    )
-    print(f"Moved {result['moved_count']} actors")
-```
+所有地图数据、修订号、撤销栈与自动保存均由浏览器持有，MCP 服务端只负责桥接转发与批量组合。
+
+### 标准调用顺序
+
+1. **发现会话**：调用 `list_sessions`，取得目标标签页的 `browser_session_id`（其余所有工具均需传入）。
+2. **读取状态**：调用 `get_state`，取得 `map_session_id`、`revision`、`editing`、`busy`、`read_only`、`grid`、`selection`。
+3. **带乐观锁写入**：写操作必须传入 `map_session_id` 与 `expected_revision`（使用上一次 `get_state` 或上一次写操作返回的 `revision`），且要求 `editing: true`、`busy: false`、`read_only: false`。
+
+## 坐标与核心约定
+
+- **网格坐标**：`cell` 为整数 `[x, y, z]`（z 向上），须落在 `grid` 范围内。
+- **相机坐标**：世界米制坐标，网格到世界换算为 `world = (-cell_x, cell_z, -cell_y)`（例如 cell `[10, 6, 0]` 对应 world `[-10, 0, -6]`）。`set_camera` 与 `get_camera` 使用同一实际 `target`，可直接往返回放。
+- **自由姿态与面板**：`list_items` 中 `free_transform: true` 的物品（如 Item 7 斜坡/面板）支持 `transform: { location_cm, scale?, rotation_degrees? }`（厘米 / 米 / 角度，不占格，可重叠）；`place_quad` / `place_quads` 接受四个厘米角点并自动换算为 Item 7 面板。
+- **物品分类（`build_kind`）**：批量搭建仅使用 `voxel`（1×1 方块）；`component` 仅在明确需要时放置；`functional` 为玩法件；`connect_item_id != 0` 的成对套件无法通过 MCP 放置。
+- **标识与格式**：所有 Actor 一律使用 `editor_id`（参数名 `actor_ids`），非原生 `actorId`；`rotation_index` 为 `0..3`；`color_linear_rgb` 为 `0..1` 线性 RGB（非 sRGB）。
+- **上限与保存**：单次 `actor_ids` 最多 `256` 个；批量放置最多 `4096` 项；分页 `limit` 范围 `1..4096`（默认 `100`）。协议无保存工具，由编辑器自动保存。
+
+## 工具总览
+
+除 `list_sessions` 外均需 `browser_session_id`；写操作（除注明的只读/解算外）均需 `map_session_id` 与 `expected_revision`（下表仅列核心附加参数，完整 schema 以 MCP `tools/list` 为准）。
+
+### 会话、视角与只读查询
+
+| 工具 | 核心参数 | 说明 |
+| --- | --- | --- |
+| `list_sessions` | 无 | 列出已配对的浏览器标签页 |
+| `get_state` | 无 | 获取地图会话、修订号、编辑状态、网格与选区 |
+| `get_camera` / `set_camera` | `position`, `target`（`set_camera`） | 读取或设置视口相机（世界米制坐标，不需编辑模式） |
+| `capture_view` | `position?`, `target?`, `width?`, `height?`, `image_format?`, `quality?` | 截取视口并保存到服务端本地截图目录 |
+| `list_items` | `query?`, `offset?`, `limit?` | 搜索物品目录（含 `build_kind`、`placeable`、`free_transform`、`child_item_id` 等） |
+| `list_actors` | `item_id?`, `selected_only?`, `cell_box?`, `offset?`, `limit?` | 分页查询 Actor（可选传快照字段保持翻页一致） |
+| `list_links` | `actor_ids?`, `kind?`（`pair`/`group`/`orphan`）, `offset?`, `limit?` | 查询成对套件、有序编组与残留段 |
+| `query_space` / `describe_region` | `min_cell`, `max_cell` | 查询区域内物件 / 返回物品统计、包围盒与逐层 ASCII 图 |
+| `find_free_space` | `min_cell`, `max_cell`, `size`, `max_results?` | 查找可容纳指定尺寸的空闲锚点 |
+| `validate_layout` | `placements` | 只读预检布局，逐项返回冲突原因与修正建议 |
+
+### 放置、变换与批量几何（需编辑模式）
+
+| 工具 | 核心参数 | 说明 |
+| --- | --- | --- |
+| `select_actors` | `actor_ids`, `mode?`（`replace`/`add`/`toggle`） | 更新选区；空数组 + `replace` 清空选区 |
+| `place_actor` | `item_id`, `cell` 或 `transform`, `rotation_index?`, `color_linear_rgb?` | 放置单个物件并返回 `editor_id` |
+| `place_actors` | `placements`（最多 4096 项） | 原子批量放置（容忍逐项失败，返回 `placed_actors` 与 `placement_errors`） |
+| `apply_layout` | `placements` | 预检通过后整批落图，任一冲突即整体拒绝（`LAYOUT_CONFLICT`） |
+| `place_quad` / `place_quads` | `vertices` / `quads`（最多 4096 项） | 用四个厘米角点放置 Item 7 平面矩形面板 |
+| `update_actors` | `actor_ids`, `color_linear_rgb?`, `rotation_index?`, `item_id?`, `params?`, `location_cm?`/`location_delta_cm?`/`scale?`/`rotation_degrees?` | 原地更新属性或自由姿态（自由字段仅限 `free_transform` 物件） |
+| `move_actors` | `actor_ids`, `delta` | 按整数格子增量整体移动（可能被地图边界钳制，以返回为准） |
+| `delete_actors` / `delete_region` | `actor_ids` / `min_cell`, `max_cell`, `item_id?` | 删除指定物件或区域物件（会连带删除 pair 伙伴） |
+| `fill_box` / `fill_sphere` | `min_cell`/`max_cell` 或 `center`/`radius`, `item_id`, `mode?`, `skip_occupied?` | 一次填充长方体（`solid`/`shell`/`walls`）或球体（`solid`/`hollow`），仅限 `voxel` |
+| `copy_actors` / `mirror_actors` | `actor_ids`, `offset` / `axis`, `origin` | 按偏移复制或按平面镜像（不复制连接） |
+| `array_actors` / `polar_array` | `actor_ids`, `direction`/`spacing`/`count` / `center`/`axis`/`count`/`rotate_with_angle?` | 线性阵列或环形阵列（`count` 含原件，不复制连接） |
+
+### 连接、工程对象、模型导入与历史
+
+| 工具 | 核心参数 | 说明 |
+| --- | --- | --- |
+| `connect_actors` | `main_actor_id`, `child_actor_ids` | 替换式重建编组；主件须声明 `child_item_id` 且子件匹配，顺序即路径，不接受 pair 成员 |
+| `disconnect_actors` | `actor_ids` | 断开 pair 或切分 group 链接 |
+| `create_scene_object` / `delete_scene_object` | `name`, `actor_ids` / `object_id` | 创建或删除工程对象（删除会连带移除成员 Actor，可撤销） |
+| `import_model` / `discard_model` | `path`（配 `origin`）或 `plan_token`, `mode?`, `resolution?`, `target_size?`, `dry_run?`, `overwrite?` / `upload_id` | 导入模型体素化/面板拟合落图（推荐先 `dry_run: true` 再传 `plan_token` 应用；`dry_run: true` 与 `discard_model` 无需快照参数） |
+| `undo` / `redo` | 无 | 走编辑器统一历史（可能影响用户手动操作） |
 
 ## 错误处理
 
-### 常见错误码
+| 错误码 | 含义与处理 |
+| --- | --- |
+| `REVISION_CONFLICT` / `STALE_SESSION` | 地图已变化或已切换；重新调用 `get_state` 并重新规划，禁止原样重试 |
+| `EDIT_MODE_REQUIRED` | 未进入编辑模式；请用户按 `Ctrl+E` |
+| `EDITOR_BUSY` | 编辑器正忙；稍等后重新查询状态 |
+| `READ_ONLY` / `UNSUPPORTED_PREVIEW` | 只读或预览状态；不可强行修改 |
+| `BROWSER_NOT_CONNECTED` / `BROWSER_DISCONNECTED` / `BROWSER_TIMEOUT` | 连接断开或超时；**改动结果未知，禁止盲目重放写操作**，应先 `list_sessions` 与 `get_state` 核对 |
+| `CELL_OCCUPIED` / `OUT_OF_BOUNDS` / `MOVE_REJECTED` / `LAYOUT_CONFLICT` | 坐标占用、越界或布局冲突；按返回详情调整坐标后重试 |
+| `ITEM_NOT_PLACEABLE` / `ITEM_NOT_FREELY_PLACEABLE` / `ACTOR_NOT_FREELY_PLACEABLE` | 物品不可放置或不支持自由姿态；查 `list_items` 后调整 |
+| `ITEM_NOT_CONNECTABLE` / `CHILD_ITEM_MISMATCH` / `ACTOR_IN_PAIR` | 连接契约不满足或成员在 pair 中（先 `disconnect_actors`） |
 
-| 错误码 | 含义 | 处理方式 |
-| --- | --- | --- |
-| `REVISION_CONFLICT` | 修订号冲突 | 重新调用 `get_state` 获取最新状态 |
-| `NOT_EDITING` | 不在编辑模式 | 提示用户进入编辑模式 (`Ctrl+E`) |
-| `BUSY` | 编辑器正忙 | 等待 1-2 秒后重试 |
-| `READ_ONLY` | 地图只读 | 无法修改,检查文件权限 |
-| `SESSION_NOT_FOUND` | 浏览器会话不存在 | 重新调用 `list_sessions` |
-| `INVALID_ITEM_ID` | 无效的物品 ID | 使用 `list_items` 验证 ID |
-| `INVALID_EDITOR_ID` | 无效的 editor_id | 使用 `list_actors` 验证 ID |
-| `LINK_CONSTRAINT_VIOLATION` | 链接约束冲突 | 检查主物体的 `ChildItemID` 和子物体的 `item_id` |
+## 相关文档
 
-### 超时与重连
-
-如果 WebSocket 连接断开或超时:
-
-1. ❌ **不要盲目重放操作**
-2. ✅ 重新调用 `list_sessions` 检查会话是否仍然存在
-3. ✅ 调用 `get_state` 确认地图的当前状态
-4. ✅ 根据实际状态决定是否继续
-
-## 最佳实践
-
-### 1. 始终验证状态
-
-在每次写操作前,确保:
-- 地图处于编辑模式 (`editing: true`)
-- 编辑器不忙 (`busy: false`)
-- 地图不是只读 (`read_only: false`)
-
-### 2. 小批量操作
-
-单次操作不要超过 256 个 Actor,如果需要处理更多,分批进行。
-
-### 3. 使用乐观锁
-
-所有写操作都传入 `expected_revision`,让编辑器检测冲突。
-
-### 4. 保留撤销机会
-
-所有修改都自动进入历史记录,提示用户可以用 `Ctrl+Z` 撤销。
-
-### 5. 搜索优化
-
-使用 `list_items` 的 `query` 参数而不是获取所有物品再过滤。
-
-### 6. 链接验证
-
-在 `connect_actors` 前,先用 `list_items` 确认主物体和子物体的 `item_id` 兼容性。
-
-## 下一步
-
-- 查看 [启动流程文档](./startup-guide.md) 了解如何配置开发环境
-- 查看后端仓库的 `docs/protocol.md` 了解完整的桥接消息格式
-- 查看 `tools.py` 了解工具的完整参数定义
+- [启动与环境指南](./startup-guide.md)
+- [MCP Agent 提示词](./mcp-agent-prompt.md)
+- 完整桥接帧格式与错误细节见 `CalabiYau_map_engine_mcp` 仓库的 `docs/protocol.md`
