@@ -1,0 +1,14 @@
+{
+  "id": "/",
+  "name": "CalabiYau Map Engine · 卡拉彼丘地图编辑器",
+  "short_name": "CalabiYau Map Engine",
+  "description": "在浏览器中预览和编辑卡拉彼丘 UGC 地图。",
+  "lang": "zh-CN",
+  "start_url": "/",
+  "display": "standalone",
+  "theme_color": "#121720",
+  "background_color": "#111518",
+  "icons": [
+    { "src": "/assets/map-engine-icon-v1.png", "sizes": "512x512", "type": "image/png" }
+  ]
+}

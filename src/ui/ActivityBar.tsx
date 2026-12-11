@@ -1,5 +1,5 @@
 // 中文：左侧常驻活动栏：切换侧栏视图（工作区/编辑器/工具）并打开设置。
-import { FolderTree, PencilRuler, Settings, Wrench } from "lucide-react";
+import { BookOpen, FolderTree, PencilRuler, Settings, Wrench } from "lucide-react";
 import type { SidePanelView } from "../state/workspaceStore";
 
 interface ActivityBarProps {
@@ -56,6 +56,9 @@ export function ActivityBar({ panelOpen, panelView, workspaceCount, settingsOpen
       </button>;
     })}
     <div className="activity-spacer" aria-hidden="true" />
+    <a className="activity-button" href="/guide.html" target="_blank" rel="noopener" title="使用指南（新标签页）" aria-label="使用指南（新标签页）">
+      <BookOpen size={19} aria-hidden="true" />
+    </a>
     <button
       className={`activity-button${settingsOpen ? " is-active" : ""}`}
       type="button"

@@ -27,7 +27,7 @@ printf '%s  %s\n' "$checksum" "$archive" | sha256sum --check --status
 # Only the application paths may be extracted, never baked or legacy assets.
 while IFS= read -r entry; do
   case "$entry" in
-    index.html|map-engine-logo.png|map-engine-mark.png|robots.txt|sitemap.xml|assets|assets/*) ;;
+    index.html|guide.html|manifest.json|map-engine-logo.png|map-engine-mark.png|robots.txt|sitemap.xml|assets|assets/*) ;;
     *) echo "Unexpected archive entry: $entry" >&2; exit 1 ;;
   esac
   [[ "/$entry/" != *'/../'* && "/$entry/" != *'/./'* ]] || exit 1
@@ -38,14 +38,31 @@ if tar -tvzf "$archive" | awk 'substr($0,1,1) != "-" && substr($0,1,1) != "d" { 
 fi
 tar -xzf "$archive" --no-same-owner --no-same-permissions -C "$stage"
 test -s "$stage/index.html"
+test -s "$stage/guide.html"
+test -s "$stage/manifest.json"
 test -d "$stage/assets"
 test -s "$stage/map-engine-logo.png"
 test -s "$stage/map-engine-mark.png"
 test -s "$stage/robots.txt"
 test -s "$stage/sitemap.xml"
 
+# The hosted legacy editor has its own assets. Add an indexing directive to its entry HTML in place.
+legacy_index="$root/v1/index.html"
+legacy_temp="$root/v1/.index-deploy-$release"
+legacy_robots='<meta name="robots" content="noindex">'
+if [[ -f "$legacy_index" ]] && ! grep -Fq -- "$legacy_robots" "$legacy_index"; then
+  cp -p -- "$legacy_index" "$stage/previous-v1-index.html"
+  sed -E '0,/<head([[:space:]][^>]*)?>/I s//&<meta name="robots" content="noindex">/' \
+    "$stage/previous-v1-index.html" > "$stage/v1-index.html"
+  if ! grep -Fq -- "$legacy_robots" "$stage/v1-index.html"; then
+    echo 'Could not add noindex to the legacy HTML head.' >&2
+    exit 1
+  fi
+fi
+
 cp -- "$root/index.html" "$stage/previous-index.html"
 published=0
+legacy_published=0
 finish() {
   status=$?
   trap - EXIT HUP INT TERM
@@ -55,7 +72,12 @@ finish() {
     mv -f -- "$root/.index-rollback-$release" "$root/index.html"
     echo 'Verification failed; restored the previous index.html.' >&2
   fi
-  rm -f -- "$root/.index-deploy-$release"
+  if [ "$status" -ne 0 ] && [ "$legacy_published" -eq 1 ]; then
+    cp -p -- "$stage/previous-v1-index.html" "$root/v1/.index-rollback-$release"
+    mv -f -- "$root/v1/.index-rollback-$release" "$legacy_index"
+    echo 'Restored the previous legacy index.html.' >&2
+  fi
+  rm -f -- "$root/.index-deploy-$release" "$legacy_temp"
   exit "$status"
 }
 trap finish EXIT
@@ -69,8 +91,8 @@ find "$stage/assets" -type f -printf '%P\n' | while IFS= read -r asset; do
 done
 cp -- "$stage/map-engine-logo.png" "$stage/map-engine-mark.png" "$root/"
 chmod 644 "$root/map-engine-logo.png" "$root/map-engine-mark.png"
-cp -- "$stage/robots.txt" "$stage/sitemap.xml" "$root/"
-chmod 644 "$root/robots.txt" "$root/sitemap.xml"
+cp -- "$stage/guide.html" "$stage/manifest.json" "$stage/robots.txt" "$stage/sitemap.xml" "$root/"
+chmod 644 "$root/guide.html" "$root/manifest.json" "$root/robots.txt" "$root/sitemap.xml"
 cp -- "$stage/index.html" "$root/.index-deploy-$release"
 chmod 644 "$root/.index-deploy-$release"
 published=1
@@ -78,6 +100,8 @@ mv -f -- "$root/.index-deploy-$release" "$root/index.html"
 
 # Verify files on disk only; HTTP response rewriting is outside this check.
 cmp -- "$stage/index.html" "$root/index.html"
+cmp -- "$stage/guide.html" "$root/guide.html"
+cmp -- "$stage/manifest.json" "$root/manifest.json"
 cmp -- "$stage/map-engine-logo.png" "$root/map-engine-logo.png"
 cmp -- "$stage/map-engine-mark.png" "$root/map-engine-mark.png"
 cmp -- "$stage/robots.txt" "$root/robots.txt"
@@ -86,6 +110,14 @@ find "$stage/assets" -type f -print0 | while IFS= read -r -d '' asset; do
   cmp -- "$asset" "$root/assets/${asset#"$stage/assets/"}"
 done
 test -s "$root/artifacts/items-v1.json"
+
+if [[ -f "$stage/v1-index.html" ]]; then
+  cp -- "$stage/v1-index.html" "$legacy_temp"
+  chmod --reference="$stage/previous-v1-index.html" "$legacy_temp"
+  legacy_published=1
+  mv -f -- "$legacy_temp" "$legacy_index"
+  cmp -- "$stage/v1-index.html" "$legacy_index"
+fi
 
 rm -f -- "$archive"
 echo "Deployed $release; files verified (HTTP not checked); previous index saved in $stage/previous-index.html"

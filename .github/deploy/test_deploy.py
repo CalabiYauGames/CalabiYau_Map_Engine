@@ -11,6 +11,8 @@ import unittest
 
 
 SCRIPT = Path(__file__).with_name("deploy.sh").resolve()
+LEGACY_HTML = b'<!doctype html>\r\n<html><head>\r\n<title>Legacy editor</title></head><body>legacy site</body></html>'
+LEGACY_NOINDEX = b'<meta name="robots" content="noindex">'
 
 
 class DeploymentTest(unittest.TestCase):
@@ -23,14 +25,16 @@ class DeploymentTest(unittest.TestCase):
             (self.root / name).mkdir(parents=True)
         self.preserved = {
             "artifacts/items-v1.json": b'{"items":[]}',
-            "v1/index.html": b"legacy site",
+            "v1/assets/legacy.js": b"legacy bundle",
             "assets/old.js": b"old bundle",
             ".well-known/acme-token": b"certificate token",
             "404.html": b"custom error page",
         }
         for name, value in self.preserved.items():
+            (self.root / name).parent.mkdir(parents=True, exist_ok=True)
             (self.root / name).write_bytes(value)
         (self.root / "index.html").write_bytes(b"old index")
+        (self.root / "v1/index.html").write_bytes(LEGACY_HTML)
         self.archive = self.site / ".deploy/incoming/123-1.tar.gz"
         self.archive.parent.mkdir(parents=True)
         self.bin = Path(self.temp.name) / "bin"
@@ -48,9 +52,10 @@ set -euo pipefail
 source=${@: -2:1}
 destination=${!#}
 "$REAL_MV" "$@"
-if [[ "$source" == "$TEST_SITE/.index-deploy-"* ]] &&
-   [[ "$destination" == "$TEST_SITE/index.html" ]] &&
-   [[ -n "${CORRUPT_FILE:-}" ]]; then
+if [[ -n "$CORRUPT_FILE" && "$CORRUPT_FILE" != 'v1/index.html' &&
+      "$source" == "$TEST_SITE/.index-deploy-"* && "$destination" == "$TEST_SITE/index.html" ]] ||
+   [[ "$CORRUPT_FILE" == 'v1/index.html' &&
+      "$source" == "$TEST_SITE/v1/.index-deploy-"* && "$destination" == "$TEST_SITE/v1/index.html" ]]; then
   printf 'corrupted file' > "$TEST_SITE/$CORRUPT_FILE"
 fi
 """, encoding="utf-8")
@@ -59,6 +64,8 @@ fi
     def package(self, extra=None):
         files = {
             "index.html": b'<script src="/assets/new.js"></script>',
+            "guide.html": b'<h1>Map Engine Guide</h1>',
+            "manifest.json": b'{"name":"Map Engine"}',
             "assets/new.js": b"new bundle",
             "map-engine-logo.png": b"logo",
             "map-engine-mark.png": b"mark",
@@ -95,6 +102,8 @@ fi
         result = self.deploy(self.package())
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn(b"new.js", (self.root / "index.html").read_bytes())
+        self.assertEqual((self.root / "guide.html").read_bytes(), b'<h1>Map Engine Guide</h1>')
+        self.assertEqual((self.root / "manifest.json").read_bytes(), b'{"name":"Map Engine"}')
         self.assertEqual((self.root / "assets/new.js").read_bytes(), b"new bundle")
         self.assertEqual((self.root / "map-engine-logo.png").read_bytes(), b"logo")
         self.assertEqual((self.root / "map-engine-mark.png").read_bytes(), b"mark")
@@ -103,6 +112,9 @@ fi
                          b'<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"/>')
         self.assertIn("files verified (HTTP not checked)", result.stdout)
         self.assertEqual((self.site / ".deploy/releases/123-1/previous-index.html").read_bytes(), b"old index")
+        self.assertEqual((self.root / "v1/index.html").read_bytes(),
+                         LEGACY_HTML.replace(b"<head>", b"<head>" + LEGACY_NOINDEX))
+        self.assertEqual((self.site / ".deploy/releases/123-1/previous-v1-index.html").read_bytes(), LEGACY_HTML)
         self.assert_preserved()
         self.assertFalse(self.archive.exists())
 
@@ -117,11 +129,39 @@ fi
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("restored the previous index", result.stderr)
         self.assertEqual((self.root / "index.html").read_bytes(), b"old index")
+        self.assertEqual((self.root / "v1/index.html").read_bytes(), LEGACY_HTML)
         self.assert_preserved()
         self.assertTrue(self.archive.exists())
 
     def test_index_mismatch_restores_previous_index(self):
         self.assert_file_mismatch_rolls_back("index.html")
+
+    def test_guide_mismatch_restores_previous_index(self):
+        self.assert_file_mismatch_rolls_back("guide.html")
+
+    def test_manifest_mismatch_restores_previous_index(self):
+        self.assert_file_mismatch_rolls_back("manifest.json")
+
+    def test_legacy_index_mismatch_restores_both_entry_pages(self):
+        self.assert_file_mismatch_rolls_back("v1/index.html")
+
+    def test_legacy_noindex_is_idempotent(self):
+        legacy_index = self.root / "v1/index.html"
+        marked_html = LEGACY_HTML.replace(b"<head>", b"<head>" + LEGACY_NOINDEX)
+        legacy_index.write_bytes(marked_html)
+        result = self.deploy(self.package())
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(legacy_index.read_bytes(), marked_html)
+        self.assertFalse((self.site / ".deploy/releases/123-1/previous-v1-index.html").exists())
+
+    def test_site_without_legacy_entry_can_still_publish(self):
+        legacy_index = self.root / "v1/index.html"
+        legacy_index.unlink()
+        result = self.deploy(self.package())
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(legacy_index.exists())
+        self.assertIn(b"new.js", (self.root / "index.html").read_bytes())
+        self.assert_preserved()
 
     def test_asset_mismatch_restores_previous_index(self):
         self.assert_file_mismatch_rolls_back("assets/new.js")

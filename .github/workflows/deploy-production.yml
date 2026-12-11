@@ -53,9 +53,9 @@ jobs:
         run: |
           test -s dist/index.html
           test -d dist/assets
-          # Baked artifacts and the legacy v1 site are managed separately.
+          # Baked artifacts and legacy app assets stay outside the package.
           tar -czf "$RUNNER_TEMP/site.tar.gz" -C dist \
-            index.html assets map-engine-logo.png map-engine-mark.png robots.txt sitemap.xml
+            index.html assets map-engine-logo.png map-engine-mark.png guide.html manifest.json robots.txt sitemap.xml
 
       - name: Deploy over SSH and verify files
         env:
@@ -102,5 +102,5 @@ jobs:
             echo "Commit: \`$GITHUB_SHA\`"
             echo "Release: $release"
             echo 'Deployed files were verified on disk; HTTP responses were not checked.'
-            echo 'Existing artifacts/, v1/ and old hashed assets were preserved.'
+            echo 'Published the guide and manifest. Added noindex to the legacy entry page when present.'
           } >> "$GITHUB_STEP_SUMMARY"
